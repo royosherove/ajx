@@ -2080,7 +2080,9 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 					steps = append(steps, step)
 				}
 				staged = staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
-				popped = popped || unit.text != "" && !isStaged(unit.ref) && stands(unit.repo, lostRef{id: unit.kept, top: unit.files}, time.Now().Add(20*time.Second))
+				popped = popped || unit.text != "" && !isStaged(unit.ref) && slices.ContainsFunc(unit.stashTops(), func(top string) bool {
+					return stands(unit.repo, lostRef{id: unit.kept, top: top}, time.Now().Add(20*time.Second))
+				})
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"
 			}

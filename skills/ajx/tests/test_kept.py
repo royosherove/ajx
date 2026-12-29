@@ -1067,12 +1067,18 @@ class KeptTests(unittest.TestCase):
         self.assertRegex(kept.words([record]), "the stash .*decide: a[.]")
 
     def test_a_stash_is_named_with_the_copy_of_another_attempt(self):
+        for at in ("", "w/"):   # w: a worktree in the project
+            with self.subTest(at):
+                self.begin()
+                self.stash_of_another_attempt(at)
+
+    def stash_of_another_attempt(self, at):
         git = "git -c user.name=a -c user.email=a@example.com"
-        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; echo mine >> a; {git} stash -q")
-        self.trial("cd p; echo x >> ../n; case $(wc -l < ../n | tr -d ' ') in 1) rm a;; 2) git stash pop -q;; 3) echo more >> a;; esac", 3)
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; git worktree add -q -b w w; cd ./{at}; echo mine >> a; {git} stash -q")
+        self.trial(f"cd p/{at}; echo x >> '{self.root}/n'; case $(wc -l < '{self.root}/n' | tr -d ' ') in 1) rm a;; 2) git stash pop -q;; 3) echo more >> a;; esac", 3)
         self.run_all()
         for attempt in ("a-r1", "a-r3"):   # the file is gone in the first, the stash in the second
-            self.assertRegex(kept.words([self.states()[attempt]["project_folder"]]), "the stash .*you copy an earlier .*decide: a[.]")
+            self.assertRegex(kept.words([self.states()[attempt]["project_folder"]]), f"the stash .*you copy an earlier .*decide: {at}a[.]")
 
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "

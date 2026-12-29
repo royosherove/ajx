@@ -395,14 +395,28 @@ func stands(repo string, one lostRef, until time.Time) bool {
 	return count > 0 && time.Now().Before(until) // else an answer can be missing
 }
 
+// stashTops are the folders that the files of a stash can stand in: all worktrees of a repository share its stashes.
+func (u keptUnit) stashTops() []string {
+	tops := []string{u.files}
+	entries, _ := os.ReadDir(u.repo + "/worktrees")
+	for _, e := range entries {
+		entry := u.repo + "/worktrees/" + e.Name()
+		tops = append(tops, filepath.Dir(worktreeOf(entry+"/gitdir", entry)))
+	}
+	return tops
+}
+
 // stashFiles are the places of the files of a stash.
 func (u keptUnit) stashFiles() (places []string) {
+	tops := u.stashTops()
 	for _, repo := range []string{u.own, u.repo} {
 		for _, of := range [][]string{{u.kept + "^1", u.kept}, {u.kept + "^1", u.kept + "^2"}, {"--root", "--no-commit-id", u.kept + "^3"}} {
 			said, _ := askGit(repo, time.Now().Add(20*time.Second), "", append([]string{"--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", "--name-only"}, of...)...)
 			for _, name := range strings.Split(strings.TrimSuffix(said, "\x00"), "\x00") {
-				if name != "" {
-					places = append(places, u.files+"/"+name)
+				for _, top := range tops {
+					if name != "" {
+						places = append(places, top+"/"+name)
+					}
 				}
 			}
 		}

@@ -1384,6 +1384,14 @@ def _stands(repo, top, ident, until, since=0):
     return count > 0 and time.monotonic() < until   # else an answer can be missing
 
 
+def _stash_tops(unit):
+    """The folders that the files of a stash can stand in: all worktrees of a repository share its stashes."""
+    tops = {unit.files}
+    with suppress(OSError):
+        tops |= {os.path.dirname(worktree_of(f"{unit.repo}/worktrees/{name}/gitdir", f"{unit.repo}/worktrees/{name}")) for name in os.listdir(f"{unit.repo}/worktrees")}
+    return tops
+
+
 def _stash_files(unit):
     """The places of the files of a stash."""
     from .owncopy import ask_git   # it imports this module
@@ -1391,7 +1399,7 @@ def _stash_files(unit):
         said = "".join(ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", "--name-only", *of)[0]
                        for of in ([f"{unit.kept}^1", unit.kept], [f"{unit.kept}^1", f"{unit.kept}^2"], ["--root", "--no-commit-id", f"{unit.kept}^3"]))
         if said:
-            return {f"{unit.files}/{name}" for name in said.split("\0") if name}
+            return {f"{top}/{name}" for name in said.split("\0") if name for top in _stash_tops(unit)}
     return set()
 
 
@@ -1734,7 +1742,7 @@ def not_back(folders, told=(), asked=None):
             gone = "Dropped while the attempt ran, and no file and no commit has it now"
         said.append(f"{gone}: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps) + "".join(show)
                     + "What a stash held stands in your files now, as after `git stash pop`: type that before you copy an earlier version over them. "
-                    * any(_stands(unit.repo, unit.files, unit.kept, time.monotonic() + 20) for unit in stashes)
+                    * any(_stands(unit.repo, top, unit.kept, time.monotonic() + 20) for unit in stashes for top in _stash_tops(unit))
                     + "Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it. " * any(map(_has_staged, stashes))
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
