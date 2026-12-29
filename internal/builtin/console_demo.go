@@ -70,6 +70,7 @@ func newConsoleDemo() plugin.Harness {
 	h.CanResume = true
 	h.CanReport = true
 	h.CleanSupported = true
+	h.EnforcesBudget = true // it calls no model, so no run can spend more than the cap
 	h.Telemetry = "simulated events (no tokens)"
 	return h
 }

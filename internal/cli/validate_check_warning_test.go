@@ -342,7 +342,29 @@ func TestSpendCapWarningNamesTheCellsOfAMixedMatrix(t *testing.T) {
 	}
 }
 
-// "Can enforce" is the harness's own word, not a list of names here.
+// The demo calls no model and spends nothing, so no cap can be passed and the
+// warning would be untrue.
+func TestSpendCapOnTheDemoWarnsOfNothing(t *testing.T) {
+	offline(t)
+	dir := filepath.Join(t.TempDir(), "demo")
+	copyTree(t, filepath.Join(repoRoot(t), "skills", "ajx", "examples", "console-demo"), dir)
+	trial := filepath.Join(dir, "trial.toml")
+	file, err := os.ReadFile(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(file), "timeout_seconds = 300\n", "timeout_seconds = 300\nmax_budget_usd = 5\n", 1)
+	if err := os.WriteFile(trial, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errText := run(t, "validate", trial)
+	if code != 0 || strings.Contains(out, "max_budget_usd") {
+		t.Fatalf("validate: %d\n%s%s", code, out, errText)
+	}
+}
+
+// "Can enforce" is the harness's own word, not a list of names here. The demo,
+// which another test may have registered, spends nothing.
 func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
 	plugin.Load("")
 	for _, name := range plugin.Names("harness") {
@@ -350,7 +372,7 @@ func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if h.Base().EnforcesBudget != (name == "claude-code") {
+		if h.Base().EnforcesBudget != (name == "claude-code" || name == "console-demo") {
 			t.Errorf("%s: EnforcesBudget = %v", name, h.Base().EnforcesBudget)
 		}
 	}

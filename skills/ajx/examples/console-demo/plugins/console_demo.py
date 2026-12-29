@@ -131,6 +131,7 @@ class ConsoleDemo(Harness):
     can_resume = True
     can_report = True
     clean_supported = True
+    enforces_budget = True  # it calls no model, so no run can spend more than the cap
     verified_live = False
     default_auth = "inherit"
     telemetry = "simulated events (no tokens)"
