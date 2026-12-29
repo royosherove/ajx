@@ -39,6 +39,8 @@ func TestHarnessVersionsOfSeveralAttempts(t *testing.T) {
 		{"one of two agents changed, in part", []string{"c|" + held, "k|0.1"}, []string{"c|2.1.401 (the rest is not kept)", "k|0.1"}, "differ"},
 		{"one image", []string{whole + "@a"}, []string{held + "@a"}, "equal"},
 		{"one image, another number", []string{whole + "@a"}, []string{"2.1.401 (the rest is not kept)@a"}, "differ"},
+		{"one image, two agents", []string{"c|" + whole + "@a"}, []string{"x|" + none + "@a"}, "unchecked"},
+		{"one image, and attempts that recorded none", []string{whole + "@a", ""}, []string{held + "@a", ""}, "unchecked"},
 		{"two images", []string{whole + "@a"}, []string{held + "@b"}, "unchecked"},
 		{"one image, and an attempt outside of it", []string{whole + "@a", whole}, []string{whole + "@a", held}, "unchecked"},
 		{"not recorded", []string{""}, []string{held}, "differ"},

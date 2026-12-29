@@ -311,7 +311,10 @@ func versions(before, after []Run) sameness {
 			return other
 		}
 		how := sameVersion(b, a)
-		if how == mayBeSame && b.Image != notSet && sameImage(b, a) == same {
+		switch {
+		case how == same && b.HarnessVersion == "":
+			return mayBeSame // neither recorded one
+		case how == mayBeSame && b.Harness == a.Harness && b.Image != notSet && sameImage(b, a) == same:
 			return same // the same image has the same one
 		}
 		return how
