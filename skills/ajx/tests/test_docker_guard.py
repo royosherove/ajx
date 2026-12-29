@@ -57,6 +57,16 @@ class DockerGuardTest(unittest.TestCase):
         done, held, there = self.run_it('rm "$1/theirs"; docker compose -p shop down -v || true')
         self.assertEqual((held, there), ("lost", True), done.stderr)
 
+    def test_the_shell_of_macos_can_read_it(self):
+        script = re.sub(r"#.*", "", (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
+        for found in re.finditer(r"\$\((?!\()", script):   # bash 3.2 takes the ) of a case in there for the end
+            depth = 0
+            for end in range(found.start() + 1, len(script)):
+                depth += {"(": 1, ")": -1}.get(script[end], 0)
+                if not depth:
+                    break
+            self.assertNotRegex(script[found.start():end], r"\bcase\b")
+
     def test_all_else_comes_as_it_was_typed(self):
         done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")
         self.assertEqual((done.stdout, held), ("<cp><a  b><><*><it's>7\n", ""))
