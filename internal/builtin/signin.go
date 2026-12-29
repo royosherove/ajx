@@ -125,7 +125,8 @@ type SignInQuery struct {
 	Dir     string   // the folder it works in: its settings files count
 	Kept    []string // the caller's own that the sign-in keeps from it (plugin.Kept)
 	// Run starts one free command there; nil when the agent works elsewhere.
-	Run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe
+	Run  func(dir string, env map[string]string, argv ...string) plugin.CommandProbe
+	Said func(string) string // the words for what a command printed (runner.Run.Answer); nil: its own
 }
 
 func (q SignInQuery) run(argv ...string) plugin.CommandProbe { return q.Run(q.Dir, q.Env, argv...) }
@@ -267,7 +268,11 @@ func claudeSignIn(q SignInQuery) SignIn {
 		}
 		if here && util.WhichIn("aws", env) != "" {
 			p := q.run(plugin.AskAWS([]string{"aws", "sts", "get-caller-identity", "--output", "text"}, env)...)
-			switch said := util.OneLine(p.Output, 200); {
+			said := util.OneLine(p.Output, 200)
+			if q.Said != nil {
+				said = q.Said(said)
+			}
+			switch {
 			case p.OK:
 				return SignIn{SignInShown, said}
 			case p.TimedOut || !awsSignedOut.MatchString(p.Output):

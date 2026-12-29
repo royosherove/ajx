@@ -105,6 +105,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 		log(gone + ". " + reuse)
 		return nil
 	}
+	marks := Beside(sp, log)
 	known := map[string][2]string{} // environment -> version, so that equal cells ask once
 	ask := func(cell M, again bool) ([2]string, error) {
 		auth, err := spec.AuthFor(sp, cell, "")
@@ -146,6 +147,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			if raw || strings.Contains(today, util.Redacted) && !strings.Contains(then, util.Redacted) {
 				then, after = util.Redacted, util.Redacted
 			}
+			shown := PyRepr(marks.versionKept(today, asked[1], was.Before, false))
 			gives := !strings.HasPrefix(today, noVersion)
 			// A command that gave the version here then and gives none now: a product that the setup installs never gave one here.
 			unfit[id] = old && (today != was.Before || !gives) || !gives && was.Outside == was.Before
@@ -165,11 +167,11 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			case today == was.Before:
 				doubt("it was "+PyRepr(after)+" after the worker, and is "+PyRepr(then)+" again", id)
 			case was.Outside == "":
-				doubt("it was "+PyRepr(then)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
+				doubt("it was "+PyRepr(then)+" then, product_version_cmd prints "+shown+" now, and what was recorded is not enough to compare them (an older ajx)", id)
 			case folder.versions[today] || slices.ContainsFunc(slices.Collect(maps.Keys(folder.versions)), func(v string) bool { same, _ := sameVersion(sp, v, asked[1]); return same }):
-				doubt("it was "+PyRepr(then)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
+				doubt("it was "+PyRepr(then)+" then and is "+shown+" now, and attempts in this folder met both: the trial itself may install them", id)
 			case len(folder.cutVersions) > 0 || was.After != was.Before:
-				doubt("it was "+PyRepr(then)+" then and is "+PyRepr(today)+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
+				doubt("it was "+PyRepr(then)+" then and is "+shown+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
 			default:
 				second, err := ask(cell, true)
 				if err != nil {
@@ -178,7 +180,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 				if second[0] != today {
 					doubt("product_version_cmd prints something new each time", id)
 				} else {
-					changed = append(changed, id+": "+PyRepr(was.Before)+" -> "+PyRepr(today))
+					changed = append(changed, id+": "+PyRepr(util.Hide(was.Before))+" -> "+shown)
 				}
 			}
 		}

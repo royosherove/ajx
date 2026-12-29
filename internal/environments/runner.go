@@ -1881,7 +1881,7 @@ func (r *EnvironmentRunner) report(ctx *plugin.Ctx, handle util.M, fresh bool) (
 				return nil, err
 			}
 			for _, stream := range []string{"stdout", "stderr"} {
-				observed[stream] = redactEnvOutput(util.S(observed[stream]), env)
+				observed[stream] = util.HideTail(redactEnvOutput(util.S(observed[stream]), env), map[string]int{"stdout": 8000, "stderr": 4000}[stream])
 			}
 			redacted := make([]any, len(argv))
 			for i, a := range argv {

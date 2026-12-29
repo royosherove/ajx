@@ -10,7 +10,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import console, evidence, export, plugins, render, report_ui, reporter, runner  # noqa: E402
+from ajx import console, evidence, export, given, plugins, render, report_ui, reporter, runner  # noqa: E402
 from ajx.base import text_event  # noqa: E402
 from ajx.builtin.generic import Declarative  # noqa: E402
 
@@ -151,9 +151,10 @@ class LastWordsTest(unittest.TestCase):
         self.assertTrue(text.startswith("- Step 0") and text.endswith(END) and "[\u2026]" in text)
         self.assertEqual(len(text), 400)
         self.assertEqual(console._ends("short", 400), "short")
-        (self.dir / "telemetry.execute.json").write_text(json.dumps({"events": [], "final_text": LONG}), encoding="utf-8")
-        failed = console._execution_uncached(None, self.dir, {"execute": {"exit_code": 1}})
-        self.assertTrue(failed["error"].endswith(END) and len(failed["error"]) == 300, failed["error"])
+        spec = {"path": str(self.dir / "trial.toml"), "trial": {"output_dir": str(self.dir)}}
+        error = given.worker_error(given.Outside(spec, print, self.dir), None, {"final_text": LONG})
+        self.assertTrue(error.endswith(END) and len(error) == 300, error)
+        self.assertEqual(console._execution_uncached(None, self.dir, {"execute": {"exit_code": 1, "error_text": error}})["error"], error)
 
 
 if __name__ == "__main__":

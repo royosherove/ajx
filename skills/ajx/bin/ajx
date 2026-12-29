@@ -52,7 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, given, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
 from ajx.payers import PAYER_CHANGES, commands_unset, for_commands, for_commands_alone, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
@@ -468,6 +468,7 @@ def _ask_sign_in(query, ready, identity):
     """(identity probe, sign-in): the identity command of the auth profile when it has one, and else what AJX
     knows about the agent's own sign-in. ready is false when the profile already reports a problem."""
     probe, (state, text) = _asked_sign_in(query, ready, identity)
+    probe = {**probe, "output": query.said(probe["output"])}   # what says that a sign-in failed stays: auth_probe_failure needs it
     return probe, (state, text + (sign_in.not_used(query, True) if text and state in (sign_in.OUT, sign_in.OPEN) else ""))
 
 
@@ -511,7 +512,7 @@ def _path_setting(cell, auth):
     return "in the env of this cell" if "PATH" in (cell.get("env") or {}) else "under [env]"
 
 
-def _plain_agent(harness, env, ws, under, run):
+def _plain_agent(harness, env, ws, under, run, said):
     """Why a worker without an environment profile cannot start. ajx finds the program from its own folder and
     PATH, but the worker starts in its workspace, with the PATH of the trial."""
     binary, path = harness.binary, env.get("PATH", "")
@@ -527,11 +528,11 @@ def _plain_agent(harness, env, ws, under, run):
         probe = run(ws, env, *harness.version_argv)
         if not probe["ok"]:
             return (f"{found} is there and does not start with the PATH that this trial gives the worker "
-                    f"({probe_failure(probe)}: {_one_line(probe['output'])})")
+                    f"({probe_failure(probe)}: {said(_one_line(probe['output']))})")
     return ""
 
 
-def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
+def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install, said):
     """(path, before, problem): the agent's program where prepare will look for it: with an agent configuration
     on the caller's PATH, and else on the PATH of the environment. A step before that may install it."""
     if specmod.agent_configuration_for(spec, cell):
@@ -549,8 +550,8 @@ def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
     if harness.version_argv and harness.version_argv[0] == binary:  # another program says nothing about this one
         res = ask_tool([binary, *harness.version_argv[1:]], ctx["workspace"], env)
         if res["exit_code"] != 0 or res["timed_out"]:
-            said = _one_line(res["stderr"] or res["stdout"])
-            return "", may_install, f"{path} is there and does not start in this environment ({_why(res)}: {said})"
+            text = said(_one_line(known_values.hide_tail(res["stderr"], 4000) or known_values.hide_tail(res["stdout"], 8000)))
+            return "", may_install, f"{path} is there and does not start in this environment ({_why(res)}: {text})"
     return path, "", ""
 
 
@@ -599,8 +600,10 @@ def cmd_doctor(args):
         chosen = {cell["id"] for cell, _ in specmod.run_plan(spec, _cells(args))}
         spec["cells"] = [cell for cell in all_cells if cell["id"] in chosen]
     plugins.load(Path(spec["path"]).parent if spec else None)
+    marks = None
     if spec:
-        specmod.note_secrets(spec)
+        specmod.note_secrets({**spec, "cells": all_cells})
+        marks = given.Outside(spec, lambda text: print(f"NOTE {text}"))
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
@@ -628,7 +631,7 @@ def cmd_doctor(args):
         avail = h.available()
         probe = h.version_probe() if avail else unchecked_probe()
         failure = probe_failure(probe) if probe["checked"] and not probe["ok"] else ""
-        version = probe["output"] or (f"unavailable ({failure})" if failure else "n/a")
+        version = (given.program_version(marks, probe["output"]) if marks else probe["output"]) or (f"unavailable ({failure})" if failure else "n/a")
         print(f"harness {name:14s} installed={'yes' if avail else 'NO '} version={version} "
               f"verified_live={h.verified_live} resume={h.can_resume} clean={h.clean_supported} telemetry: {h.telemetry}")
         if failure:  # the program is there and does not start: a run would fail the same way
@@ -655,7 +658,7 @@ def cmd_doctor(args):
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
             ok = False
         with contextlib.nullcontext() if link else _removed_after(_doctor_scratch(spec)) as tmp, docker_guard.Outside(tmp or "", lambda text: print(f"    {text}")) as docker:
-            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven, docker)
+            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven, docker, marks)
         if not offline:
             _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
@@ -819,7 +822,7 @@ def _problems(auth, env=None):
     return known_values.plugin_text(auth_problems(auth, auth.env() if env is None else env))
 
 
-def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None, docker=None):
+def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None, docker=None, marks=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
     `unchecked` takes each check that cannot be made here, `failed_sign_ins` what failed, for signs_in in a step that may make it, `late_sign_ins` what failed and is copied before any step,
@@ -830,6 +833,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     late_sign_ins = [] if late_sign_ins is None else late_sign_ins
     not_proven = [] if not_proven is None else not_proven
     ok, memo, groups = True, {}, {}
+    said = functools.partial(given.answer, marks) if marks else str
     outside = {"docker_guard": docker.guard} if docker else {}
 
     def once(key, fn):
@@ -875,7 +879,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             first = COPIES_FIRST
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
-                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held))
+                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held), said)
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
@@ -975,7 +979,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 uncheck(cell["id"], "agent program", f"Only the image can tell whether it holds {agent}. `ajx run` looks for "
                         "it in prepare, and starts no worker without it")
             else:
-                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, _path_setting(cell, auth), may_install)
+                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, _path_setting(cell, auth), may_install, said)
                 if not problem:
                     agent = path
                     print(f"    agent program in this environment: {path}")
@@ -1023,7 +1027,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run,
-                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else ())
+                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else (), said)
         if rn.name == "docker":  # the caller's own keys stay here
             query = query._replace(env={"PATH": eff.get("PATH", ""), "HOME": eff.get("HOME", ""), **view["intended"], **view["launch"]})
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
@@ -1096,7 +1100,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             ok = False
             late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile and here:
-            problem = _plain_agent(harness, view["process"], ws, _path_setting(cell, auth), run)
+            problem = _plain_agent(harness, view["process"], ws, _path_setting(cell, auth), run, said)
             if problem and may_install:
                 uncheck(cell["id"], "agent program", _failed_here(problem, "", may_install))
             elif problem:
@@ -1126,12 +1130,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                                            lambda: envcheck.identity_result(ident_cmd, ws, guarded(outside, task_env), view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
-                print(f"    {label}{checks['task_identity']['output']}")
+                print(f"    {label}{said(checks['task_identity']['output'])}")
             elif signs:  # the copied model sign-in is not the task's account
                 _uncheck(unchecked, cell["id"], "task identity",
-                         f"{_failed_here(_why(checks['task_identity']), checks['task_identity']['output'], signs)}. {WHY_LATER}")
+                         f"{_failed_here(_why(checks['task_identity']), said(checks['task_identity']['output']), signs)}. {WHY_LATER}")
             else:
-                print(f"    {label}FAILED ({_why(checks['task_identity'])}): {checks['task_identity']['output']}")
+                print(f"    {label}FAILED ({_why(checks['task_identity'])}): {said(checks['task_identity']['output'])}")
                 ok = False
                 sign_in_failed(TASK_SIGN_IN)
         elif ident_cmd:
@@ -1156,8 +1160,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 lambda: envcheck.identity_result(envcheck.DEFAULT_AWS_IDENTITY, ws, eff, view["shell"]))
             d = checks["default_aws_identity"]
             print("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): "
-                  + (d["output"] if d["ok"] else f"none ({_why(d)}: {d['output']})"))
-        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks),
+                  + (said(d["output"]) if d["ok"] else f"none ({_why(d)}: {said(d['output'])})"))
+        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks, said),
                                                                None if offline else image_user.problem(spec, cell, "")[0]]:
             if w:
                 print(f"    WARNING {w}")
@@ -1203,15 +1207,15 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             res = envcheck.identity_result(ident_cmd, ws, guarded(outside, sign_in.saved_env(copied, group["env"])[0] if copied else group["env"]))
             if not res["ok"] and signs:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
-                         f"{_failed_here(_why(res), res['output'], signs)}. The run does not ask it in this shell: "
+                         f"{_failed_here(_why(res), said(res['output']), signs)}. The run does not ask it in this shell: "
                          "a [[preflight]] can")
             elif not res["ok"]:
-                print(f"    task identity: FAILED ({_why(res)}): {res['output']}")
+                print(f"    task identity: FAILED ({_why(res)}): {said(res['output'])}")
                 ok = False
                 sign_in_failed(TASK_SIGN_IN)
             else:
                 differs = [t for t in group["tool"] if t and t["ok"] and t["output"] != res["output"]]
-                print(f"    task identity: {res['output']}")
+                print(f"    task identity: {said(res['output'])}")
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
@@ -1242,6 +1246,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         try:
             records = envcheck.run_preflight(here, ws, env, executor=executor)
             cut = any(rec["timed_out"] for rec in records)
+            for rec in records if marks else ():
+                kept_back, rec["auth_errors"] = given.keep_back(marks, rec, rec["auth_errors"])
+                rec.update(stdout=kept_back["stdout"], stderr=kept_back["stderr"])
         finally:   # also when Ctrl-C cuts it: the command may have written by then
             problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)
             if problem:
