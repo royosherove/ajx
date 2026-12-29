@@ -28,7 +28,7 @@ class DockerGuardTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
-    def run_it(self, command, at="teardown", theirs="container shop-db-1\nvolume shop_data\n", stdin="", since=""):
+    def run_it(self, command, at="teardown", theirs="container shop-db-1\nvolume shop_data\nnetwork devnet\n", stdin="", since=""):
         guard = self.dir / "it's a guard"
         guard.mkdir(exist_ok=True)
         for name, text in TABLE["theirs"].items():

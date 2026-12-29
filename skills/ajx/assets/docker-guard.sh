@@ -1,14 +1,15 @@
 # ajx puts this first in PATH, as docker and docker-compose, while the commands of a trial run. What would remove or stop
-# a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
-# lines: ajx_dir, this folder ("theirs": what is not of the attempt; "silent": docker did not say), ajx_at, the stage, ajx_own, the
+# a container, volume or network that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
+# lines: ajx_dir, this folder, ajx_also, a second one with the same (a command can delete the first with the reports), ("theirs": what is not of the attempt; "silent": docker did not say), ajx_at, the stage, ajx_own, the
 # attempt's compose project, ajx_server, which docker the lists are of, with ajx_usual, what leads there, ajx_began, when the attempt began, and ajx_since, when the first command began (empty: a silent docker's things go only by ajx_own). When the folder is gone meanwhile, nothing is removed. Every name here begins with ajx_: a shell hands a
 # variable of the person on with the value that the script gives it.
+ajx_was=$AJX_DOCKER_BEEN
 ajx_me=${0##*/} ajx_real= ajx_file= IFS=:
 ajx_been=${AJX_DOCKER_BEEN:-:}$ajx_dir/$ajx_me: # a wrapper of the person that comes back here, or the script of another ajx, gets the docker behind it
 set -f
 for ajx_d in $PATH; do
   ajx_file=${ajx_d:-.}/$ajx_me
-  if [ "$ajx_d" = "$ajx_dir" ] || [ ! -f "$ajx_file" ] || [ ! -x "$ajx_file" ]; then continue; fi
+  if [ "$ajx_d" = "$ajx_dir" ] || { [ "$ajx_also" ] && [ "$ajx_d" = "$ajx_also" ]; } || [ ! -f "$ajx_file" ] || [ ! -x "$ajx_file" ]; then continue; fi
   ajx_real=$ajx_file
   case $ajx_been in *":$ajx_file:"*) ;; *) break ;; esac
 done
@@ -18,6 +19,9 @@ case $ajx_been in *":$ajx_real:"*":$ajx_real:"*":$ajx_real:"*":$ajx_real:"*) ajx
 [ "$ajx_real" ] || { echo "$ajx_me: not found" >&2; exit 127; }
 export AJX_DOCKER_BEEN="$ajx_been$ajx_real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$ajx_real" "$@"
+other() { [ -r "$ajx_dir/theirs" ] || [ ! -r "$ajx_also/theirs" ] || [ ! -x "$ajx_also/$ajx_me" ] || AJX_DOCKER_BEEN=$ajx_was exec "$ajx_also/$ajx_me" "$@"; } # the list is gone here
+other "$@"
+note() { echo "$1" 2>/dev/null >>"$ajx_dir/held" || echo "$1" 2>/dev/null >>"$ajx_also/held"; }
 
 # The command is word $ajx_n; docker's own options are the words before $ajx_g.
 ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to= ajx_way=
@@ -34,7 +38,7 @@ for ajx_a; do
   -c | --context | -l | --log-level | --config | --workdir | --tlscacert | --tlscert | --tlskey | \
     -f | --file | -p | --project-name | --profile | --env-file | --project-directory | --parallel | --progress | --ansi) ajx_skip=1 ;;
   -*) ;;
-  compose | container | volume | system | stack) if [ "$ajx_group" ]; then ajx_verb=$ajx_a; else ajx_group=$ajx_a ajx_g=$ajx_i; fi ;;
+  compose | container | volume | network | system | stack) if [ "$ajx_group" ]; then ajx_verb=$ajx_a; else ajx_group=$ajx_a ajx_g=$ajx_i; fi ;;
   *) ajx_verb=$ajx_a ;;
   esac
   if [ "$ajx_verb" ]; then ajx_n=$ajx_i; break; fi
@@ -60,14 +64,14 @@ teardown:* | *.down | *.rm | *.remove | *.kill | *.stop | *.prune) ;;
 esac
 if [ "$ajx_server" = slow ]; then
   echo "ajx did not run this $ajx_me command: docker does not say which server it is. Run this again" >&2
-  echo silent >>"$ajx_dir/held"
+  note silent
   exit 1
 elif [ "$ajx_server" ]; then # `docker context use` can lead to another docker at any time: docker says which one it is
   [ "$ajx_me" = docker ] || ajx_file=docker # else $ajx_file is the real one
   ajx_now=$(AJX_DOCKER_ASKS=1 "$ajx_file" info --format '{{.ID}}' 2>/dev/null </dev/null | tr -dc A-Za-z0-9)
   if [ "$ajx_now" != "$ajx_server" ] && { [ "$ajx_now" ] || AJX_DOCKER_ASKS=1 "$ajx_file" ps -q >/dev/null 2>&1 </dev/null; }; then
     echo "ajx did not run this $ajx_me command: docker leads to another server than before, so it can reach what is yours there" >&2
-    echo elsewhere >>"$ajx_dir/held"
+    note elsewhere
     exit 1
   fi
 fi
@@ -75,20 +79,24 @@ case $ajx_at:$ajx_group.$ajx_verb in
 *:compose.down | *:compose.rm | *:compose.kill | *:compose.stop) ;;
 teardown:.rm | teardown:.kill | teardown:.stop | teardown:container.rm | teardown:container.remove | teardown:container.kill | \
   teardown:container.stop | teardown:container.prune | teardown:volume.rm | teardown:volume.remove | teardown:volume.prune | \
-  teardown:system.prune | teardown:stack.rm | teardown:stack.remove | teardown:stack.down) ;;
+  teardown:network.rm | teardown:network.remove | teardown:network.prune | teardown:system.prune | teardown:stack.rm | teardown:stack.remove | teardown:stack.down) ;;
 *)
   case "$ajx_group.$ajx_verb $* " in compose.up*" -d "* | compose.up*" --detach "* | compose.up*" --wait "*) ;; compose.up*) : >"$ajx_dir/later" ;; esac # it can stand in the background
-  case $ajx_group.$ajx_verb in compose.up | compose.create | compose.run | compose.start | .run | .create | container.run | container.create | volume.create) : >"$ajx_dir/brought" ;; esac
+  case $ajx_group.$ajx_verb in compose.up | compose.create | compose.run | compose.start | .run | .create | container.run | container.create | volume.create | network.create) : >"$ajx_dir/brought" ;; esac
   exec "$ajx_real" "$@"
   ;;
 esac
-[ "$ajx_way" ] || [ -s "$ajx_dir/theirs" ] || [ -e "$ajx_dir/silent" ] || [ ! -e "$ajx_dir/theirs" ] || exec "$ajx_real" "$@"
+[ "$ajx_way" ] || [ -s "$ajx_dir/theirs" ] || [ -e "$ajx_dir/silent" ] || [ ! -r "$ajx_dir/theirs" ] || exec "$ajx_real" "$@"
 
 ajx_t=$ajx_dir/$$
-{ mkdir "$ajx_t" && : >"$ajx_t/hit"; } 2>/dev/null || { echo "ajx did not run this $ajx_me command: the commands of the trial are over" >&2; exit 1; }
+{ mkdir "$ajx_t" && : >"$ajx_t/hit"; } 2>/dev/null || { other "$@"; note lost; echo "ajx did not run this $ajx_me command: the commands of the trial are over, or the list of what is yours is gone" >&2; exit 1; }
 trap 'rm -rf "$ajx_t"' EXIT
 trap 'exit 130' HUP INT TERM
-on() { rm -rf "$ajx_t"; exec "$ajx_real" "$@"; }
+on() {
+  if [ -e "$ajx_t/hit" ] && [ -r "$ajx_dir/theirs" ]; then rm -rf "$ajx_t"; exec "$ajx_real" "$@"; fi
+  other "$@" # the folder went while this looked
+  no "its list of what is yours is gone, so it cannot tell what that would remove" lost
+}
 # ask K WORDS ARGS: the first K-1 of ARGS, then WORDS (quoted for eval). K 0: docker itself, for docker-compose.
 ask() (
   export AJX_DOCKER_ASKS=1
@@ -105,7 +113,7 @@ quoted() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 [ "$ajx_me" != docker-compose ] || ajx_g=0
 no() {
   echo "ajx did not run this $ajx_me command: $1" >&2
-  echo "$2" >>"$ajx_dir/held"
+  note "$2"
   exit 1
 }
 ask $ajx_g "ps -q" "$@" >"$ajx_t/out" 2>&1 </dev/null || on "$@" # docker is off: it says so itself
@@ -139,7 +147,7 @@ if [ "$ajx_group" = compose ]; then # compose itself tells what it would do, wit
     ajx_ids=$(ask $ajx_n "ps -a -q" "$@" 2>/dev/null </dev/null | tr '\n' ' ')
     [ ! "$ajx_ids" ] || ask $ajx_g "container inspect -f 'container {{.Name}}' $ajx_ids" "$@" 2>/dev/null </dev/null | tr -d / >"$ajx_t/hit"
   }
-  sed -n 's/^.*Container \([^ ]*\) .*$/container \1/p; s/^.*Volume \([^ ]*\) .*$/volume \1/p' "$ajx_t/out" >>"$ajx_t/hit"
+  sed -n 's/^.*Container \([^ ]*\) .*$/container \1/p; s/^.*Volume \([^ ]*\) .*$/volume \1/p; s/^.*Network \([^ ]*\) .*$/network \1/p' "$ajx_t/out" >>"$ajx_t/hit"
   sed -n 's/^.*Going to remove //p' "$ajx_t/out" | tr -d , | tr ' ' '\n' | sed 's/^/container /' >>"$ajx_t/hit"
 else
   ajx_i=0 ajx_skip= ajx_volumes= ajx_all= ajx_only= ajx_ids=
@@ -163,6 +171,10 @@ else
     *)
       case $ajx_group in
       volume) echo "volume $ajx_a" >>"$ajx_t/hit" ;;
+      network)
+        echo "network $ajx_a" >>"$ajx_t/hit"
+        ask $ajx_g "network inspect -f 'network {{.Name}}' $ajx_a" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null # it can be an id
+        ;;
       stack) ask $ajx_g "ps -a --filter label=com.docker.stack.namespace=$ajx_a --format 'container {{.Names}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null ;;
       *)
         echo "container ${ajx_a#/}" >>"$ajx_t/hit"
@@ -174,30 +186,29 @@ else
   done
   [ ! "$ajx_ids" ] || ask $ajx_g "container inspect -f 'container {{.Name}}' $ajx_ids" "$@" 2>/dev/null </dev/null | tr -d / >>"$ajx_t/hit"
   if [ "$ajx_verb" = prune ]; then
-    [ "$ajx_group" = volume ] || ask $ajx_g "ps -a --filter status=exited --filter status=created --filter status=dead $ajx_only --format 'container {{.Names}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null
+    [ "$ajx_group" = volume ] || [ "$ajx_group" = network ] || ask $ajx_g "ps -a --filter status=exited --filter status=created --filter status=dead $ajx_only --format 'container {{.Names}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null
+    [ "$ajx_group" = volume ] || [ "$ajx_group" = container ] || ask $ajx_g "network ls --filter dangling=true $ajx_only --format 'network {{.Name}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null
     # docker before 23 removes those with a name as well
     [ "$ajx_group$ajx_all" = volume1 ] || case $(ask $ajx_g "version --format '{{.Client.APIVersion}}'" "$@" 2>/dev/null </dev/null) in
     1.[0-9] | 1.[123][0-9] | 1.4[01] | '') ;;
     *) ajx_only="$ajx_only --filter label=com.docker.volume.anonymous" ;;
     esac
-    [ "$ajx_group$ajx_volumes" = container ] || [ "$ajx_group$ajx_volumes" = system ] || ask $ajx_g "volume ls --filter dangling=true $ajx_only --format 'volume {{.Name}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null
+    [ "$ajx_group" = network ] || [ "$ajx_group$ajx_volumes" = container ] || [ "$ajx_group$ajx_volumes" = system ] || ask $ajx_g "volume ls --filter dangling=true $ajx_only --format 'volume {{.Name}}'" "$@" >>"$ajx_t/hit" 2>/dev/null </dev/null
   fi
 fi
-[ -e "$ajx_t/hit" ] || exit 1
 [ -s "$ajx_t/hit" ] || on "$@"
 if [ "$ajx_aged" ] || [ -e "$ajx_dir/silent" ]; then
   if [ "$ajx_since" ]; then # it can be another docker, or one that is on now: the age of each thing tells
-    ajx_found=$(for ajx_a in container volume; do
-      ajx_d=Created
-      [ $ajx_a = container ] || ajx_d=CreatedAt
+    ajx_found=$(for ajx_a in container volume network; do
+      case $ajx_a in container) ajx_d=.Created ;; volume) ajx_d=.CreatedAt ;; *) ajx_d='json .Created' ;; esac
       ajx_ids=$(sed -n "s/^$ajx_a //p" "$ajx_t/hit" | sort -u | while read -r ajx_k; do printf '%s ' "$(quoted "$ajx_k")"; done)
-      [ ! "$ajx_ids" ] || ask $ajx_g "$ajx_a inspect -f '$ajx_a {{.Name}} {{.$ajx_d}}' $ajx_ids" "$@" 2>/dev/null </dev/null
+      [ ! "$ajx_ids" ] || ask $ajx_g "$ajx_a inspect -f '$ajx_a {{.Name}} {{$ajx_d}}' $ajx_ids" "$@" 2>/dev/null </dev/null
     done | awk -v since="$ajx_since" 'function n(t, p, o) { # seconds, in UTC
         split(t, p, /[^0-9]+/)
         if (match(t, /[+-][0-9][0-9]:?[0-9][0-9]$/)) { o = substr(t, RSTART); sub(/:/, "", o); o = (o ~ /^-/ ? -1 : 1) * (substr(o, 2, 2) * 60 + substr(o, 4, 2)) }
         if (p[2] < 3) { p[1]--; p[2] += 12 }
         return (((365 * p[1] + int(p[1] / 4) - int(p[1] / 100) + int(p[1] / 400) + int((153 * p[2] - 457) / 5) + p[3]) * 24 + p[4]) * 60 + p[5] - o) * 60 + p[6]
-      } n($3) < n(since) { sub("/", "", $2); print $1, $2 }' | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+      } { gsub(/"/, "", $3) } n($3) < n(since) { sub("/", "", $2); print $1, $2 }' | tr '\n' ',' | sed 's/,$//; s/,/, /g')
     [ "$ajx_found" ] || on "$@"
     no "it would remove or stop what was there before: $ajx_found. If that is meant, do it yourself" "$ajx_found"
   fi
@@ -205,6 +216,5 @@ if [ "$ajx_aged" ] || [ -e "$ajx_dir/silent" ]; then
   no "docker did not answer when ajx asked what is yours. Run this again" silent
 fi
 ajx_found=$(sort -u "$ajx_t/hit" | grep -Fx -f "$ajx_dir/theirs" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
-[ -e "$ajx_dir/theirs" ] || exit 1
 [ "$ajx_found" ] || on "$@"
 no "it would remove or stop what this attempt did not make: $ajx_found. If that is meant, do it yourself" "$ajx_found"

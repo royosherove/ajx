@@ -1888,8 +1888,8 @@ class Run(held_sign_in.Holder):
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
-    guard_asked, guard_told, guard_missing = False, False, None
+    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
+    guard_asked, guard_told, guard_missing, docker_noted = False, False, None, False
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -3911,8 +3911,11 @@ class Run(held_sign_in.Holder):
             return docker_guard.held_elsewhere(self)
         if names == "silent":
             return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+        if names == docker_guard.LOST:
+            return {"why": "the list of what docker had before this attempt was removed while the cleanup ran, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
+                    "step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
         own = self.state.get("compose_project")
-        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ") + "`" for each in names.split(", "))
+        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}",
                 "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
 
