@@ -223,8 +223,8 @@ class Reports:
                 if not _ended(out):
                     self.first = os.fsdecode(Path(f"{place(out)}/first").read_bytes()).split("\n")
                     if came := self._strange():   # they can be paid for, as when another machine went on
-                        self.say(f"NOTE {inputfiles.listing(came)} came into the output folder after an ajx began there that was killed, and that one did not make them. They count as they are, but "
-                                 f"ajx cannot tell whether they were made from today's files. To make one anew, delete its folder in `{self.kept.runs()}`.")
+                        self.say(f"NOTE {inputfiles.listing(came)} came into the output folder after an ajx began there that was killed, and that one did not make them. Those with a `state.json` count as they are, "
+                                 f"but ajx cannot tell whether they were made from today's files. To make one anew, or when only a few of its files came, delete its folder in `{self.kept.runs()}`.")
         for name in self.back:
             path = f"{self.kept.runs()}/{name}/state.json"
             with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):

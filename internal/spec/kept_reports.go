@@ -63,7 +63,7 @@ func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 		if data, err := os.ReadFile(r.kept.Reports() + "/first"); err == nil && !r.kept.ended() {
 			r.first = strings.Split(string(data), "\n")
 			if came := r.strange(); len(came) > 0 { // they can be paid for, as when another machine went on
-				say(fmt.Sprintf("NOTE %s came into the output folder after an ajx began there that was killed, and that one did not make them. They count as they are, but ajx cannot tell whether they were made from today's files. To make one anew, delete its folder in `%s`.", InputList(came), r.kept.runs()))
+				say(fmt.Sprintf("NOTE %s came into the output folder after an ajx began there that was killed, and that one did not make them. Those with a `state.json` count as they are, but ajx cannot tell whether they were made from today's files. To make one anew, or when only a few of its files came, delete its folder in `%s`.", InputList(came), r.kept.runs()))
 			}
 		}
 	}
