@@ -6265,7 +6265,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     log(f"NOTE {project_files.line(part)}")
         if not dry_run:
             due = _named_now(spec, plan, runs, stages)
-            for note in unrun_setup.own_notes(*due) + unrun_setup.agent_call_notes(*due):
+            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(*due):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")

@@ -112,7 +112,7 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 					return cmd.ProcessState.ExitCode(), string(out)
 				}
 				_, out := ajx("doctor")
-				if says := "the agent does not get " + strings.Join(c.kept, ", ") + " of your shell; setup, checks and cleanup do\n"; strings.Contains(out, says) == c.blocked {
+				if says := "the agent does not get " + strings.Join(c.kept, ", ") + " of your shell; setup, checks and cleanup do. If one of them starts an agent itself, that call can be paid with it\n"; strings.Contains(out, says) == c.blocked {
 					t.Errorf("doctor: %q\n%s", says, out)
 				}
 				_ = os.Remove(at("ran"))
@@ -136,8 +136,8 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 				if code != 0 || string(ran) != "preflight\nsetup\nverify\nteardown\n" || strings.Contains(out, "when this attempt began") {
 					t.Errorf("run: exit %d, ran %q\n%s", code, ran, out)
 				}
-				if strings.Contains(out, "a command of the trial names") {
-					t.Errorf("a note for no agent call\n%s", out)
+				if says := "NOTE cell c: setup, checks and cleanup get " + strings.Join(c.kept, ", ") + " of your shell, the agent does not (auth "; strings.Count(out, says) != map[bool]int{false: 1}[c.blocked] {
+					t.Errorf("not once %q\n%s", says, out)
 				}
 				lines, _ := os.ReadFile(at("rec"))
 				calls := map[string]int{}
@@ -174,56 +174,41 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 	}
 }
 
-// TestParityACommandThatStartsTheAgentIsNamed: a check that asks the agent itself is paid with that key from now on, which is said before anything starts.
-func TestParityACommandThatStartsTheAgentIsNamed(t *testing.T) {
-	const says = "NOTE cell c: a command of the trial names `claude`. If it starts it, that call gets ANTHROPIC_API_KEY of your shell, which auth claude-subscription keeps from the worker, and can be paid with it. " +
-		"To keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it\n"
+// TestParityTheKeyOfTheCommandsIsSaidOnce: before anything starts, for a check that asks the agent itself is paid with that key from now on.
+func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
+	const says = "NOTE cells c, d: setup, checks and cleanup get ANTHROPIC_API_KEY of your shell, the agent does not (auth claude-subscription). If one of them starts an agent itself, that call can be paid with it: " +
+		"to keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it\n"
 	for _, c := range []struct {
-		check, script, auth string
-		said                bool
+		check, auth, key string
+		said             bool
 	}{
-		{check: "claude -p 'is it good?' | grep -q yes", said: true},
-		{check: "timeout 60 claude --model x --print hi", said: true},
-		{check: "sh judge.sh", script: "#!/bin/sh\n# asks\nclaude -p hi\n", said: true},
-		{check: "sh judge.sh", script: "claude \\\n  --model x \\\n  -p 'judge it'\n", said: true},
-		{check: "gemini -p draw > a.txt; claude -p 'judge a'", said: true},
-		{check: "C=claude; $C -p x", said: true},
-		{check: "test -n $ANTHROPIC_API_KEY && ~/.local/bin/claude -p x", said: true},
-		{check: "npx @anthropic-ai/claude-code -p x", said: true},
-		{check: "python3 judge.py", script: "from claude_agent_sdk import query\n", said: true},
-		{check: "env -u ANTHROPIC_API_KEY claude -p hi"},
-		{check: "ANTHROPIC_API_KEY= claude -p hi"},
-		{check: "ssh claude@host -p 22 true; test -f .claude/x -o -f claude.md"},
-		{check: "sh judge.sh", script: "unset ANTHROPIC_API_KEY\nclaude -p hi\n"},
-		{check: "sh judge.sh", script: "# claude -p hi\ntrue\n"},
-		{check: "test -d docs/claude && mkdir -p x"},
-		{check: "claude -p hi", auth: "inherit"},
-		{check: "claude -p hi", auth: "claude-subscription\"\nenv = { ANTHROPIC_API_KEY = \"given\" }\n#"},
+		{check: "run = \"make judge\"", auth: "claude-subscription", key: "made-up", said: true},
+		{check: "run = \"make judge\"", auth: "claude-subscription"},
+		{check: "run = \"make judge\"", auth: "inherit", key: "made-up"},
+		{check: "type = \"file_exists\"\npath = \"x\"", auth: "claude-subscription", key: "made-up"},
+		{check: "run = \"make judge\"", auth: "claude-subscription\"\nenv = { ANTHROPIC_API_KEY = \"given\" }\n#", key: "made-up"},
 	} {
 		dir := realpath(t.TempDir())
-		write := func(name, text string) {
-			_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		trial := "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + dir + "/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[[verify]]\nname = \"v\"\n" + c.check + "\n[reporter]\nharness = \"claude-code\"\n"
+		for _, id := range []string{"c", "d"} {
+			trial += "[[cells]]\nid = \"" + id + "\"\nharness = \"claude-code\"\nauth = \"" + c.auth + "\"\n"
+		}
+		_ = os.Mkdir(filepath.Join(dir, "bin"), 0o755)
+		for name, text := range map[string]string{"trial.toml": trial, "task-prompt.md": "x\n", "bin/claude": "#!/bin/sh\necho 9.9.9\n"} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		auth := c.auth
-		if auth == "" {
-			auth = "claude-subscription"
-		}
-		write("p/judge.sh", c.script)
-		write("p/judge.py", c.script)
-		write("task-prompt.md", "x\n")
-		write("bin/claude", "#!/bin/sh\necho 9.9.9\n")
-		write("trial.toml", "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \""+dir+"/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\nfixture_dir = \"p\"\n[[verify]]\nname = \"v\"\nrun = \"\"\""+c.check+"\"\"\"\n"+
-			"[reporter]\nharness = \"claude-code\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\nauth = \""+auth+"\"\n")
-		for _, args := range [][]string{{"validate"}, {"doctor"}, {"run", "--dry-run"}} {
+		for _, args := range [][]string{{"validate"}, {"run", "--dry-run"}} {
 			for _, argv := range [][]string{{goBin}, {python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}} {
 				cmd := exec.Command(argv[0], append(append(argv[1:], args[0], filepath.Join(dir, "trial.toml")), args[1:]...)...)
-				cmd.Env = append(env(), "HOME="+dir+"/home", "PATH="+dir+"/bin:"+os.Getenv("PATH"), "ANTHROPIC_API_KEY=made-up-value")
+				cmd.Env = append(env(), "HOME="+dir+"/home", "PATH="+dir+"/bin:"+os.Getenv("PATH"))
+				if c.key != "" {
+					cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY="+c.key)
+				}
 				out, _ := cmd.CombinedOutput()
-				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "a command of the trial names") {
-					t.Errorf("%s %v %q: said %d times\n%s", argv[0], args, c.check, n, out)
+				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "setup, checks and cleanup get") {
+					t.Errorf("%s %v %q %s: said %d times\n%s", argv[0], args, c.check, c.auth, n, out)
 				}
 			}
 		}

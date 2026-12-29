@@ -193,34 +193,19 @@ def _setup_texts(spec):
     return "".join(f"{one.get('run') or ''}\n" for one in spec["setup"])
 
 
-_AGENT_NAMED = re.compile(r"(?:^|[^\w./@-]|bin/|@anthropic-ai/|@google/)(claude|gemini)(?:[-_](?:code|cli|agent[-_]sdk))?(?:[^\w./@-]|\Z)", re.A)
-
-
-def _key_gone(name, text):
-    """The text itself takes this variable away, or gives it a value."""
-    return _has(rf"\benv -i\b|(?:-u|--unset)[ =]?{name}\b|\bunset\b[^\n;&|]*\b{name}\b|\b{name}=", text)
-
-
-def agent_call_notes(spec, plan):
-    """A command names the cell's agent, and gets a key that the sign-in type keeps from the worker: a call that it makes is paid with it. Whether
-    it starts one, no pattern can tell for sure, so the line says "if". shortcut: a name in a file that ajx does not follow (package.json, a program)
-    is not seen; environments.md says it for all."""
-    root, texts, cells = os.path.realpath(spec["task"].get("fixture_dir") or "."), [], {}
-    for cmd in (cmd for kind in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(kind) or ()):
-        run = cmd.get("run") or ""
-        texts.append("\n".join([run, *(waysback.LINE_COMMENT.sub(r"\1", small_text(file)) for file in waysback._files_run(root, run))]))
+def command_key_notes(spec, plan):
+    """The commands get a key that the sign-in type keeps from the agent, so a command that starts the agent itself is paid with it. No pattern finds
+    each such command (make, npx, a script of a script), so it is said to all who have the key in the shell."""
+    cells = {}
+    if not any(cmd.get("run") for kind in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(kind) or ()):
+        return []
     for cell, _ in plan:
         if specmod.environment_for(spec, cell):
             continue
         auth = specmod.auth_for(spec, cell)
-        env = specmod.worker_env(spec, cell, auth)
-        for text in texts:
-            names = [name for name in payers.for_commands_alone(auth, env, ()) if not _key_gone(name, text)]
-            program = {"claude-code": "claude", "gemini-cli": "gemini"}.get(payers.agent_of(auth))
-            if not names or program not in _AGENT_NAMED.findall(text):
-                continue
-            cells.setdefault(f"a command of the trial names `{program}`. If it starts it, that call gets {', '.join(names)} of your shell, which auth {auth.profile} keeps from the worker, and can be paid with it. "
-                             f"To keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
+        if names := payers.for_commands_alone(auth, specmod.worker_env(spec, cell, auth), ()):
+            cells.setdefault(f"setup, checks and cleanup get {', '.join(names)} of your shell, the agent does not (auth {auth.profile}). If one of them starts an agent itself, that call can be paid with it: "
+                             f"to keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]
 
 
