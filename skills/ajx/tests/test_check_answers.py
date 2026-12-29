@@ -189,6 +189,17 @@ class Lines(unittest.TestCase):
                                  ("[0-9]*.txt", "0 match(es): []"), ("[Mm]akefile", "0 match(es): []"), ("*.[Cc][Ss][Vv]", "0 match(es): []")):
                 self.assertEqual(FileExistsCheck().run({"path": path}, {"workspace": folder})["detail"], detail)
 
+    def test_a_name_in_brackets_leads_through_no_link_of_the_worker(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as away:
+            for at in (Path(away) / "own", Path(folder) / "app" / "[slug]"):
+                at.mkdir(parents=True)
+                (at / "page.tsx").write_text("x")
+            (Path(folder) / "app" / "s").symlink_to(away)
+            with mock.patch.object(os, "listdir", side_effect=os.listdir) as asked:
+                res = FileExistsCheck().run({"path": "app/[slug]/**/page.tsx"}, {"workspace": folder})
+            self.assertIn("1 match(es): ['app/[slug]/page.tsx']", res["detail"])
+            self.assertFalse([call for call in asked.call_args_list if str(call.args[0]).endswith(("/s", "/own"))])
+
     def test_a_mark_in_the_first_piece_alone(self):
         pieces = [b"\xef\xbb", b"\xbfid", b"\n", b""]
         self.assertEqual(outsearch.search("^id$", lambda size: pieces.pop(0)), outsearch.FOUND)

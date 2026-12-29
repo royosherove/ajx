@@ -839,7 +839,7 @@ class FileExistsCheck(Check):
     LOOKED_FOR = "; looked for "   # begins what the detail says of a path with a [name] in it
     # [slug], as Next.js, SvelteKit, Nuxt and Astro name the files of a route. Not [0-9], and not [Mm]akefile.
     _NAME_PART = re.compile(r"(?<![A-Za-z\]])\[\[?(?:\.\.\.)?(?:[A-Za-z_]|[A-Za-z_]{2}[\w.=+-]*)\]\]?(?![A-Za-z\[])", re.A)
-    _SET = re.compile(r"\[(!?(?:\][^\]]*|[^\]]+))\]")
+    _SET = re.compile(r"\[(!(?:\][^\]]*|[^\]]+)|\][^\]]*|[^!\]][^\]]*)\]")
     LIMIT = 1_000_000_000  # how much of a file, in bytes, `contains` is looked for in; the Go CLI has the same limit
 
     @classmethod
@@ -902,26 +902,42 @@ class FileExistsCheck(Check):
         return Path(at)
 
     @classmethod
-    def _glob(cls, workspace, pattern):
-        """pathlib's glob, but a [part] also stands for itself: [slug] is the name of a folder too."""
+    def _glob(cls, ctx, workspace, pattern):
+        """pathlib's glob, but a [part] also stands for itself: [slug] is the name of a folder too. It goes through no link that the worker made."""
         parts = [part for part in pattern.split("/") if part not in ("", ".")]
         if pattern.endswith("/") or not any(map(cls._SET.search, parts)):
             yield from workspace.glob(pattern)
             return
-        regex = "/".join(".*" if part == "**" else cls._part(part) for part in parts).replace(".*/", "(?:[^/]+/)*")
-        wide = "/".join(re.sub(r"\*+", "*", cls._SET.sub("*", part)) if cls._SET.search(part) else part for part in parts)
-        yield from (path for path in workspace.glob(wide) if re.fullmatch(regex, path.relative_to(workspace).as_posix(), re.S))
+
+        def walk(folder, parts):
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                return
+            deep = parts[0] == "**"
+            rest = parts[1:]
+            if deep and rest:
+                yield from walk(folder, rest)
+            name = None if deep else re.compile(cls._part(parts[0]), re.S)
+            for path in (folder / one for one in names if deep or name.fullmatch(one)):
+                if not rest:
+                    yield path
+                if deep and path.is_dir() and not path.is_symlink():
+                    yield from walk(path, parts)
+                elif not deep and rest and path.is_dir() and (not path.is_symlink() or cls._through_links(ctx, path.relative_to(workspace))):
+                    yield from walk(path, rest)
+        yield from walk(workspace, parts)
 
     @classmethod
     def _part(cls, text):
         out, end = "", 0
         for found in [*cls._SET.finditer(text), None]:
-            out += "".join({"*": "[^/]*", "?": "[^/]"}.get(c) or re.escape(c) for c in text[end:found.start() if found else None])
+            out += "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in text[end:found.start() if found else None])
             if found:
                 body, end = found[1], found.end()
-                no, body = body[0] == "!" and len(body) > 1, body[1:] if body[0] == "!" and len(body) > 1 else body
+                no, body = body[0] == "!", body.removeprefix("!")
                 chars = re.escape(body[0]) + re.sub(r"\\-(.[^-]?)", r"-\1", re.escape(body[1:]), flags=re.S)   # a dash between two is a range
-                out += f"(?:{re.escape(found[0])}|(?!/)[{'^' * no}{chars}])"
+                out += f"(?:{re.escape(found[0])}|[{'^' * no}{chars}])"
                 try:
                     re.compile(out)
                 except re.error:   # [...sign-in] is no set: n comes after i
@@ -958,7 +974,7 @@ class FileExistsCheck(Check):
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                for path in dict.fromkeys(self._glob(workspace, pattern)):   # with two ** pathlib finds one file twice
+                for path in dict.fromkeys(self._glob(ctx, workspace, pattern)):   # with two ** pathlib finds one file twice
                     relative = path.relative_to(workspace)
                     place = self._through_links(ctx, relative)
                     match, note = self._matches(root_fd, place, regex) if place else (False, "")

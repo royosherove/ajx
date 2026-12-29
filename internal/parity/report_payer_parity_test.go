@@ -14,7 +14,7 @@ import (
 // once, before the first worker, with the line that changes it. That line is true: with it no call has the key. Who is not touched reads nothing new.
 func TestParityWhoPaysTheReportIsSaid(t *testing.T) {
 	const plan, says = "auth = \"claude-subscription\"\n", "he report calls are paid with "
-	const line = "The report calls are paid with ANTHROPIC_API_KEY of your shell, the agent of cell c is not. To put them on that sign-in too, write `auth = \"claude-subscription\"` under [reporter]"
+	const line = "The report calls are paid with ANTHROPIC_API_KEY of your shell, the agent of cell c is not. To put them on the sign-in of cell c too, write `auth = \"claude-subscription\"` under [reporter]"
 	const command, file = "run = \"test -f made.txt\"\n", "type = \"file_exists\"\npath = \"made.txt\"\n"
 	table := "[auth.mine]\ntype = \"claude-bedrock\"\nenv = { AWS_REGION = \"eu-west-1\" }\n"
 	for _, c := range []struct {
@@ -30,6 +30,11 @@ func TestParityWhoPaysTheReportIsSaid(t *testing.T) {
 		{name: "what unset names", check: command, cell: "auth = \"mine\"\n", more: "[auth.mine]\ntype = \"claude-subscription\"\nunset = [\"ANTHROPIC_*\"]\n", shell: []string{"ANTHROPIC_API_KEY"}, want: "NOTE " + strings.Replace(line, "claude-subscription", "mine", 1) + "\n"},
 		{name: "inherit is no sign-in", check: file, cell: plan, reporter: "auth = \"inherit\"\n", shell: []string{"ANTHROPIC_API_KEY"}, want: line},
 		{name: "two cells", check: file, cell: plan, more: "[[cells]]\nid = \"d\"\nharness = \"claude-code\"\n" + plan, shell: []string{"ANTHROPIC_API_KEY"}, want: "the agent of cells c, d is not. "},
+		{name: "another key in the table", check: file, cell: "auth = \"mine\"\n", more: "[auth.mine]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${OTHER_KEY}\" }\n", shell: []string{"ANTHROPIC_API_KEY", "OTHER_KEY=2"},
+			want: strings.Replace(line, "claude-subscription", "mine", 1) + "\n"},
+		{name: "the same key in the table", check: file, cell: "auth = \"mine\"\n", more: "[auth.mine]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${ANTHROPIC_API_KEY}\" }\n", shell: []string{"ANTHROPIC_API_KEY"}},
+		{name: "the account stands in the cell's env", check: file, cell: plan + "env = { CLAUDE_CONFIG_DIR = \"/x\" }\n", shell: []string{"ANTHROPIC_API_KEY"},
+			want: line + ". The reporter gets no [env] and no env of a cell: when that account needs CLAUDE_CONFIG_DIR, give it in an [auth.*] table and name that table there\n"},
 		{name: "the reporter is on the plan", check: file, cell: plan, reporter: plan, shell: []string{"ANTHROPIC_API_KEY"}, runs: true},
 		{name: "the reporter names the key", check: file, cell: plan, reporter: "auth = \"anthropic-api\"\n", shell: []string{"ANTHROPIC_API_KEY"}},
 		{name: "the reporter has a key of its own", check: file, cell: plan, reporter: "auth = \"mine\"\n", more: "[auth.mine]\ntype = \"inherit\"\nenv = { ANTHROPIC_API_KEY = \"${OTHER_KEY}\" }\n", shell: []string{"ANTHROPIC_API_KEY", "OTHER_KEY"}},
@@ -64,13 +69,16 @@ func TestParityWhoPaysTheReportIsSaid(t *testing.T) {
 					cmd := exec.Command(argv[0], append(append(argv[1:], args[0], at("trial.toml")), args[1:]...)...)
 					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec"))
 					for _, name := range c.shell {
-						cmd.Env = append(cmd.Env, name+"=1-made-up-value")
+						if !strings.Contains(name, "=") {
+							name += "=1"
+						}
+						cmd.Env = append(cmd.Env, name+"-made-up-value")
 					}
 					out, _ := cmd.CombinedOutput()
 					return string(out)
 				}
 				see := func(what, out string) {
-					if n := strings.Count(out, says); c.want == "" && n > 0 || c.want != "" && (n != 1 || !strings.Contains(out, c.want)) || strings.Contains(out, "1-made-up") {
+					if n := strings.Count(out, says); c.want == "" && n > 0 || c.want != "" && (n != 1 || !strings.Contains(out, c.want)) || strings.Contains(out, "-made-up-value") {
 						t.Errorf("%s: said %d times, not once %q\n%s", what, n, c.want, out)
 					}
 				}

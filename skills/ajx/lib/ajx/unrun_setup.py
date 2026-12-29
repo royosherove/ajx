@@ -215,17 +215,23 @@ def report_payer(spec, plan):
     """The cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else."""
     rep = spec["reporter"]
     payer, cells = payers.shell_payer(specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})), {}
+    apart = []
     for cell, _ in plan if payer else ():
         if cell["harness"] != rep["harness"] or cell["id"] in cells:
             continue
         auth = specmod.auth_for(spec, cell)
         env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
-        if payer not in env and (env_name_matches(payer, auth.unset()) or payer in withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None)):
+        value, table = env.get(payer), auth.env()   # with another key in its [auth.*] table the cell does not pay with the one of the shell
+        if payer not in env and (env_name_matches(payer, auth.unset()) or payer in withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None)) \
+                or value and payer in payers.AGENT_KEYS and table.get(payer) == value != os.environ.get(payer):
+            apart = apart if cells else sorted({*(spec.get("env") or {}), *(cell.get("env") or {})} - {*table})
             cells[cell["id"]] = auth.profile
     if not cells:
         return ""
+    first, way = next(iter(cells.items()))
     return (f"The report calls are paid with {payer} of your shell, the agent of {'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is not. "
-            f'To put them on that sign-in too, write `auth = "{next(iter(cells.values()))}"` under [reporter]')
+            f'To put them on the sign-in of cell {first} too, write `auth = "{way}"` under [reporter]'
+            + (f". The reporter gets no [env] and no env of a cell: when that account needs {' or '.join(apart)}, give it in an [auth.*] table and name that table there" if apart else ""))
 
 
 def payer_notes(spec, plan, reported):

@@ -6279,6 +6279,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")
+        reported = []   # the attempts whose report calls are still to be made
         if not dry_run:
             due = _named_now(spec, plan, runs, stages)
             older = {run.run_id for run in runs if run.done("prepare") and payers.older_commands(run.state)}
@@ -6409,7 +6410,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         try:
-            how = {"synthesize": synthesize and not recovery, "log": log, "changed_since": since.since()}
+            def calls(message):
+                if message.startswith("synthesis: one reporter model call") and (said := unrun_setup.report_payer(spec, plan)) and not unrun_setup.report_payer(spec, reported):
+                    log(f"NOTE {said}")
+                log(message)
+            how = {"synthesize": synthesize and not recovery, "log": calls, "changed_since": since.since()}
             try:
                 render.matrix_report(spec, kept_only=kept_only, **how)
             finally:

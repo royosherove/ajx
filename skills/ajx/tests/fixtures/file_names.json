@@ -25,7 +25,7 @@
   {"path": "*.[Cc][Ss][Vv]", "files": ["a.csv", "b.CSV", "c.txt"], "found": ["a.csv", "b.CSV"]},
   {"path": "a[.*]b", "files": ["a.b", "a*b", "axb"], "found": ["a*b", "a.b"]},
   {"path": "[]", "files": ["[]", "x"], "found": ["[]"]},
-  {"path": "[!]", "files": ["[!]", "x"], "found": ["[!]"]},
+  {"path": "[!]", "files": ["[!]", "!", "x"], "found": ["[!]"]},
   {"path": "[slug", "files": ["[slug", "s"], "found": ["[slug"]},
   {"path": "*.md", "files": ["a.md", "b/c.md"], "found": ["a.md"]},
   {"path": "**/x", "files": ["x", "a/x", "a/b/x", "a/y"], "found": ["a/b/x", "a/x", "x"]},

@@ -459,7 +459,7 @@ func ReportPayer(sp M, plan []PlanItem) string {
 	if err != nil {
 		return ""
 	}
-	payer, cells, way := plugin.ShellPayer(auth), []string{}, ""
+	payer, cells, way, apart := plugin.ShellPayer(auth), []string{}, "", []string{}
 	for _, item := range plan {
 		id := util.S(item.Cell["id"])
 		if payer == "" || item.Cell["harness"] != rep["harness"] || slices.Contains(cells, id) {
@@ -471,14 +471,27 @@ func ReportPayer(sp M, plan []PlanItem) string {
 		}
 		env := WorkerEnv(sp, item.Cell, own)
 		kept := plugin.Withheld(own, sp, item.Cell, env, nil, plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"]))))
-		if _, given := env[payer]; !given && (util.Dropped(payer, own.Unset()) || slices.Contains(kept, payer)) {
-			cells, way = append(cells, id), util.OrStr(way, own.Base().Profile)
+		value, given := env[payer]
+		table := own.Env() // with another key in its [auth.*] table the cell does not pay with the one of the shell
+		if !given && (util.Dropped(payer, own.Unset()) || slices.Contains(kept, payer)) || given && plugin.AgentKey(payer) && value != "" && table[payer] == value && value != os.Getenv(payer) {
+			if cells = append(cells, id); len(cells) == 1 {
+				way = own.Base().Profile
+				for _, name := range util.SortedKeys(util.MergeEnv(util.StrMap(sp["env"]), util.StrMap(item.Cell["env"]))) {
+					if _, in := table[name]; !in {
+						apart = append(apart, name)
+					}
+				}
+			}
 		}
 	}
 	if len(cells) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("The report calls are paid with %s of your shell, the agent of %s is not. To put them on that sign-in too, write `auth = \"%s\"` under [reporter]", payer, namedCells(cells), way)
+	said := fmt.Sprintf("The report calls are paid with %s of your shell, the agent of %s is not. To put them on the sign-in of cell %s too, write `auth = \"%s\"` under [reporter]", payer, namedCells(cells), cells[0], way)
+	if len(apart) > 0 {
+		said += fmt.Sprintf(". The reporter gets no [env] and no env of a cell: when that account needs %s, give it in an [auth.*] table and name that table there", strings.Join(apart, " or "))
+	}
+	return said
 }
 
 // PayerNotes is CommandKeyNotes, and in the same line who pays the report calls of the attempts in reported.

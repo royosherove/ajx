@@ -941,6 +941,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		}
 	}
+	reported := []spec.PlanItem{} // the attempts whose report calls are still to be made
 	if !o.DryRun {
 		due, items := namedNow(sp, plan, runs, o.Stages)
 		newer := slices.DeleteFunc(slices.Clone(items), func(it spec.PlanItem) bool {
@@ -948,7 +949,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				return r.RunID == fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) && r.done("prepare") && plugin.OlderCommands(r.State)
 			})
 		})
-		reported := []spec.PlanItem{}
 		for i, r := range runs {
 			if (len(o.Stages) == 0 || util.Contains(o.Stages, "narrate") || util.Contains(o.Stages, "extract")) && ReportCalls(r.Harness, r.State, r.RunDir, r.canStart(o.Stages)) > 0 {
 				reported = append(reported, plan[i])
@@ -1112,7 +1112,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	// Named stages start what they name: the asks are grouped again only when one of them extracted asks.
 	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
-	opts := render.MatrixOpts{Synthesize: o.Synthesize && !recovery, KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx, ChangedSince: since.Since()}
+	calls := func(m string) {
+		if said := spec.ReportPayer(sp, plan); strings.HasPrefix(m, "synthesis: one reporter model call") && said != "" && spec.ReportPayer(sp, reported) == "" {
+			log("NOTE " + said)
+		}
+		log(m)
+	}
+	opts := render.MatrixOpts{Synthesize: o.Synthesize && !recovery, KeptOnly: len(o.Stages) > 0 && !extracted, Log: calls, Ctx: ctx, ChangedSince: since.Since()}
 	err = render.MatrixReport(sp, opts)
 	if look(true); reports.Again { // no model call, and after Ctrl-C too
 		opts.KeptOnly, opts.Ctx = true, context.Background()
