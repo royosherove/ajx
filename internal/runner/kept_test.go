@@ -222,6 +222,20 @@ func TestAStagedVersionOfARemovedWorktree(t *testing.T) {
 	}
 }
 
+// The folder of the attempts can be a link: what lies there is ajx's own by either way, and comes back through a link that was there before.
+func TestALinkedFolderOfAttempts(t *testing.T) {
+	k := newKeptTrial(t)
+	path := k.trial("[ -e n ] && rm -rf p/data/a-r1; touch n", 2)
+	k.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine; sed 's|^repetitions|output_dir = \"../p/out\"\\n&|' trial/trial.toml > new; cat new > trial/trial.toml")
+	k.run(path, false, withArchive...)
+	for _, id := range []string{"a-r1", "a-r2"} {
+		if record := util.Map(util.ReadMap(k.root + "/p/data/" + id + "/state.json")["project_folder"]); record == nil || util.Truthy(record["count"]) || spec.KeptWords(record) != "" {
+			t.Fatal(id, record)
+		}
+	}
+	k.sh("grep -q succeeded p/data/a-r1/verify.json && ! ls p/data/a-r2/workspace/data/a-r1 && test -e p/data/a-r2/workspace/data/mine && test ! -e state/ajx/kept/*/reports")
+}
+
 // Of an attempt that is not archived ajx keeps only what it wrote itself.
 func TestANoteInAKeptAttemptIsNamed(t *testing.T) {
 	k := newKeptTrial(t)

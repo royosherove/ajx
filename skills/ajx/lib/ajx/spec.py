@@ -1756,7 +1756,8 @@ def _fixture_rule(spec, fixture, dst=None):
     if (copies := kept.home()) and not _inside(fixture, copies):   # what ajx keeps of the person's files
         own.append(copies)
 
-    from .owncopy import tracked   # it imports this module
+    from .kept_reports import attempt_in   # they import this module
+    from .owncopy import tracked
 
     def brought(root, real):
         if root not in shared:
@@ -1765,7 +1766,11 @@ def _fixture_rule(spec, fixture, dst=None):
 
     near = tuple(f"{d.rstrip('/')}/" for d in own)
 
+    runs = kept.linked_runs(output)
+
     def in_own(real):
+        if runs and real.startswith(f"{runs}/") and attempt_in(f"{runs}/{real[len(runs) + 1:].partition('/')[0]}") is not None:
+            return True
         return ((shared or f"{real}/".startswith(near)) and any(_inside(real, d) and not (d in (output, reports, workspaces) and brought(d, real)) for d in own)
                 or any(_inside(real, root) and real not in files for root, files in shared.items()))   # of another trial
 

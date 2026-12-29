@@ -172,7 +172,13 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 		}
 		return shared[root][real]
 	}
+	runs := linkedRuns(output)
 	inOwn := func(real string) bool {
+		if name, in := strings.CutPrefix(real, runs+"/"); runs != "" && in {
+			if attempt, _, _ := strings.Cut(name, "/"); attemptIn(runs+"/"+attempt) != nil {
+				return true
+			}
+		}
 		for _, dir := range own {
 			if inside(real, dir) && !((dir == output || dir == reports || dir == workspaces) && brought(dir, real)) {
 				return true

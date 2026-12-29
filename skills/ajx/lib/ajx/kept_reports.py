@@ -41,7 +41,7 @@ def place(out):
 
 def left(out):
     """The attempts whose reports are gone, when an ajx before this one was killed, or could not bring them back."""
-    runs, there = f"{place(out)}/runs", f"{os.path.realpath(out)}/runs"
+    runs, there = f"{place(out)}/runs", kept.store(out).runs()
     with suppress(OSError):
         if kept.home():
             return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}")]
@@ -106,7 +106,7 @@ def _miss(copy, there):
 def drop(out):
     """The reports are all there and finished, so what an ajx that was killed still has of them goes. The caller holds the lock of out."""
     if kept.home() and not left(out) and os.path.isdir(place(out)):
-        runs, there = f"{place(out)}/runs", f"{os.path.realpath(out)}/runs"
+        runs, there = f"{place(out)}/runs", kept.store(out).runs()
         plan = read_json(Path(f"{os.path.realpath(out)}/matrix-plan.json"), {})
         ids = [*((plan.get("order") if isinstance(plan, dict) else None) or []), *(os.listdir(runs) if os.path.isdir(runs) else ())]
         if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") for name in ids):
@@ -129,7 +129,7 @@ class Reports:
         if bring and os.path.isdir(place(out)):
             self.back, *_ = self._bring()   # the second names stay: this run can be refused
         for name in self.back:
-            path = f"{self.kept.out}/runs/{name}/state.json"
+            path = f"{self.kept.runs()}/{name}/state.json"
             with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
                 state = read_json(path)
                 if state["stages"]["execute"]["status"] in ("running", "interrupted"):
@@ -138,7 +138,12 @@ class Reports:
 
     def begin(self):
         """Keeps what is there before the first command."""
-        began, runs = time.monotonic(), f"{self.kept.out}/runs"
+        began, runs = time.monotonic(), self.kept.runs()
+        with self.kept.lock, suppress(OSError, ValueError):
+            if kept.home() and runs != f"{self.kept.out}/runs":
+                self.kept._begin(self.say)
+                os.makedirs(f"{self.kept.dir}/reports", 0o700, exist_ok=True)
+                self.kept.note_runs(runs)
         for name in sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ():
             if "stages" not in (attempt_in(f"{runs}/{name}") or {}):   # none, or a folder of the person
                 continue
@@ -160,11 +165,12 @@ class Reports:
         each command that began, and never of more than the other files do. begins: the raw output still grows, so a copy of it is no use."""
         with self.kept.lock, suppress(OSError, ValueError):
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
-            folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
+            folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports/runs/{name}"
             if not kept.home() or os.path.realpath(folder) != folder:
                 return
             self.kept._begin(self.say)
             os.makedirs(copies, 0o700, exist_ok=True)
+            self.kept.note_runs(os.path.dirname(folder))
             self._keep_files(self.kept.out, f"{self.kept.dir}/reports", OUT_FILES)
             self._know(name)
             self._own(name)
@@ -174,7 +180,7 @@ class Reports:
     def out_of_git(self, name):
         """The .gitignore of the output folder and of this attempt are there, when they were there before."""
         with self.kept.lock, suppress(OSError, ValueError):
-            folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports"
+            folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports"
             if kept.home() and os.path.realpath(folder) == folder and os.path.isdir(f"{copies}/runs/{name}"):
                 self._keep_files(self.kept.out, copies, OWN_FILES[:1])
                 self._keep_files(folder, f"{copies}/runs/{name}", OWN_FILES[:1])
@@ -182,7 +188,7 @@ class Reports:
     def starts(self, name, began):
         """For an attempt whose turn has come. began: it has a stage on record. When not, all that is in its folder was put there by
         something else since the run began."""
-        folder = f"{self.kept.out}/runs/{name}"
+        folder = f"{self.kept.runs()}/{name}"
         with self.kept.lock, suppress(OSError):   # its launch is refused then
             if began or name in self.known or os.path.realpath(folder) != folder:
                 return
@@ -214,10 +220,10 @@ class Reports:
         if name not in self.known:
             self.known.add(name)
             for file in OWN_FILES:
-                wrote(f"{self.kept.out}/runs/{name}/{file}")
+                wrote(f"{self.kept.runs()}/{name}/{file}")
 
     def _own(self, name):
-        folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
+        folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports/runs/{name}"
         if name not in self.known or os.path.realpath(folder) != folder:
             return
         if kept.home() and os.path.isdir(copies):
@@ -283,7 +289,7 @@ class Reports:
             at = f"{self.kept.dir}/reports/{_at(name)}"
             try:
                 self.kept._begin(self.say)
-                source = f"{self.kept.out}/{_at(name)}"
+                source = self.kept.at(name)
                 if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or _older(source, at) or _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 if os.path.lexists(at):
@@ -299,7 +305,7 @@ class Reports:
         back, gone, stays = self._bring()
         runs = f"{self.kept.dir}/reports/runs"
         names = os.listdir(runs) if os.path.isdir(runs) else []
-        if not stays and not any(_cut_off(f"{self.kept.out}/runs/{name}") for name in names):
+        if not stays and not any(_cut_off(f"{self.kept.runs()}/{name}") for name in names):
             done = [name for name in names if not (self.killed and self.owed(name))]
             if len(done) == len(names):
                 self.drop()
@@ -325,7 +331,7 @@ class Reports:
             self.room = ROOM
             for name in (*OUT_FILES[:1], *self.ids, *OUT_FILES[1:]):   # the .gitignore first, as in OWN_FILES
                 mark = "" if name in OUT_FILES else "/state.json"
-                there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
+                there, copy = self.kept.at(name), f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
                 older = has and mark and _older(there, copy) and os.path.realpath(there) == there
                 if older and not _archived(copy):

@@ -77,24 +77,7 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 					other(e, dir+"/runs", name+"/runs")
 					continue
 				}
-				for _, at := range util.MapOr(state["paths"]) {
-					if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
-						p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
-					}
-				}
-				done := util.Get(state, "stages", "archive", "status") == "done"
-				if keep && real != output { // of this trial kept_reports.go keeps them
-					p.report(run, name+"/runs/"+e.Name(), done)
-				}
-				if keep && !done && !cutOff(run) { // the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
-					p.more, p.notes = p.notes, p.more
-					p.below(run, name+"/runs/"+e.Name(), func(at, name string) {
-						if !noNote.MatchString(at[len(run)+1:]) {
-							p.reports[name] = noCopy
-						}
-					})
-					p.more, p.notes = p.notes, p.more
-				}
+				p.attempt(run, name+"/runs/"+e.Name(), state, keep, real == output)
 			}
 		case out && matrixFile.MatchString(base):
 			if keep && (real != output || !madeAnew.MatchString(base)) {
@@ -107,6 +90,36 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 }
 
 var stageNames = strings.Fields("prepare execute verify teardown normalize narrate release extract measure render archive") // runner.Stages
+
+// attempt leaves out what ajx wrote in the folder of an attempt, and keeps it. mine: of this trial, kept_reports.go does that.
+func (p *ProjectFiles) attempt(run, name string, state M, keep, mine bool) {
+	for _, at := range util.MapOr(state["paths"]) {
+		if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
+			p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
+		}
+	}
+	done := util.Get(state, "stages", "archive", "status") == "done"
+	if keep && !mine { // of this trial kept_reports.go keeps them
+		p.report(run, name, done)
+	}
+	if keep && !done && !cutOff(run) { // the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
+		p.more, p.notes = p.notes, p.more
+		p.below(run, name, func(at, name string) {
+			if !noNote.MatchString(at[len(run)+1:]) {
+				p.reports[name] = noCopy
+			}
+		})
+		p.more, p.notes = p.notes, p.more
+	}
+}
+
+// linkedRuns is where the folder of this trial's attempts leads when it is a link, "" when not.
+func linkedRuns(output string) string {
+	if runs := Resolve(output + "/runs"); runs != output+"/runs" {
+		return runs
+	}
+	return ""
+}
 
 // attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.
 func attemptIn(folder string) M {
@@ -164,7 +177,7 @@ func (p *ProjectFiles) below(path, name string, take func(at, name string)) {
 func (l *lostFiles) wentOn(name string) bool {
 	at := l.place(name)
 	for up := filepath.Dir(at[0] + "/" + at[1]); len(up) > len(at[0]); up = filepath.Dir(up) {
-		if filepath.Dir(up) == l.k.out+"/runs" {
+		if filepath.Dir(up) == l.k.runs() {
 			moved, _ := os.ReadDir(l.k.out + "/replaced")
 			if slices.ContainsFunc(moved, func(e os.DirEntry) bool {
 				return strings.HasPrefix(e.Name(), filepath.Base(up)+"-") && lexistsThere(l.k.out+"/replaced/"+e.Name()+(at[0] + "/" + at[1])[len(up):])
@@ -182,7 +195,7 @@ func (l *lostFiles) wentOn(name string) bool {
 // comesAgain: the folder of an attempt of this trial. kept_reports.go puts it back, without what ajx did not write there.
 func (l *lostFiles) comesAgain(name string) bool {
 	at := l.place(name)
-	return filepath.Dir(at[0]+"/"+at[1]) == l.k.out+"/runs"
+	return filepath.Dir(at[0]+"/"+at[1]) == l.k.runs()
 }
 
 func (p *ProjectFiles) list(dir, name string) []os.DirEntry {

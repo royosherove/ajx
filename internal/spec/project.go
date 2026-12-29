@@ -202,6 +202,26 @@ func (p *ProjectFiles) leaves(sp M, path, name string, keep bool, leaveOut func(
 	} else if !leaveOut(path) {
 		return false
 	}
+	if runs := linkedRuns(output); runs != "" { // the attempts can be seen by another way
+		real := Resolve(path)
+		attempts := []string{""}
+		if real == runs {
+			attempts = nil
+			for _, e := range p.list(path, name) {
+				attempts = append(attempts, "/"+e.Name())
+			}
+		} else if filepath.Dir(real) != runs {
+			attempts = nil
+		}
+		for _, one := range attempts {
+			if state := attemptIn(path + one); state != nil {
+				p.attempt(path+one, name+one, state, keep, true)
+			}
+		}
+		if len(attempts) > 0 {
+			return true
+		}
+	}
 	p.own = append(p.own, name)
 	return true
 }

@@ -392,10 +392,11 @@ of the finished attempts has a second name in the store.
 
 | At the end | What you see |
 |---|---|
-| reports, or some of their files, were deleted | ajx puts them back and says so in one line. It writes over nothing and follows no link. The exit code does not change |
+| reports, or some of their files, were deleted | ajx puts them back and says so in one line. It writes over nothing and follows no link that came meanwhile. The exit code does not change |
 | they were deleted, and ajx has no copy | `run`, `ci`, `status` and the console name the attempt. The exit code of `run` and `status` is 1 |
 | they were deleted, and ajx cannot put them back now (a full disk, something else stands there), or ajx was killed | the same, with the folder that has them. The next `ajx run` of the trial puts them back, or starts nothing and says what is in the way |
 
+- `runs/` in the output folder can be a link, for example to a larger disk. ajx puts reports back through it when it was there before the run began. It never goes through a link that came later.
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that. A report that was written anew under its name during the run, as many editors do, comes
   back as it was before, and a file that you added there does not come back.

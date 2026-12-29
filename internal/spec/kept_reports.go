@@ -49,7 +49,7 @@ func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 		back, _, _ = r.bring() // the second names stay: this run can be refused
 	}
 	for _, id := range back {
-		path := r.kept.out + "/runs/" + id + "/state.json"
+		path := r.kept.runs() + "/" + id + "/state.json"
 		state := util.ReadMap(path)
 		if st := util.Get(state, "stages", "execute", "status"); st == "running" || st == "interrupted" {
 			state["came_back"] = true // no worker starts for it; what tells it is runner.GoneReports
@@ -64,7 +64,7 @@ func ReportsLeft(out string) (ids []string) {
 	k := KeptFor(out)
 	entries, _ := os.ReadDir(k.Reports() + "/runs")
 	for _, e := range entries {
-		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.out+at) {
+		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.at(e.Name())) {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -120,11 +120,12 @@ var ownFiles = strings.Fields(`.gitignore project-files environment.json preflig
 func (r *Reports) KeepOutput(id string, begins bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id)
+	from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id)
 	r.ids = util.Uniq(append(r.ids, id))
 	if KeptHome() == "" || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
 		return
 	}
+	r.kept.noteRuns(filepath.Dir(from))
 	r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
 	r.know(id)
 	r.own(id)
@@ -137,7 +138,7 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 func (r *Reports) OutOfGit(id string) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	if from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id); KeptHome() != "" && Resolve(from) == from && isDir(to) {
+	if from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id); KeptHome() != "" && Resolve(from) == from && isDir(to) {
 		r.keepFiles(r.kept.out, r.kept.Reports(), ownFiles[:1], false)
 		r.keepFiles(from, to, ownFiles[:1], false)
 	}
@@ -148,7 +149,7 @@ func (r *Reports) OutOfGit(id string) {
 func (r *Reports) Starts(id string, began bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	from := r.kept.out + reportsAt(id)
+	from := r.kept.at(id)
 	if entries, _ := os.ReadDir(from); began || r.known[id] || Resolve(from) != from {
 		return
 	} else if len(entries) > 0 {
@@ -204,13 +205,13 @@ func (r *Reports) know(id string) {
 	}
 	r.known[id] = true
 	for _, name := range ownFiles {
-		util.Wrote(r.kept.out+reportsAt(id)+"/"+name, false)
+		util.Wrote(r.kept.at(id)+"/"+name, false)
 	}
 }
 
 // own does that. The caller holds the lock.
 func (r *Reports) own(id string) {
-	from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id)
+	from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id)
 	if !r.known[id] || Resolve(from) != from {
 		return
 	}
@@ -302,6 +303,33 @@ func (r *Reports) StillHas(id, name string) bool {
 	return KeptHome() != "" && lexistsThere(r.kept.Reports()+reportsAt(id)+"/"+name)
 }
 
+// runs is the folder of the attempts. A link in its place counts when it was there before the first second name: one that came
+// later leads elsewhere, and nothing goes through it.
+func (k *Kept) runs() string {
+	runs := k.out + "/runs"
+	if to := linkedRuns(k.out); to != "" {
+		if noted, err := os.ReadFile(k.Reports() + "/linked"); err == nil && string(noted) == to || !isDir(k.Reports()) {
+			return to
+		}
+	}
+	return runs
+}
+
+// noteRuns writes down where that link leads.
+func (k *Kept) noteRuns(runs string) {
+	if runs != k.out+"/runs" && !lexistsThere(k.Reports()+"/linked") {
+		_ = os.WriteFile(k.Reports()+"/linked", []byte(runs), 0o600)
+	}
+}
+
+// at is where the reports of an attempt lie, or one of outFiles.
+func (k *Kept) at(id string) string {
+	if at := reportsAt(id); at == "/"+id {
+		return k.out + at
+	}
+	return k.runs() + "/" + id
+}
+
 // Reports is where the second names lie.
 func (k *Kept) Reports() string { return k.dir + "/reports" }
 
@@ -315,7 +343,7 @@ func DropReports(out string) {
 		ids = append(ids, e.Name())
 	}
 	needed := slices.ContainsFunc(ids, func(id string) bool { // by the next run
-		at := k.out + "/runs/" + id
+		at := k.runs() + "/" + id
 		return !archived(at) || lexistsThere(at+"/project-files")
 	})
 	if KeptHome() != "" && !needed && len(ReportsLeft(out)) == 0 && isDir(k.Reports()) {
@@ -326,11 +354,15 @@ func DropReports(out string) {
 
 // Begin keeps what is there before the first command.
 func (r *Reports) Begin() {
-	runs, _ := os.ReadDir(r.kept.out + "/runs")
+	at := r.kept.runs()
+	if at != r.kept.out+"/runs" && KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
+		r.kept.noteRuns(at)
+	}
+	runs, _ := os.ReadDir(at)
 	for began := time.Now(); len(runs) > 0; runs = runs[1:] {
-		if id := runs[0].Name(); attemptIn(r.kept.out + "/runs/" + id)["stages"] == nil { // none, or a folder of the person
+		if id := runs[0].Name(); attemptIn(r.kept.runs() + "/" + id)["stages"] == nil { // none, or a folder of the person
 			continue
-		} else if !archived(r.kept.out + "/runs/" + id) {
+		} else if !archived(r.kept.runs() + "/" + id) {
 			r.KeepOutput(id, false)
 		} else {
 			// shortcut: five seconds for those of earlier runs, some 200,000 files; what comes after has no copy, and its loss is told
@@ -359,7 +391,7 @@ func (r *Reports) keep(id string, copies bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.ids = util.Uniq(append(r.ids, id))
-	place, from := r.kept.Reports()+reportsAt(id), r.kept.out+reportsAt(id)
+	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
 		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || olderReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
@@ -385,7 +417,7 @@ func ReportsHeld(out, id string) *Reports {
 func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
-	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.out + "/runs/" + e.Name()) }) {
+	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.runs() + "/" + e.Name()) }) {
 		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.Killed && r.Owed != nil && r.Owed(e.Name()) })
 		if len(done) == len(runs) {
 			r.Drop()
@@ -426,7 +458,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if at == "/"+id {
 			mark = ""
 		}
-		there, copied := r.kept.out+at, r.kept.Reports()+at
+		there, copied := r.kept.at(id), r.kept.Reports()+at
 		missed := !lexistsThere(there + mark)
 		has := KeptHome() != "" && lexistsThere(copied+mark)
 		made, err := 0, error(syscall.ENOENT)

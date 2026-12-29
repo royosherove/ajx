@@ -132,6 +132,12 @@ def _drop(path):
             drop(path)
 
 
+def linked_runs(output):
+    """Where the folder of this trial's attempts leads when it is a link, "" when not."""
+    runs = os.path.realpath(f"{output}/runs")
+    return "" if runs == f"{output}/runs" else runs
+
+
 class Store:
     """What is kept for one output folder. One ajx at a time works there: the lock of its reports sees to it."""
 
@@ -202,6 +208,28 @@ class Store:
     def waits(self):
         """An attempt has not looked again yet."""
         return bool(self.looks())
+
+    def runs(self):
+        """The folder of the attempts. A link in its place counts when it was there before the first second name: one that came later leads
+        elsewhere, and nothing goes through it."""
+        if to := linked_runs(self.out):
+            noted = None
+            with suppress(OSError):
+                noted = os.fsdecode(Path(f"{self.dir}/reports/linked").read_bytes())
+            if noted == to or not os.path.isdir(f"{self.dir}/reports"):
+                return to
+        return f"{self.out}/runs"
+
+    def note_runs(self, runs):
+        """Writes down where that link leads."""
+        if runs != f"{self.out}/runs" and not os.path.lexists(f"{self.dir}/reports/linked"):
+            with suppress(OSError):
+                Path(f"{self.dir}/reports/linked").write_bytes(os.fsencode(runs))
+
+    def at(self, name):
+        """Where the reports of an attempt lie, or one of OUT_FILES."""
+        from .kept_reports import OUT_FILES   # it imports this module
+        return f"{self.out}/{name}" if name in OUT_FILES else f"{self.runs()}/{name}"
 
     def looks(self):
         """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
@@ -615,7 +643,7 @@ class _Lost:
         root, rel = self.place(name)
         path = f"{root}/{rel}"
         while rel := os.path.dirname(rel):
-            if os.path.dirname(f"{root}/{rel}") == f"{self.store.out}/runs" and any(
+            if os.path.dirname(f"{root}/{rel}") == self.store.runs() and any(
                     os.path.lexists(f"{moved}{path[len(root) + 1 + len(rel):]}") for moved in Path(f"{self.store.out}/replaced").glob("*") if moved.name.startswith(os.path.basename(rel) + "-")):
                 return True
             if attempt_in(f"{root}/{rel}") is not None:
@@ -624,7 +652,7 @@ class _Lost:
 
     def comes_again(self, name):
         """The folder of an attempt of this trial. kept_reports.py puts it back, without what ajx did not write there."""
-        return os.path.dirname("/".join(self.place(name))) == f"{self.store.out}/runs"
+        return os.path.dirname("/".join(self.place(name))) == self.store.runs()
 
     def beside(self):
         """What is gone from a repository of git that is there, and that git does not remove by itself: {a name that says it: its
