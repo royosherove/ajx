@@ -1422,7 +1422,7 @@ func sealMark(key, name, mark string) string {
 // recorded attempts were made with; only ajx's own files are added. The settings
 // are those of today: a changed one was refused before.
 func (c *InputCheck) Save(sp M) error {
-	record, out := c.now, util.S(util.Get(sp, "trial", "output_dir"))
+	record, out := util.Copy(c.now), util.S(util.Get(sp, "trial", "output_dir"))
 	secret := false
 	for _, files := range util.MapOr(record["files"]) {
 		for name := range util.MapOr(files) {

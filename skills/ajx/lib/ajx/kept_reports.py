@@ -34,6 +34,10 @@ OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json se
     state.json""".split())
 
 
+# Pages that ajx writes without its mark, so nobody can tell whose they are now; the workspace is the worker's.
+NO_MARK = re.compile(r"(?:^|/)(?:task-prompt|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md\Z|/runs/[^/]+/workspace")
+
+
 def place(out):
     """Where the second names lie."""
     return f"{kept.store(out).dir}/reports"
@@ -117,7 +121,8 @@ def drop(out):
         runs, there = f"{place(out)}/runs", kept.store(out).runs()
         plan = read_json(Path(f"{os.path.realpath(out)}/matrix-plan.json"), {})
         ids = [*((plan.get("order") if isinstance(plan, dict) else None) or []), *(os.listdir(runs) if os.path.isdir(runs) else ())]
-        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}") for name in ids):
+        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}") for name in ids) or any(
+                os.path.lexists(f"{out}/{file}") and os.path.lexists(f"{place(out)}/{file}") and _other(file, f"{out}/{file}", f"{place(out)}/{file}") for file in OUT_FILES[2:]):
             return   # the next run needs them
         kept._drop(place(out))
         with suppress(OSError):
@@ -197,9 +202,7 @@ class Reports:
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
-            # the prompt has no time, and no other ajx writes it
-            other = not _same(copy, path) if file == "task-prompt.md" else last_time_in(path) < last_time_in(copy)
-            if other:
+            if _other(file, path, copy):
                 with suppress(OSError):
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
@@ -446,7 +449,7 @@ class Reports:
                 self._moves(f"{copy}/{file}", f"{aside}/{file}")
                 files.append(file)
         if files:
-            self.say(f"NOTE {inputfiles.listing(files)} of {name} changed while ajx was at work: you did it, or a command such as `git checkout`. "
+            self.say(f"NOTE {inputfiles.listing(files)} of {name} changed after ajx had a copy: you did it, or a command such as `git checkout`. "
                      f"The version from before, with what you wrote in it, lies in `{aside}`.")
 
     def _second(self, source, to):
@@ -493,6 +496,11 @@ class Reports:
                 if self.room < 0:
                     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), at) from None
                 kept._bring(path, at)
+
+
+def _other(file, path, copy):
+    """What stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it."""
+    return not _same(copy, path) if file == "task-prompt.md" else last_time_in(path) < last_time_in(copy)
 
 
 def edited_in(there, copy):

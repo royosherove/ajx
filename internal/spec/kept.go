@@ -1129,7 +1129,7 @@ func (l *lostFiles) find() {
 	}
 	l.findRefs(torn)
 	for name, state := range l.before.reports {
-		if at, copied := l.place(name), l.k.have[[2]string{name, state}]; copied != "" && l.there(name) && editedSince(copied, at[0]+"/"+at[1]) && util.MarkedPage(copied) {
+		if at, copied := l.place(name), l.k.have[[2]string{name, state}]; copied != "" && l.there(name) && !noMark.MatchString(name) && editedSince(copied, at[0]+"/"+at[1]) {
 			l.file(name, state, at)
 			l.pages[name] = true
 			l.now.Beside = append(l.now.Beside, ProjectName(name)+" (changed)")

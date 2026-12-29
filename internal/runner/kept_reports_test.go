@@ -135,7 +135,7 @@ func TestNotesInAReportAreNotDropped(t *testing.T) {
 	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{"a-r2"}, Stages: withArchive, Log: func(line string) { said += line + "\n" }}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(said, "NOTE asks.md of a-r1 changed while ajx was at work") != 1 {
+	if strings.Count(said, "NOTE asks.md of a-r1 changed after ajx had a copy") != 1 {
 		t.Fatal(said)
 	}
 	k.sh("grep -q 'my note' " + out + "/replaced/a-r1-*/asks.md")

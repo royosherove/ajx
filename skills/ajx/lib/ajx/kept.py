@@ -26,7 +26,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .util import marked_page, stop_requested, write_json, wrote
+from .util import stop_requested, write_json, wrote
 
 FEW = 200 << 20   # bytes of commits, for a disk without links to them
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
@@ -786,10 +786,10 @@ class _Lost:
                     if repo[0] != "/":
                         self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
         unread = {*self.before.missing, *self.found.missing}
-        from .kept_reports import edited_since   # it imports this module
+        from .kept_reports import NO_MARK, edited_since   # it imports this module
         for name, state in self.before.reports.items():
             copy = self.store.have.get((name, state), "")
-            if copy and self.there(name) and edited_since(copy, "/".join(self.place(name))) and marked_page(Path(copy).read_bytes()):
+            if copy and self.there(name) and not NO_MARK.search(name) and edited_since(copy, "/".join(self.place(name))):
                 self.file(name, state)
                 self.pages.add(name)
                 self.found.beside[name] = "changed"

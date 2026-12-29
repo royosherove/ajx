@@ -382,7 +382,7 @@ What another `ajx run` at work takes away or writes anew itself is not named.
 What the workspace gets of them is in the skill, under "What the fixture copy leaves out".
 What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
 second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
-A page (`.md`, `.html`) of another trial in which you wrote is named when another version stands there after the attempt. A change that you made in another report of it is not.
+A page (`.md`, `.html`) of another trial in which you wrote is named when another version stands there after the attempt, but not `task-prompt.md`, `digest.md`, `digest.narrator.md` and the two `*.prompt.md`. A change that you made in another report of it is not.
 
 ### Reports that a later attempt deletes
 
@@ -410,7 +410,7 @@ of the finished attempts has a second name in the store.
   older reports does: then the cost and the transcript can be the old ones. The verdict is right.
 - ajx looks for the last time when the report of all attempts is written, after the model call that groups the asks. What came back then is in that report.
 - You wrote in a page (`.md`, `.html`) of a finished attempt before the run, or put a file of your own beside it, and `git checkout .` puts another version there: ajx says so, and your version goes to `replaced/<attempt>-<random>`.
-  There is no copy of what you write there while the run works, nor of your notes in the pages of all attempts (`matrix.md`, `index.html`). A command that writes into the file that is there, as `cp` does, changes the copy too.
+  There is no copy of what you write there while the run works, nor of your notes in the pages of all attempts (`matrix.md`, `index.html`), and a file in a folder of your own there is not named. A command that writes into the file that is there, as `cp` does, changes the copy too.
 - An older `matrix-plan.json`, `input-files.json` or `task-prompt.md` in the output folder goes to `replaced/<random>` in the same way. ajx does not see an older `input-files.json` above 8 MB, some 50,000 files.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
   or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed, or because a run asked first or was stopped:

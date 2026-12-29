@@ -117,11 +117,7 @@ func (r *Reports) outOwn() {
 	aside := r.kept.out + "/replaced/" + randomName()
 	for _, name := range outFiles[1:] {
 		path, copied := r.kept.out+"/"+name, r.kept.Reports()+"/"+name
-		other := lastTimeIn(path) < lastTimeIn(copied)
-		if name == "task-prompt.md" { // it has no time, and no other ajx writes it
-			other = !sameBytes(copied, path)
-		}
-		if KeptHome() == "" || !other || !lexistsThere(path) || !lexistsThere(copied) {
+		if KeptHome() == "" || !lexistsThere(path) || !lexistsThere(copied) || !otherThan(name, path, copied) {
 			continue
 		}
 		if r.moves(path, aside+"/"+name) == nil {
@@ -133,6 +129,14 @@ func (r *Reports) outOwn() {
 		r.Again = true
 		r.say(fmt.Sprintf("NOTE older files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
 	}
+}
+
+// otherThan: what stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it.
+func otherThan(name, path, copied string) bool {
+	if name == "task-prompt.md" {
+		return !sameBytes(copied, path)
+	}
+	return lastTimeIn(path) < lastTimeIn(copied)
 }
 
 // Hold gives what ajx wrote now beside the attempts second names.
@@ -416,6 +420,10 @@ func DropReports(out string) {
 		at := k.runs() + "/" + id
 		return !archived(at) || lexistsThere(at+"/project-files") || len(editedIn(at, k.Reports()+"/runs/"+id)) > 0
 	})
+	needed = needed || slices.ContainsFunc(outFiles[2:], func(name string) bool {
+		path, copied := k.out+"/"+name, k.Reports()+"/"+name
+		return lexistsThere(path) && lexistsThere(copied) && otherThan(name, path, copied)
+	})
 	if KeptHome() != "" && !needed && len(ReportsLeft(out)) == 0 && isDir(k.Reports()) {
 		dropKept(k.Reports())
 		dropEmptyKept(k.dir)
@@ -621,7 +629,7 @@ func (r *Reports) edited(id, there, copied string) {
 		}
 	}
 	if len(names) > 0 {
-		r.say(fmt.Sprintf("NOTE %s of %s changed while ajx was at work: you did it, or a command such as `git checkout`. The version from before, with what you wrote in it, lies in `%s`.", InputList(names), id, aside))
+		r.say(fmt.Sprintf("NOTE %s of %s changed after ajx had a copy: you did it, or a command such as `git checkout`. The version from before, with what you wrote in it, lies in `%s`.", InputList(names), id, aside))
 	}
 }
 

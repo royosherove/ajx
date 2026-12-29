@@ -29,6 +29,9 @@ var (
 	noNote = regexp.MustCompile(`^(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|$)`)
 )
 
+// pages that ajx writes without its mark, so nobody can tell whose they are now; the workspace is the worker's
+var noMark = regexp.MustCompile(`(?:^|/)(?:task-prompt|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md$|/runs/[^/]+/workspace`)
+
 const manyMore = 5000 // files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
 
 // among looks at a folder that ajx writes to: visit gets what ajx did not write.

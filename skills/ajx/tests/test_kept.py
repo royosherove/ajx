@@ -727,7 +727,7 @@ class KeptTests(unittest.TestCase):
         self.sh(f"cp p1 {self.out}/runs/a-r1/asks.md; echo my note >> {self.out}/runs/a-r1/asks.md")
         runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], only_runs=["a-r2"], log=self.said.append)
         said = "\n".join(self.said)
-        self.assertEqual(said.count("NOTE asks.md of a-r1 changed while ajx was at work"), 1, said)
+        self.assertEqual(said.count("NOTE asks.md of a-r1 changed after ajx had a copy"), 1, said)
         self.sh(f"grep -q 'my note' {self.out}/replaced/a-r1-*/asks.md")
 
     def test_other_reports_in_the_place_of_an_attempt_at_work(self):
