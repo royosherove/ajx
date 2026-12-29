@@ -165,7 +165,7 @@ def look(spec, repos=False, only=""):
                 for run in listed(path, name):
                     at = f"{path}/{run}"
                     state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
-                    if state is None and os.path.isdir(at) and not os.path.islink(at) and all(BEGINS.fullmatch(one) for one in listed(at, f"{name}/{run}")):
+                    if state is None and os.path.isdir(at) and not os.path.islink(at) and all(BEGINS.fullmatch(one) or one == ".gitignore" and _ignore_marked(at) for one in listed(at, f"{name}/{run}")):
                         continue
                     if state is None:
                         other(at, f"{name}/{run}")

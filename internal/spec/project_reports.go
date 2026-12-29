@@ -68,7 +68,9 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 					state = attemptIn(run)
 				}
 				if state == nil {
-					if e.IsDir() && !slices.ContainsFunc(p.list(run, name+"/runs/"+e.Name()), func(e os.DirEntry) bool { return !begins.MatchString(e.Name()) }) {
+					if e.IsDir() && !slices.ContainsFunc(p.list(run, name+"/runs/"+e.Name()), func(e os.DirEntry) bool {
+						return !begins.MatchString(e.Name()) && !(e.Name() == ".gitignore" && util.IgnoreMarked(run))
+					}) {
 						continue
 					}
 					other(e, dir+"/runs", name+"/runs")
