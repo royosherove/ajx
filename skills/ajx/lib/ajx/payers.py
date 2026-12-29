@@ -289,7 +289,15 @@ def for_commands(auth, unset):
 
 def commands_unset(ctx):
     """The caller's variables that no setup, check or cleanup command gets. ctx["unset_env"] is for the agent."""
-    return for_commands(ctx.get("auth"), ctx.get("unset_env") or ())
+    unset = ctx.get("unset_env") or ()
+    return list(unset) if older_commands(ctx.get("state")) else for_commands(ctx.get("auth"), unset)
+
+
+def older_commands(state):
+    """An older ajx began this attempt, and its commands had no key that the type keeps from the agent. It goes on so: what the setup made without
+    the key is not for the cleanup to look for in the account of a key that nobody has a mark of."""
+    marks = state.get("shell_values") if isinstance(state, dict) else None
+    return isinstance(state, dict) and bool(state.get("paths")) and (marks.get("type_names") if isinstance(marks, dict) else None) is not True
 
 
 def for_commands_alone(auth, env, withheld):

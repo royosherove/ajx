@@ -377,7 +377,18 @@ func ForCommands(auth Auth, unset []string) []string {
 }
 
 // CommandsUnset are the caller's variables that no setup, check or cleanup command gets. UnsetEnv is for the agent.
-func (c *Ctx) CommandsUnset() []string { return ForCommands(c.Auth, c.UnsetEnv) }
+func (c *Ctx) CommandsUnset() []string {
+	if OlderCommands(c.State) {
+		return c.UnsetEnv
+	}
+	return ForCommands(c.Auth, c.UnsetEnv)
+}
+
+// OlderCommands: an older ajx began this attempt, and its commands had no key that the type keeps from the agent. It goes on so: what the
+// setup made without the key is not for the cleanup to look for in the account of a key that nobody has a mark of.
+func OlderCommands(state M) bool {
+	return util.Truthy(state["paths"]) && util.MapOr(state["shell_values"])["type_names"] != true
+}
 
 // ForCommandsAlone are the variables of the shell that the commands get and the agent does not. env is what the trial gives both.
 func ForCommandsAlone(auth Auth, env map[string]string, withheld []string) (out []string) {

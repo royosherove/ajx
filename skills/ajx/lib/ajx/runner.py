@@ -6281,7 +6281,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     log(f"NOTE {project_files.line(part)}")
         if not dry_run:
             due = _named_now(spec, plan, runs, stages)
-            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(*due):
+            older = {run.run_id for run in runs if run.done("prepare") and payers.older_commands(run.state)}
+            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(due[0], [(c, r) for c, r in due[1] if f"{c['id']}-r{r}" not in older]):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")

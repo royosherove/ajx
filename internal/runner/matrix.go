@@ -943,7 +943,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	if !o.DryRun {
 		due, items := namedNow(sp, plan, runs, o.Stages)
-		for _, n := range append(spec.OwnNotes(due, items), spec.CommandKeyNotes(due, items)...) {
+		newer := slices.DeleteFunc(slices.Clone(items), func(it spec.PlanItem) bool {
+			return slices.ContainsFunc(runs, func(r *Run) bool {
+				return r.RunID == fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) && r.done("prepare") && plugin.OlderCommands(r.State)
+			})
+		})
+		for _, n := range append(spec.OwnNotes(due, items), spec.CommandKeyNotes(due, newer)...) {
 			log("NOTE " + n)
 		}
 		if slices.ContainsFunc(runs, func(r *Run) bool { return r.canStart(o.Stages) && !r.done("prepare") }) {

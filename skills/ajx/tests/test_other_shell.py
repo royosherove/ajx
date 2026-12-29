@@ -133,7 +133,10 @@ class OtherShellTest(unittest.TestCase):
         self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}), {"GOOGLE_API_KEY": "has another value than when this attempt began"})
         self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {}), {"GOOGLE_API_KEY": "is not set, and was when this attempt began"})
         self.assertEqual(asks({}, {"GOOGLE_API_KEY": "1"}), {"GOOGLE_API_KEY": "is set, and was not when this attempt began"})
-        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "1"}, older=True), {})   # an older ajx kept no mark of it: nothing untrue is asked
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "1"}, older=True), {})   # an older ajx gave it to no command, and this one does not either
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}, older=True), {})
+        for state, gets in (({}, True), ({"paths": {"workspace": "/w"}}, False), ({"paths": {"workspace": "/w"}, "shell_values": {"values": {}}}, False), ({"paths": {"workspace": "/w"}, "shell_values": {"type_names": True}}, True)):
+            self.assertEqual("GOOGLE_API_KEY" not in payers.commands_unset({"auth": GeminiLogin({}), "unset_env": GeminiLogin({}).unset(), "state": state}), gets, state)
         self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}, unset=["GOOGLE_*"]), {})   # no command gets it
 
         class Lets(GeminiLogin):   # a plugin's own, which lets the agent have it

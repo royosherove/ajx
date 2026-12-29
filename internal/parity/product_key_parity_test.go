@@ -116,20 +116,9 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 					t.Errorf("doctor: %q\n%s", says, out)
 				}
 				_ = os.Remove(at("ran"))
-				// The worker is done by an older ajx, which kept no mark of these names: the checks and the cleanup go on, and ask nothing.
+				// The checks and the cleanup come in a later call: nothing changed, so nothing is asked.
 				if code, out := ajx("run", "--stages", "prepare,execute"); code != 0 {
 					t.Fatalf("exit %d\n%s", code, out)
-				}
-				state := at("ajx-reports/p/t/runs/c-r1/state.json")
-				record := readJSON(state)
-				marks := record["shell_values"].(map[string]any)
-				delete(marks, "type_names")
-				for _, name := range c.kept {
-					delete(marks["values"].(map[string]any), name)
-				}
-				text, _ := json.Marshal(record)
-				if err := os.WriteFile(state, text, 0o644); err != nil {
-					t.Fatal(err)
 				}
 				code, out := ajx("run")
 				ran, _ := os.ReadFile(at("ran"))
@@ -224,17 +213,21 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 }
 
 // TestParityAnOwedCleanupAsksForTheProductsKey: beside claude-subscription the cleanup gets the key too. Gone later, it holds the cleanup when a
-// file of the project has its name, for that can lead to another account; else, and for an older ajx's attempt, nothing is asked.
+// file of the project has its name, for that can lead to another account; else it goes on. An older ajx's attempt goes on as it began: its
+// commands get no key, whatever the shell has now, and nothing is asked.
 func TestParityAnOwedCleanupAsksForTheProductsKey(t *testing.T) {
-	const says = "ANTHROPIC_API_KEY is not set, and was when this attempt began"
+	const says = "ANTHROPIC_API_KEY "
 	for _, c := range []struct {
 		name, code string
-		older      bool // begun by an ajx that kept no mark of it
+		older      bool // begun by an ajx whose commands did not get it
+		later      string
 		asks       bool
 	}{
 		{name: "a file has its name", code: `key = os.getenv("ANTHROPIC_API_KEY", default="v")`, asks: true},
 		{name: "no file has it", code: "key = 1"},
-		{name: "a file has its name, begun by an older ajx", code: `key = os.getenv("ANTHROPIC_API_KEY", default="v")`, older: true},
+		{name: "older ajx and a file has its name", code: `key = os.getenv("ANTHROPIC_API_KEY", default="v")`, older: true},
+		{name: "older ajx and another key", code: "key = 1", older: true, later: "made-up-other"},
+		{name: "another key now", code: "key = 1", later: "made-up-other", asks: true},
 	} {
 		for _, which := range []string{"py", "go"} {
 			t.Run(which+" "+c.name, func(t *testing.T) {
@@ -245,7 +238,7 @@ func TestParityAnOwedCleanupAsksForTheProductsKey(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for name, text := range map[string]string{"task-prompt.md": "Make made.txt\n", "p/app.py": c.code + "\n", "p/clean.sh": "echo cleaned >> \"" + away + "/cleaned\"\n",
+				for name, text := range map[string]string{"task-prompt.md": "Make made.txt\n", "p/app.py": c.code + "\n", "p/clean.sh": "env | grep -q =made-up- && w=' with a key'\necho \"cleaned$w\" >> \"" + away + "/cleaned\"\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + away + "/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\nfixture_dir = \"p\"\n" +
 						"[reporter]\nharness = \"claude-code\"\nauth = \"claude-subscription\"\n[[verify]]\nname = \"v\"\nrun = \"test -f made.txt\"\n[[teardown]]\nrun = \"sh clean.sh\"\n" +
 						"[[cells]]\nid = \"c\"\nharness = \"claude-code\"\nauth = \"claude-subscription\"\n"} {
@@ -259,20 +252,20 @@ func TestParityAnOwedCleanupAsksForTheProductsKey(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(away, "bin", "claude"), standin, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				ajx := func(key bool, args ...string) (int, string) {
+				ajx := func(key string, args ...string) (int, string) {
 					argv := []string{goBin}
 					if which == "py" {
 						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 					}
 					cmd := exec.Command(argv[0], append(append(argv[1:], "run", at("trial.toml")), args...)...)
 					cmd.Env = append(env(), "HOME="+filepath.Join(away, "home"), "PATH="+filepath.Join(away, "bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+filepath.Join(away, "rec"))
-					if key {
-						cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY=made-up-value")
+					if key != "" {
+						cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY="+key)
 					}
 					out, _ := cmd.CombinedOutput()
 					return cmd.ProcessState.ExitCode(), string(out)
 				}
-				if code, out := ajx(true, "--stages", "prepare,execute"); code != 0 {
+				if code, out := ajx("made-up-value", "--stages", "prepare,execute"); code != 0 {
 					t.Fatalf("exit %d\n%s", code, out)
 				}
 				if c.older {
@@ -286,16 +279,18 @@ func TestParityAnOwedCleanupAsksForTheProductsKey(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				code, out := ajx(false)
-				_, err = os.Stat(filepath.Join(away, "cleaned"))
-				if want := map[bool]int{true: 2}[c.asks]; code != want || strings.Contains(out, says) != c.asks || (err == nil) == c.asks {
-					t.Errorf("exit %d, cleaned %v\n%s", code, err == nil, out)
+				code, out := ajx(c.later)
+				cleaned, _ := os.ReadFile(filepath.Join(away, "cleaned"))
+				asked := strings.Contains(out, says+"is not set, and was when this attempt began") || strings.Contains(out, says+"has another value than when this attempt began")
+				if want := map[bool]int{true: 2}[c.asks]; code != want || asked != c.asks || string(cleaned) != map[bool]string{false: "cleaned\n"}[c.asks] || strings.Contains(out, "checks and cleanup get") != (c.later != "" && !c.older) && !c.asks {
+					t.Errorf("exit %d, cleaned %q\n%s", code, cleaned, out)
 				}
 				if !c.asks {
 					return
 				}
-				if code, out = ajx(true); code != 0 || strings.Contains(out, says) { // the key is back
-					t.Errorf("exit %d\n%s", code, out)
+				code, out = ajx("made-up-value") // the key is back
+				if cleaned, _ = os.ReadFile(filepath.Join(away, "cleaned")); code != 0 || string(cleaned) != "cleaned with a key\n" {
+					t.Errorf("exit %d, cleaned %q\n%s", code, cleaned, out)
 				}
 			})
 		}
