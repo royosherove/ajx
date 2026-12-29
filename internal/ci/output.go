@@ -102,7 +102,7 @@ func (s *Session) foreignFiles(out string) []string {
 		path string
 		own  func([]byte) bool
 	}{{s.paths.result, ownResult}, {s.paths.junit, ownJUnit}, {filepath.Join(out, SummaryFile), ownSummary},
-		{filepath.Join(out, "ci-doctor.txt"), ownDoctor}} {
+		{filepath.Join(out, DoctorFile), ownDoctor}} {
 		if st, err := os.Lstat(f.path); err == nil && st.IsDir() {
 			continue
 		}
@@ -168,7 +168,7 @@ func (s *Session) checkArtifactPaths() error {
 	seen := map[string]string{}
 	for _, item := range []struct{ name, path string }{
 		{"result", s.paths.result}, {"junit", s.paths.junit},
-		{"doctor", filepath.Join(s.paths.out, "ci-doctor.txt")},
+		{"doctor", filepath.Join(s.paths.out, DoctorFile)},
 		{"summary", filepath.Join(s.paths.out, SummaryFile)},
 		{"matrix report", filepath.Join(s.paths.out, "index.html")},
 		{"matrix report", filepath.Join(s.paths.out, "matrix.md")},

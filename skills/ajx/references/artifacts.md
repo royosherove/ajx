@@ -21,7 +21,8 @@ Do not infer task success from a process exit code. `ajx run` can complete
 successfully while task checks fail. For an unattended acceptance decision, use
 the native CLI's `ajx ci` and inspect `ci-result.json` and `junit.xml`;
 `ci-summary.md` beside them is the same result as Markdown for a job page or a
-pull request comment.
+pull request comment. `pages` in `ci-result.json` has the digests of `ci-summary.md` and `ci-doctor.txt` as ajx wrote them
+last: with another one there, ajx keeps that version as `<name>.earlier.*` before it writes.
 
 ## Files and field paths
 

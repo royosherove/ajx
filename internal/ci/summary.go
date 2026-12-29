@@ -14,6 +14,9 @@ import (
 // SummaryFile is the Markdown summary's name in the output folder.
 const SummaryFile = "ci-summary.md"
 
+// DoctorFile holds what doctor said before the run.
+const DoctorFile = "ci-doctor.txt"
+
 // Limits that keep the summary readable, and under GitHub's 65536-character
 // limit for a comment, however much was reported.
 const (

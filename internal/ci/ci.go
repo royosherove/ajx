@@ -92,6 +92,7 @@ type Session struct {
 	paths          struct{ result, junit, out string }
 	written        struct{ result, junit, summary string }
 	summary        string // the Markdown last published
+	pages          util.M // digests of the text files that ajx ci wrote last
 	lock           *runner.MatrixLock
 	suppressWrites bool
 	sp             util.M
@@ -435,6 +436,9 @@ func (s *Session) run(ctx context.Context) int {
 	s.suppressWrites = false
 	s.result["reasons"] = []any{reason("incomplete", SevInconclusive,
 		"the evaluation has not finished; this file is replaced when it does", nil)}
+	doctorKey := s.pageKey(DoctorFile)
+	doctorSums := s.pagesLocked()[doctorKey]
+	delete(s.pages, doctorKey) // it is written before the next result: a kill in between must not make it a changed one
 	if err := s.writeLocked(ExitInvalid); err != nil {
 		s.done = true
 		code := util.Int(s.result["exit_code"], ExitInvalid)
@@ -442,6 +446,9 @@ func (s *Session) run(ctx context.Context) int {
 		return code
 	}
 	s.result["reasons"] = unsure
+	if doctorSums != nil {
+		s.pages[doctorKey] = doctorSums
+	}
 	s.mu.Unlock()
 	id := "plan " + util.Clip(planSha, 12)
 	if noID != nil {
@@ -467,8 +474,14 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
 	unchecked := err == nil && code == ExitInconclusive // doctor found nothing that must stop the run, and could not settle every check; a sign-in that was asked and failed is not among them, unless a step of the trial says that it makes that one
-	doctorFile := filepath.Join(out, "ci-doctor.txt")
-	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
+	doctorFile, doctorText := filepath.Join(out, DoctorFile), strings.Join(dlines, "\n")+"\n"
+	s.mu.Lock()
+	doctorErr := s.keepLocked(DoctorFile, doctorText, ownDoctor)
+	s.mu.Unlock()
+	if doctorErr == nil {
+		doctorErr = writeArtifact(doctorFile, []byte(doctorText), ownDoctor)
+	}
+	if err := doctorErr; err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
 	}
 	var ready any = err == nil && code == 0
@@ -1078,7 +1091,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 	s.set("artifacts", util.M{"output_dir": s.paths.out, "matrix_report": existing(filepath.Join(s.paths.out, "index.html")),
 		"matrix_json":     existing(filepath.Join(s.paths.out, "matrix.json")),
 		"matrix_markdown": existing(filepath.Join(s.paths.out, "matrix.md")),
-		"result":          s.paths.result, "junit": s.paths.junit, "doctor": existing(filepath.Join(s.paths.out, "ci-doctor.txt"))})
+		"result":          s.paths.result, "junit": s.paths.junit, "doctor": existing(filepath.Join(s.paths.out, DoctorFile))})
 	decision, code := Passed, ExitPassed
 	for _, r := range reasons {
 		switch util.S(r["severity"]) {
