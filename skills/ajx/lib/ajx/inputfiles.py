@@ -964,6 +964,9 @@ def _still_there(c, spec, label, root, today, seen, fixture, own):
             today[key], seen[key] = _mark(real, info, not str(old).startswith("part")), (real, info)
 
 
+_AJX_PRINTS = re.compile(rf"-r[0-9]+\] stage | trial_sha256=|(?m:^)ci: decision |{_BANNER.decode()}")
+
+
 def ajx_said(path, notes):
     """Whether this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now."""
     from .owncopy import small_text   # it imports this module
@@ -971,8 +974,7 @@ def ajx_said(path, notes):
         info = os.stat(path)
     except OSError:
         return True
-    text = small_text(path)
-    return not info.st_size or _since_start(info) or _only_printed(notes, path, info, "") or any(mark in text for mark in ("] stage ", " trial_sha256=", "ci: decision ", _BANNER.decode()))
+    return not info.st_size or _since_start(info) or _only_printed(notes, path, info, "") or _AJX_PRINTS.search(small_text(path)) is not None
 
 
 def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times, outputs, notes):

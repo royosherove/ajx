@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -96,17 +97,20 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 	}
 }
 
-// ofMatrix: ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides of the plan
-// and the record, of one that is too big to be read, and of a saved prompt without its plan.
+// ofMatrix: ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides of the prompt,
+// the plan and the record, which nobody else writes there, and of another file that is too big to be read.
 func ofMatrix(path string) bool {
 	st, err := os.Lstat(path)
 	if err != nil || !st.Mode().IsRegular() {
 		return false
 	}
-	if filepath.Base(path) == "task-prompt.md" {
-		saved := util.S(util.ReadMap(filepath.Dir(path) + "/matrix-plan.json")["task_prompt_sha256"])
-		text := smallText(path)
-		return saved == "" || saved == util.Sha256Bytes([]byte(text)) || saved == util.Sha256Bytes([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+	if base := filepath.Base(path); st.Size() > 8<<20 && base == "junit.xml" { // tests can print much, and ajx's own begins with its mark
+		head := make([]byte, 1<<16)
+		if f, err := os.Open(path); err == nil {
+			_, _ = io.ReadFull(f, head)
+			f.Close()
+		}
+		return strings.Contains(string(head), ajxMarks[base])
 	}
 	return slices.Contains(outFiles, filepath.Base(path)) || st.Size() > 8<<20 || ajxFile(path)
 }

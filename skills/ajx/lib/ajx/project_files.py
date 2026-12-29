@@ -76,16 +76,16 @@ class Look:
 
 def _of_matrix(path):
     """Whether ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides
-    of the plan and the record, of one that is too big to be read, and of a saved prompt without its plan."""
+    of the prompt, the plan and the record, which nobody else writes there, and of another file that is too big to be read."""
     if os.path.islink(path) or not os.path.isfile(path):
         return False
-    folder, base = os.path.split(path)
-    if base == "task-prompt.md":
-        saved = specmod._plan_in(folder).get("task_prompt_sha256")
-        with suppress(OSError), open(path, "rb") as fh:
-            text = fh.read()
-            return not saved or saved in (hashlib.sha256(text).hexdigest(), hashlib.sha256(text.replace(b"\r\n", b"\n")).hexdigest())
-        return True
+    base = os.path.basename(path)
+    if base == "junit.xml" and os.path.getsize(path) > 8 << 20:   # tests can print much, and ajx's own begins with its mark
+        try:
+            with open(path, "rb") as fh:
+                return specmod._AJX_MARKS[base].encode() in fh.read(1 << 16)
+        except OSError:
+            return True
     return base in kept_reports.OUT_FILES or os.path.getsize(path) > 8 << 20 or specmod._ajx_file(path)
 
 

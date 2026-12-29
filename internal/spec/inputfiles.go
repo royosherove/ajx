@@ -971,13 +971,15 @@ func (c *InputCheck) stillThere(sp M, r inputRoot, fixture string, own map[strin
 
 var ownIgnore = fmt.Sprintf("%x %d", sha256.Sum256([]byte(util.IgnoreAll)), len(util.IgnoreAll))
 
+var ajxPrints = regexp.MustCompile(`-r\d+\] stage | trial_sha256=|(?m:^)ci: decision |` + bannerLine)
+
 // ajxSaid: this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now.
 func ajxSaid(path string, printed *util.Printed) bool {
 	st, err := os.Stat(path)
 	if err != nil || st.Size() == 0 || sinceStart(st) || printed.Only(path, 0, st.Size()) {
 		return true
 	}
-	return slices.ContainsFunc([]string{"] stage ", " trial_sha256=", "ci: decision ", bannerLine}, func(mark string) bool { return strings.Contains(smallText(path), mark) })
+	return ajxPrints.MatchString(smallText(path))
 }
 
 // whoBegan names the attempts that began before a starting file was what it is today, and after; "" when none began after.
