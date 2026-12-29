@@ -271,7 +271,14 @@ func NotBackEach(sp M, ids []string, states []M, live bool) (each map[string]M, 
 func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	parts, places := attemptParts(ids, states, live, asked)
 	if sp != nil {
-		parts = append(parts, GoneReports(util.S(util.Get(sp, "trial", "output_dir")))...)
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		parts = append(parts, GoneReports(out)...)
+		if copies := spec.OtherCopies(out); len(copies) > 0 && LockError(out) == nil {
+			for _, id := range util.SortedKeys(copies) {
+				parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"ajx still has a copy of these reports in `" + copies[id] +
+					"`, not as they are now. It goes when an `ajx run` of this trial has ended and no cleanup is owed. If you took a secret out of a report, delete that folder too."}}, nil, false, false))
+			}
+		}
 	}
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
@@ -327,7 +334,7 @@ func KilledElsewhere(trial, here string) []string {
 
 // AttemptsOf are the attempts in out, also those whose reports are gone and that ajx still has.
 func AttemptsOf(out string) (ids []string) {
-	for _, path := range append(util.GlobIn(out, "runs/*/"), util.GlobIn(spec.KeptFor(out).Reports(), "runs/*/")...) {
+	for _, path := range append(util.GlobIn(out, "runs/*/"), spec.ReportsLeft(out)...) {
 		ids = append(ids, filepath.Base(path))
 	}
 	slices.Sort(ids)
@@ -398,7 +405,7 @@ func keptReports(out string, all bool) map[string]string {
 // ajx wrote last holds, and it puts that back.
 func StateOf(out, id string) string {
 	path := filepath.Join(out, "runs", id, "state.json")
-	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OlderReports(filepath.Dir(path), filepath.Dir(kept))) {
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OtherReports(filepath.Dir(path), filepath.Dir(kept))) {
 		return kept
 	}
 	return path
@@ -439,13 +446,17 @@ func GoneReports(out string) (parts []M) {
 	}
 	kept := keptReports(out, LockError(out) == nil)
 	for _, id := range util.SortedKeys(kept) {
-		text := "reports of it are gone from `" + out + "`. ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
+		how, end := "reports of it are gone from `"+out+"`", " you deleted them yourself, delete that folder too."
+		if at := filepath.Join(out, "runs", id); spec.OtherReports(at, kept[id]) {
+			how, end = "other reports stand in the place of its own in `"+at+"`", " the others are right, delete that folder."
+		}
+		text := how + ". ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
 		if owed := cleanupOwed(util.S(util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")["trial_file"]), out, id); owed != "" {
 			text += "I" + owed[1:] + " After that: if"
 		} else {
 			text += "If"
 		}
-		tell(id, text+" you deleted them yourself, delete that folder too.")
+		tell(id, text+end)
 	}
 	return parts
 }
