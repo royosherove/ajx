@@ -91,7 +91,7 @@ func TestDefaultIdentityWarningIncludesSettingsProvenance(t *testing.T) {
 	}
 	report := M{"default_aws_identity": M{"ok": true, "output": "synthetic-model"},
 		"auth_identity": "synthetic-model", "aws_settings_sources": sources}
-	text := DefaultIdentityWarning(report)
+	text := DefaultIdentityWarning(report, strings.TrimSpace)
 	for _, want := range []string{"fixture.json", "AWS_PROFILE, AWS_REGION", "does not disable these harness settings"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)

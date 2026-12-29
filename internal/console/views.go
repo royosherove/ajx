@@ -98,7 +98,7 @@ func feed(sp M, runDir string, limit int) ([]any, any) {
 	if h == nil {
 		return []any{}, why
 	}
-	if !hasProgress(h) {
+	if !runner.HasProgress(h) {
 		return []any{}, h.Name() + " does not report live progress. The report lists every event after the run."
 	}
 	items, err := safeProgress(h, runDir, limit)
@@ -295,9 +295,10 @@ func executionUncached(sp M, d string, st M) M {
 	code, timedOut := ex["exit_code"], util.Truthy(ex["timed_out"])
 	tel := readMapOrNil(filepath.Join(d, "telemetry.execute.json"))
 	var items []M
+	var harness plugin.Harness
 	if sp != nil {
-		if h, _ := harnessForRun(sp, d); h != nil && hasProgress(h) {
-			items, _ = safeProgress(h, d, 0)
+		if harness, _ = harnessForRun(sp, d); harness != nil && runner.HasProgress(harness) {
+			items, _ = safeProgress(harness, d, 0)
 		}
 	}
 	tools := 0
@@ -319,26 +320,13 @@ func executionUncached(sp M, d string, st M) M {
 	if timedOut {
 		errText = "it reached the time limit"
 	} else if nonzero && !util.Truthy(ex["interrupted"]) {
-		candidates := []string{ends(strings.Join(strings.Fields(pstr(tel["final_text"])), " "), 300)}
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i] != nil && items[i]["kind"] == "text" {
-				candidates = append(candidates, strings.TrimSpace(pstr(items[i]["text"])))
-				break
-			}
+		said, recorded := ex["error_text"].(string)
+		if !recorded && sp != nil { // an older ajx ran it
+			spec.NoteSecrets(sp)
+			said = runner.WorkerError(sp, d, st, harness, tel)
 		}
-		if data, err := os.ReadFile(filepath.Join(d, "execute.stderr.txt")); err == nil {
-			for _, line := range splitLines(strings.ToValidUTF8(string(data), "�")) {
-				if strings.TrimSpace(line) != "" {
-					candidates = append(candidates, util.WithoutSaid(strings.TrimSpace(line)))
-					break
-				}
-			}
-		}
-		for _, c := range candidates {
-			if c != "" {
-				errText = strings.Join(strings.Fields(c), " ")
-				break
-			}
+		if said != "" {
+			errText = said
 		}
 		if errText == nil {
 			errText = "exit " + py(code)
