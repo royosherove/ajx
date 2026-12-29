@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -60,7 +61,7 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
 		t.Fatal(err)
 	}
-	secondLock(t, d.trial, real, sleeper.Process.Pid)
+	secondLock(t, lockName(d.trial), "", real, sleeper.Process.Pid)
 	if got := outputDir(d.trial, d.spec()); got != real {
 		t.Fatal(got)
 	}
@@ -73,9 +74,9 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 }
 
 // secondLock: another process holds the second lock, what runner.AcquireMatrixLock leaves in /tmp. The answer ends that.
-func secondLock(t *testing.T, trial, out string, pid int) (release func()) {
+func secondLock(t *testing.T, name, more, out string, pid int) (release func()) {
 	t.Helper()
-	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(trial)))[:16])
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(name))[:16]) + more
 	writeJSONFile(t, path, M{"pid": pid, "host": hostname(), "at": util.Now(), "output": out})
 	t.Cleanup(func() { _ = os.Remove(path) })
 	held, err := os.Open(path)
@@ -105,7 +106,7 @@ func TestThePageKnowsTheRunWhenTheTrialsFolderIsGone(t *testing.T) {
 				t.Fatal("no run began")
 			}
 			out, sleeper := d.terminalRun(d.trial)
-			over := secondLock(t, d.trial, out, sleeper.Process.Pid)
+			over := secondLock(t, "\x00"+d.trial, "-one", out, sleeper.Process.Pid)
 			if err := lose(filepath.Dir(d.trial)); err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +147,7 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 	if line, err := lines.ReadString('\n'); line != "ready\n" {
 		t.Fatal(line, err)
 	}
-	secondLock(t, d.trial, d.out(), run.Process.Pid)
+	secondLock(t, "\x00"+d.trial, "-one", d.out()+"-first", run.Process.Pid)
 	if state() != "running" {
 		t.Fatal(state())
 	}
@@ -168,6 +169,47 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 	}
 	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 409 || !strings.Contains(string(raw), "already stopping") {
 		t.Fatal(status, string(raw))
+	}
+}
+
+// `cp trial.toml trial-2.toml`: both files have one journal. Neither page takes the other's run for its own.
+func TestTwoTrialFilesInOneFolderKeepTheirOwnRuns(t *testing.T) {
+	d := newDemo(t, "0")
+	second := filepath.Join(filepath.Dir(d.trial), "trial-2.toml")
+	job := M{"journal_ino": nil, "trial_file": "trial-2.toml"}
+	if !ownJob(d.trial, job) {
+		t.Fatal("trial-2.toml is not there: it was renamed to this one")
+	}
+	if ownJob(d.trial, M{"trial_file": "trial-2.toml", "beside": []any{filepath.Base(d.trial)}}) {
+		t.Fatal("this file was there beside it, so it is not the renamed one")
+	}
+	if err := os.WriteFile(second, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ownJob(d.trial, job) || !ownJob(second, job) || !ownJob(d.trial, M{}) {
+		t.Fatal("the run of the copy")
+	}
+}
+
+// `ajx ci --output` works on the trial beside the page's run. A restart would stop the one and wait for the other: refused.
+func TestARestartIsRefusedBesideAnotherRunOfTheTrial(t *testing.T) {
+	d := newTestServer(t, "0")
+	_, own := d.terminalRun(d.trial)
+	other := exec.Command("sleep", "60")
+	other.Args[0] = "ajx ci x"
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	until(t, 5*time.Second, func() bool { return isAjx(other.Process.Pid, "ci") == 1 })
+	secondLock(t, "\x00"+d.trial, "-"+util.Sha256Bytes([]byte(resolvePath(d.out())))[:16], d.out(), own.Process.Pid)
+	secondLock(t, "\x00"+d.trial, "-ci", d.out()+"-ci", other.Process.Pid)
+	status, _, raw := d.request("/api/restart", M{"mode": "fresh-folder", "plan": d.plan()}, true, nil)
+	if status != 409 || !strings.Contains(string(raw), "Not restarted, and the run goes on: another ajx (pid "+fmt.Sprint(other.Process.Pid)+")") {
+		t.Fatal(status, string(raw))
+	}
+	if !alive(own.Process.Pid) || !alive(other.Process.Pid) {
+		t.Fatal("a run was stopped")
 	}
 }
 

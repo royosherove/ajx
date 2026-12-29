@@ -21,6 +21,7 @@ Rules:
 import copy
 import errno
 import functools
+import itertools
 try:
     import fcntl
 except ImportError:  # a platform with no kernel file lock: acquire_lock refuses to run there
@@ -910,6 +911,9 @@ def acquire_lock(out_dir, named=None):
             except LockedError:
                 release_lock(path)
                 raise
+            if start := _trial_path(named)[0]:   # one file for each folder: two runs of a trial can be at work at once
+                with suppress(LockedError):
+                    _lock_beside_as(path, _trial_folder(start, path.parent))
             return path
         finally:
             if fd is not None:
@@ -960,11 +964,11 @@ def _output_names(out, named=None):
 def beside_record(out, named=None):
     """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or a link
     that led there was; "output" in it is the folder that run works in. Or None."""
-    return next(filter(None, map(_beside_record, _output_names(out, named))), None)
+    return next(filter(None, (_beside_record(_beside_path(name)) for name in _output_names(out, named))), None)
 
 
-def _beside_record(name):
-    fd = _open_beside(_beside_path(name), os.O_RDONLY)
+def _beside_record(path):
+    fd = _open_beside(path, os.O_RDONLY)
     if fd is None:
         return None
     try:
@@ -980,6 +984,61 @@ def _beside_record(name):
         return None
     finally:
         os.close(fd)
+
+
+def _trial_path(named):
+    """(how the names of the second locks of all runs of one trial file begin, that file), whatever output folder each works
+    in; ("", ""): named (spec.output_name) names no trial."""
+    trial = str(named or "").partition("\0")[2]
+    return (f"{_beside_path(chr(0) + trial)}-", trial) if trial else ("", "")
+
+
+def _trial_folder(start, out):
+    return Path(start + sha256_bytes(os.fsencode(os.path.realpath(out)))[:16])
+
+
+def trial_holds(out, named=None):
+    """The run at work in out is one of this trial file, not of another one that names the same folder."""
+    start = _trial_path(named)[0]
+    return bool(start and _beside_record(_trial_folder(start, out)))
+
+
+def trial_runs(out, named=None):
+    """The records of the other runs of the same trial file that are at work now in another folder than out:
+    trial.output_dir was changed since they began, or `ajx ci --output` named the folder."""
+    start = _trial_path(named)[0]
+    records = [_beside_record(path) for path in sorted(Path(_BESIDE_DIR).glob(Path(start).name + "*"))] if start else []
+    return [one for one in records if one and one.get("output") and one["output"] != os.path.realpath(out)
+            and (one.get("pid"), one.get("host")) != (os.getpid(), socket.gethostname())]
+
+
+def trial_run_text(info):
+    """Names a run of trial_runs."""
+    return f"another ajx (pid {info.get('pid')}) is at work on this trial since {info.get('at')}, in {info['output']}"
+
+
+def trial_run_ways(info, trial):
+    """How to stop that run, and how to have a second one beside it on purpose."""
+    where = f"with `kill {info.get('pid')}`" if info.get("host") == socket.gethostname() else f"on {info.get('host')}"
+    base, ext = os.path.splitext(trial)
+    second = next(name for n in itertools.count(2) if not os.path.lexists(name := f"{base}-{n}{ext}"))
+    return (f"Stop it {where}, or wait. For a second run beside it, on purpose: "
+            f"`cp {shlex.quote(trial)} {shlex.quote(second)}`, and start the copy")
+
+
+def second_run(out, named=None):
+    """What a start that can begin a worker hears of the other runs of its trial file: refuses when the reports of one were
+    removed or moved while it works, for nothing in its folder tells of it and the start is most likely meant to take its
+    place. Else the notes: that folder is whole, and two runs in two folders are allowed."""
+    notes = []
+    for info in trial_runs(out, named):
+        held = _lock_record(Path(info["output"]) / ".lock")
+        if held.get("pid") is None or (held.get("pid"), held.get("started")) != (info.get("pid"), info.get("started")):
+            if info.get("pid") not in [now_["pid"] for now_ in trial_runs(out, named)]:
+                continue   # it ended just now, and took its .lock with it
+            raise LockedError(f"{trial_run_text(info)}. The reports in that folder were removed or moved while it ran. {trial_run_ways(info, _trial_path(named)[1])}")
+        notes.append(f"NOTE {trial_run_text(info)}. This is a second run beside it")
+    return notes
 
 
 def _open_beside(path, flags):
@@ -1073,11 +1132,10 @@ def _lock_beside(lock, names):
     """Take the second lock under each of the names. A caller that is refused releases what was taken."""
     _BESIDE[str(lock)] = []
     for name in names:
-        _lock_beside_as(lock, name)
+        _lock_beside_as(lock, _beside_path(name))
 
 
-def _lock_beside_as(lock, name):
-    path = _beside_path(name)
+def _lock_beside_as(lock, path):
     for attempt in range(10):
         fd = _open_beside(path, os.O_RDWR | os.O_CREAT)
         if fd is None:
@@ -1090,7 +1148,7 @@ def _lock_beside_as(lock, name):
                 if attempt < 5:
                     time.sleep(0.02)  # status or a page can be looking at it
                     continue
-                raise LockedError(_beside_held(lock.parent, _beside_record(name))) from None
+                raise LockedError(_beside_held(lock.parent, _beside_record(path))) from None
             if not os.path.samestat(os.fstat(fd), os.stat(path)):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
@@ -6042,6 +6100,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     from . import left_worker
     if not dry_run and (not stages or {"prepare", "execute"} & set(stages)):   # it can start a worker
         left_worker.refuse(spec)
+        for note in second_run(out, named):
+            log(note)
     note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
         log(note)

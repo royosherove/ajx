@@ -314,10 +314,11 @@ not copied, so they are not part of the plan and do not count toward its limit o
   The page, `console state` and `console since` still show it, and Stop on the page still ends it,
   when `trial.toml` has an error, names another output folder, or was renamed or deleted. The Live
   tab says so. When the whole folder of the trial was renamed or deleted (also by `git switch` or `git clean`), a page that is
-  open still says that the run is at work, and Stop still ends it; it cannot show how far the run is. The page of the Python CLI
+  open still says that the run is at work, and Stop still ends it; it cannot show how far the run is. A run of the same trial file is found in any output folder, also when `output_dir` was edited or the
+  reports were deleted, and nothing is started from the console beside it. The page of the Python CLI
   says "Console not responding" then, and the run goes on. `console open` and `console stop` need the file: with it gone, use a page that is already open, or
-  Ctrl-C in the run's own terminal. When no console has seen the trial before and its output
-  folder is not under `ajx-reports/`, AJX cannot find that run until the file works again.
+  Ctrl-C in the run's own terminal. A run that an ajx up to 1.2.3 began,
+  with its output folder outside `ajx-reports/`, is found only when a console has seen the trial before.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
