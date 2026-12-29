@@ -200,7 +200,9 @@ fi
 if [ "$ajx_aged" ] || [ -e "$ajx_dir/silent" ]; then
   if [ "$ajx_since" ]; then # it can be another docker, or one that is on now: the age of each thing tells
     ajx_found=$(for ajx_a in container volume network; do
-      case $ajx_a in container) ajx_d=.Created ;; volume) ajx_d=.CreatedAt ;; *) ajx_d='json .Created' ;; esac
+      ajx_d=.Created # no case in here: the shell of macOS cannot read one inside $( )
+      [ $ajx_a != volume ] || ajx_d=.CreatedAt
+      [ $ajx_a != network ] || ajx_d='json .Created'
       ajx_ids=$(sed -n "s/^$ajx_a //p" "$ajx_t/hit" | sort -u | while read -r ajx_k; do printf '%s ' "$(quoted "$ajx_k")"; done)
       [ ! "$ajx_ids" ] || ask $ajx_g "$ajx_a inspect -f '$ajx_a {{.Name}} {{$ajx_d}}' $ajx_ids" "$@" 2>/dev/null </dev/null
     done | awk -v since="$ajx_since" 'function n(t, p, o) { # seconds, in UTC

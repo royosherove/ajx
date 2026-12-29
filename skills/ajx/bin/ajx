@@ -1899,7 +1899,7 @@ def _run_state(run_dir, spec=None):
     """The saved state of one run folder, as the Go CLI reads it.
 
     Runners make every planned run folder before the first run starts, so an empty folder is a run
-    that has not started. A folder that holds anything but no usable state.json did start and lost
+    that has not started (kept_reports.nothing_began). A folder that holds anything but no usable state.json did start and lost
     its state: damaged evidence, never a run that is still to come."""
     path = run_dir / "state.json"
     run, out = path.parent, path.parents[2]
@@ -1932,10 +1932,10 @@ def _run_state(run_dir, spec=None):
             return st
         if st is not None:
             raise damaged()
-        if not names:
+        if kept_reports.nothing_began(names):
             return {"stages": {}}
         # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
-        if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
+        if attempt == 5 or any(name not in ("state.json", "state.json.tmp", ".gitignore") for name in names):
             raise damaged()
         time.sleep(0.02)
 
@@ -2030,6 +2030,7 @@ def cmd_export(args):
             return _fail("export: --format issue needs --ask with an ask id such as ASK-001")
         if not re.fullmatch("[Aa][Ss][Kk]-[0-9]{1,9}", args.ask):
             return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
+    runner.others_aside(out, lambda line: print(line, file=sys.stderr))
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
         known = [p.name for p in specmod.attempts_in(out, spec)] if (out / "runs").is_dir() else []
@@ -2102,7 +2103,6 @@ def cmd_report(args):
 def _report(args):
     spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
-    changed = runner.inputs_since(spec).since()
 
     def log(message):
         if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
@@ -2112,6 +2112,8 @@ def _report(args):
         except OSError:
             pass  # nobody reads the notes: the pages are still written
 
+    runner.others_aside(out, log)
+    changed = runner.inputs_since(spec).since()
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])
     with render.report_lock(out, log):

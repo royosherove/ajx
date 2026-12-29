@@ -66,7 +66,7 @@ func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
 	path := k.trial("[ -e n ] && { cp -r "+out+"/runs/a-r1 old; sed -i.b s/succeeded/failed/ old/verify.json; sed -i.b s/20[2-9][0-9]-/2009-/g old/state.json; rm -rf "+out+"/runs/a-r1; mv old "+out+"/runs/a-r1; }; touch n", 2)
 	k.run(path, false, withArchive...)
 	k.run(path, false, "render")
-	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE older reports stood in the place of those of a-r1: ") != 1 {
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE other reports stood in the place of those of a-r1: ") != 1 {
 		t.Fatal(said)
 	}
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && ! grep -q succeeded " + out + "/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
@@ -95,7 +95,7 @@ func TestWhatAjxWroteLastHoldsUntilTheEnd(t *testing.T) {
 	}
 	said := run("[a-r2] stage archive: done", comes)
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && ! grep -q '\"2009-' " + out + "/matrix-plan.json " + out + "/input-files.json && grep -q '\"2009-' " + out + "/replaced/*/input-files.json")
-	if !strings.Contains(said, "NOTE older files stood in the output folder: matrix-plan.json, input-files.json. ") {
+	if !strings.Contains(said, "NOTE other files stood in the output folder: matrix-plan.json, input-files.json. ") {
 		t.Fatal(said)
 	}
 	k.sh("rm -rf " + out)
@@ -141,6 +141,272 @@ func TestNotesInAReportAreNotDropped(t *testing.T) {
 	k.sh("grep -q 'my note' " + out + "/replaced/a-r1-*/asks.md")
 }
 
+// Fault S16-1: a person takes a secret out of older reports while a later attempt works, or after a kill. What ajx wrote itself was laid beside them.
+func TestASecretTakenOutOfAReportStaysOut(t *testing.T) {
+	stages := []string{"prepare", "execute", "verify", "teardown", "normalize", "render", "archive"}
+	for _, how := range []string{"at work", "older ajx", "killed"} {
+		k := newKeptTrial(t)
+		out := k.root + "/trial/ajx-reports/p/t"
+		clean := "for f in $(grep -rl river1234 '" + out + "/runs/a-r1'); do sed -i.b s/river1234/x/ $f && rm $f.b; done"
+		path := k.trial("[ -e n ] || echo river1234; touch n", 2)
+		run := func(id string) string {
+			var said []string
+			if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: stages, Log: func(line string) { said = append(said, line) }}); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(said, "\n")
+		}
+		run("a-r1")
+		k.sh("grep -q river1234 " + out + "/runs/a-r1/digest.md && echo my note >> " + out + "/runs/a-r1/digest.narrator.md")
+		if how == "older ajx" {
+			state := util.ReadMap(out + "/runs/a-r1/state.json")
+			delete(state, "pages")
+			_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
+		}
+		if how == "killed" {
+			r, _ := spec.ReportsOf(out, func(string) {})
+			r.Begin() // an ajx that is killed now
+			if said := k.gone(out); strings.Contains(said, "still has a copy") {
+				t.Fatal(said)
+			}
+			k.sh(clean)
+			if said := k.gone(out); strings.Count(said, "a-r1: ajx still has a copy of these reports in `") != 1 {
+				t.Fatal(said)
+			}
+		} else {
+			k.trial(clean, 2)
+		}
+		said := run("a-r2")
+		k.sh("grep -rl river1234 " + out + " state | grep -v /digest.narrator.md$ > left; ! grep . left")
+		if how == "older ajx" {
+			if k.sh("ls " + out); strings.Count(said, "NOTE digest.md, digest.narrator.md of a-r1 changed after ajx had a copy. An older ajx made that attempt") != 1 {
+				t.Fatal(said)
+			}
+		} else if k.sh("grep -q 'my note' " + out + "/replaced/a-r1-*/digest.narrator.md"); strings.Count(said, "NOTE digest.narrator.md of a-r1 changed after ajx had a copy: ") != 1 {
+			t.Fatal(said)
+		}
+	}
+}
+
+// Fault CA16-1: while ajx still ran, git put another verdict in the place of a finished attempt's, and `ajx ci` said "passed" of failed work.
+func TestAnotherVerdictInThePlaceOfAFinishedAttempt(t *testing.T) {
+	stages := []string{"prepare", "execute", "verify", "teardown", "normalize", "measure", "render", "archive"}
+	for _, how := range []string{"verify.json", "report.html", "copied verify.json", "all, newer"} {
+		k := newKeptTrial(t)
+		out, from := k.root+"/trial/ajx-reports/p/t", k.root+"/old/runs"
+		path := k.trial("true", 1)
+		work := func(run, does string) string {
+			text := strings.Replace(k.sh("cat trial/trial.toml"), "repetitions = 1", "repetitions = 2", 1)
+			_ = util.WriteFileAtomic(path, []byte(strings.Replace(text, `run = "true"`, `run = "[ -e '`+k.root+`/good' ]"`, 1)), 0o644)
+			_ = util.WriteFileAtomic(k.root+"/work.sh", []byte(does+"\n"), 0o644)
+			var said []string
+			for _, id := range strings.Fields(run) {
+				if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: stages, Log: func(line string) { said = append(said, line) }}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return strings.Join(said, "\n")
+		}
+		k.sh("touch good")
+		work("a-r1", "true")
+		k.sh("mv " + out + " old && rm good")
+		work("a-r1", "true")
+		file := strings.TrimPrefix(how, "copied ")
+		comes := "rm " + out + "/runs/a-r1/" + file + "; cp " + from + "/a-r1/" + file + " " + out + "/runs/a-r1/" + file
+		if file != how {
+			comes = "cp " + from + "/a-r1/" + file + " " + out + "/runs/a-r1/" + file // into the file that is there
+		} else if how == "all, newer" { // as `git pull` brings those of somebody else
+			k.sh("sed -i.b 's/\"20[2-9][0-9]-/\"2098-/g' old/runs/a-r1/state.json old/*.json; sed -i.b 's#\"output_dir\": \"#&/else#' old/matrix-plan.json; rm old/*.b old/runs/*/*.b")
+			comes = "rm -r " + out + "/runs/a-r1; cp -r " + from + "/a-r1 " + out + "/runs/; for f in matrix-plan.json input-files.json; do rm " + out + "/$f; cp " + k.root + "/old/$f " + out + "; done"
+		}
+		said := work("a-r2", comes)
+		if v := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]); v != "failed" || strings.Count(said, "NOTE other reports stood in the place of those of a-r1: ") != 1 {
+			t.Error(how, v, said)
+		}
+		k.sh("! grep -q 'Verified success' " + out + "/runs/a-r1/report.html && ls " + out + "/replaced/a-r1-*/" + map[bool]string{true: "state.json", false: file}[how == "all, newer"] + " && ! grep -q '\"2098-' " + out + "/*.json && test ! -e state/ajx/kept/*/reports")
+		k.sh("rm " + out + "/runs/a-r1/run.json; rm -r " + out + "/replaced; echo mine > " + out + "/runs/a-r1/verify.json") // ajx has ended: that is the person's own act
+		r, _ := spec.ReportsOf(out, func(line string) { t.Error(line) })
+		r.End()
+	}
+}
+
+// What a person writes below the checks in a digest is theirs, but not the verdict that `ajx report` wrote there anew.
+func TestWordsBelowTheChecksInADigest(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 3)
+	run := func(id string) (said string) {
+		if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: []string{"prepare", "execute", "verify", "teardown", "normalize", "render", "archive"}, Log: func(line string) { said += line + "\n" }}); err != nil {
+			t.Fatal(err)
+		}
+		return said
+	}
+	run("a-r1")
+	digest := out + "/runs/a-r1/digest.md"
+	k.sh("cp " + digest + " was && sed -i.b 's/\"exit_code\": 0/\"exit_code\": 3/; s/exit=0/exit=3/g' " + out + "/runs/a-r1/verify.json && rm " + out + "/runs/a-r1/*.b")
+	fresh := spec.AsWritten(k.sh("cat was"), util.ReadMap(out+"/runs/a-r1/verify.json"), util.ReadMap(out+"/runs/a-r1/state.json"))
+	if err := os.WriteFile(digest, []byte(fresh), 0o644); err != nil || fresh == k.sh("cat was") { // as `ajx report` writes it
+		t.Fatal(err, fresh)
+	}
+	k.trial("rm '"+digest+"'; cp was '"+digest+"'", 3)
+	if said := run("a-r2"); strings.Contains(said, "digest.md") {
+		t.Fatal(said)
+	}
+	k.sh("sed -i.b 's/^Result: /flaky, see ticket 7: &/' " + digest + " && rm " + digest + ".b")
+	if said := run("a-r3"); strings.Count(said, "NOTE digest.md of a-r1 changed after ajx had a copy: ") != 1 {
+		t.Fatal(said)
+	}
+	k.sh("grep -q 'see ticket 7' " + out + "/replaced/a-r1-*/digest.md")
+}
+
+// Fault SC16-2: a stop left a cleanup owed, `git checkout .` put older reports there, and nothing named it any more.
+func TestAnOwedCleanupIsKnownAfterAStopAndGit(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("true", 2), false, withArchive...)
+	k.sh("cp -r " + out + " old; sed -i.b 's/\"20[2-9][0-9]-/\"2009-/g' old/runs/a-r1/state.json; rm old/runs/*/*.b")
+	state := util.ReadMap(out + "/runs/a-r1/state.json")
+	util.Map(util.Map(state["stages"])["teardown"])["status"] = "interrupted"
+	_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
+	ends := func() {
+		r, _ := spec.ReportsOf(out, func(string) {})
+		r.Owed = func(id string) bool { return id == "a-r1" }
+		r.Begin()
+		r.End() // a stop: ajx itself ended
+	}
+	ends()
+	k.sh("rm -r " + out + "/runs/a-r1; cp -r old/runs/a-r1 " + out + "/runs/; test ! -e state/ajx/kept/*/reports/runs/a-r2")
+	if now := StateOf(out, "a-r1"); !strings.Contains(now, "/reports/runs/a-r1/") {
+		t.Fatal(now) // what status shows, and what says that the cleanup is owed
+	}
+	_, _ = spec.ReportsOf(out, func(string) {})
+	k.sh("grep -q interrupted " + out + "/runs/a-r1/state.json && rm -r " + out + "/runs/a-r1")
+	if left := spec.ReportsLeft(out); len(left) != 1 {
+		t.Fatal(left)
+	}
+	_, _ = spec.ReportsOf(out, func(string) {})
+	util.Map(util.Map(state["stages"])["teardown"])["status"], state["teardown"] = "done", M{"status": "failed"} // it ran to its end and failed: who deletes it now begins anew
+	_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
+	ends()
+	k.sh("rm -r " + out + "/runs/a-r1")
+	r, back := spec.ReportsOf(out, func(string) {})
+	if len(back)+len(spec.ReportsLeft(out)) != 0 {
+		t.Fatal(back)
+	}
+	r.Begin()
+	k.sh("test ! -e " + out + "/runs/a-r1 && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+}
+
+// What a person does in the reports between two runs is meant so, whatever ajx still has: after a kill, and while a cleanup is owed.
+func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
+	for _, how := range []string{"killed", "owed"} {
+		k := newKeptTrial(t)
+		out := k.root + "/trial/ajx-reports/p/t"
+		k.run(k.trial("echo river1234", 2), false, "prepare", "execute", "verify", "teardown", "normalize", "render", "archive")
+		at := out + "/runs/a-r1"
+		state := util.ReadMap(at + "/state.json")
+		state["teardown"] = M{"status": "failed"}
+		_ = util.WriteJSON(at+"/state.json", state)
+		k.sh("cp -r " + at + " old && sed -i.b 's/exit=0/exit=9/; s/river1234/y/' old/digest.md && rm old/*.b")
+		next := func() *spec.Reports {
+			r, _ := spec.ReportsOf(out, func(line string) { k.said = append(k.said, line) })
+			r.Owed = func(id string) bool { return id == "a-r1" }
+			r.Begin()
+			return r
+		}
+		if r := next(); how == "owed" {
+			r.End()
+			k.sh("rm " + at + "/execute.raw.jsonl; sed -i.b 's/\"succeeded\"/\"partial\"/' " + at + "/verify.json; rm " + at + "/*.b") // because of what is in it
+		}
+		k.sh("for f in $(grep -rl river1234 " + at + "); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> " + at + "/digest.md; echo mine > " + at + "/mine.txt")
+		k.said = nil
+		r := next()
+		k.sh("rm " + at + "/mine.txt " + at + "/digest.md; cp old/digest.md " + at + "/; ! grep -rl river1234 " + at + " || exit 1")
+		r.End()
+		k.sh("grep -q 'my words' " + out + "/replaced/a-r1-*/digest.md && grep -q mine " + at + "/mine.txt && rm -r " + at)
+		if _, back := spec.ReportsOf(out, func(string) {}); how == "owed" && len(back) != 0 { // its cleanup had run to its end
+			t.Fatal(back)
+		}
+		k.sh("! grep -rl river1234 " + out + " | grep -v /a-r2")
+		if n := strings.Count(strings.Join(k.said, "\n"), "NOTE "); n != 1 {
+			t.Fatal(how, k.said)
+		}
+	}
+}
+
+// As after --keep-workspace: a change in it while ajx worked on another one was undone.
+func TestAPageOfAnAttemptThatIsNotArchivedIsThePersonsToo(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("echo river1234", 2), false, "prepare", "execute", "verify", "teardown", "normalize", "render")
+	var said []string
+	r, _ := spec.ReportsOf(out, func(line string) { said = append(said, line) })
+	r.Begin()
+	at := out + "/runs/a-r1"
+	said = nil
+	k.sh("for f in $(grep -rl river1234 " + at + "); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> " + at + "/digest.md")
+	r.End()
+	k.sh("! grep -rl river1234 " + at + " && grep -q 'my words' " + at + "/digest.md && test ! -e " + out + "/replaced")
+	if len(said) != 0 {
+		t.Fatal(said)
+	}
+}
+
+// Fault SC16-5: `git checkout .` in a run of some attempts put an old one of another cell there, and it counted as made from today's files.
+func TestAnAttemptThatComesInWhileOthersWorkDoesNotCount(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 4)
+	k.run(path, false, withArchive...)
+	k.sh("cp -r " + out + "/runs old && rm -r " + out + "/runs/a-r2 " + out + "/runs/a-r3 " + out + "/runs/a-r4")
+	k.trial("cp -r old/a-r3 '"+out+"/runs/'", 4)
+	var said string
+	log := func(line string) { said += line + "\n" }
+	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{"a-r2"}, Stages: withArchive, Log: log}); err != nil {
+		t.Fatal(err)
+	}
+	k.sh("test -e " + out + "/runs/a-r1/state.json && test -e " + out + "/runs/a-r2/state.json && test ! -e " + out + "/runs/a-r3 && ls " + out + "/replaced/a-r3-*/state.json")
+	if strings.Count(said, "NOTE a-r3 came into the output folder while ajx worked") != 1 || strings.Contains(said, "NOTE other") {
+		t.Fatal(said)
+	}
+	r, _ := spec.ReportsOf(out, log)
+	r.Begin()                                // an ajx that is killed now
+	k.sh("cp -r old/a-r4 " + out + "/runs/") // it can have been finished elsewhere, and is paid for
+	r, _ = spec.ReportsOf(out, log)
+	r.Begin()
+	k.sh("cp -r old/a-r3 " + out + "/runs/a-r3-mine") // a copy that the person makes is not in the plan
+	r.End()
+	k.sh("test -e " + out + "/runs/a-r4/state.json && test -e " + out + "/runs/a-r3-mine")
+	if strings.Count(said, "NOTE a-r4 came into the output folder after an ajx began there that was killed") != 1 {
+		t.Fatal(said)
+	}
+}
+
+// Fault H976: a .gitignore alone in the folder of an attempt counted as one that began and lost its state.
+func TestAGitignoreAloneIsNoAttemptThatBegan(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("echo x >> n", 2)
+	k.run(path, false, withArchive...)
+	k.sh("rm -rf " + out + "/runs/a-r2/*; printf '%s' '" + util.IgnoreAll + "' > " + out + "/runs/a-r2/.gitignore")
+	if why := MarksLost(loadSpec(t, path)); why != "" {
+		t.Fatal(why)
+	}
+	again := func() error {
+		_, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{"a-r2"}, Stages: withArchive, Log: func(string) {}})
+		return err
+	}
+	if err := again(); err != nil {
+		t.Fatal(err)
+	}
+	k.sh("test $(grep -c x n) = 3 && test -e " + out + "/runs/a-r2/verify.json")
+	k.sh("rm " + out + "/runs/a-r2/state.json")
+	if err := again(); err == nil || !strings.Contains(err.Error(), "a-r2: state.json is missing") {
+		t.Fatal(err)
+	}
+	k.sh("test $(grep -c x n) = 3")
+}
+
 // The same while an attempt is at work, in each stage: what it reads and what stays is its own.
 func TestOtherReportsInThePlaceOfAnAttemptAtWork(t *testing.T) {
 	for _, stage := range []string{"worker", "check", "cleanup"} {
@@ -150,7 +416,7 @@ func TestOtherReportsInThePlaceOfAnAttemptAtWork(t *testing.T) {
 			return "[ ! -e '" + k.root + "/old' ] || [ '" + of + "' != " + stage + " ] || tar -C '" + k.root + "/old' -cf - . | tar -C '" + out + "/runs' -xUf -"
 		}
 		path := k.trial("echo from worker $(cat '"+k.root+"/n'); "+comes("worker"), 2)
-		text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "`+comes("check")+`; [ $(cat '`+k.root+`/n') = 1 ]"`, 1) + "\n[[teardown]]\nrun = \"" + comes("cleanup") + "\"\n"
+		text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "`+comes("check")+`; [ $(cat '`+k.root+`/n') = 1 ]"`, 1) + "\n[[teardown]]\nrun = \"" + comes("cleanup") + "; true\"\n"
 		if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}

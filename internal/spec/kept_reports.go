@@ -30,7 +30,9 @@ type Reports struct {
 	room int64    // for bytes that have to be copied
 
 	Again  bool              // something came back at the last look
-	Killed bool              // an ajx before this one was killed, or left them for what is owed
+	Killed bool              // an ajx before this one was killed, and what it owes is not done: a cleanup that fails since then is not forgotten with the folder
+	begun  bool              // this run has kept what was there before its first command
+	first  []string          // the folders in runs/ that held something then
 	known  map[string]bool   // attempts of which this process knows each file that is their own
 	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
 }
@@ -47,12 +49,25 @@ var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "inp
 // ReportsOf is how a run begins: what an ajx that was killed still had comes back first. back: these attempts.
 func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 	r = &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ids: ReportsLeft(out)}
-	if r.Killed = isDir(r.kept.Reports()); r.Killed {
+	if isDir(r.kept.Reports()) { // an ajx before this one was killed, or left them for what is owed
+		r.Killed = !r.kept.ended() || r.kept.afterKill()
 		runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
 		for _, e := range runs { // what a person wrote in a page can be in the copy alone
-			r.ids = util.Uniq(append(r.ids, e.Name()))
+			if !r.kept.settled(e.Name()) {
+				r.ids = util.Uniq(append(r.ids, e.Name()))
+			} else if !lexistsThere(r.kept.at(e.Name()) + "/state.json") {
+				dropKept(r.kept.Reports() + "/runs/" + e.Name()) // it is made anew
+			}
 		}
-		back, _, _ = r.bring() // the second names stay: this run can be refused
+		if !r.kept.over() {
+			back, _, _ = r.bring() // the second names stay: this run can be refused
+		}
+		if data, err := os.ReadFile(r.kept.Reports() + "/first"); err == nil && !r.kept.ended() {
+			r.first = strings.Split(string(data), "\n")
+			if came := r.strange(); len(came) > 0 { // they can be paid for, as when another machine went on
+				say(fmt.Sprintf("NOTE %s came into the output folder after an ajx began there that was killed, and that one did not make them. Those with a `state.json` count as they are, but ajx cannot tell whether they were made from today's files. To make one anew, or when only a few of its files came, delete its folder in `%s`.", InputList(came), r.kept.runs()))
+			}
+		}
 	}
 	for _, id := range back {
 		path := r.kept.runs() + "/" + id + "/state.json"
@@ -70,16 +85,43 @@ func ReportsLeft(out string) (ids []string) {
 	k := KeptFor(out)
 	entries, _ := os.ReadDir(k.Reports() + "/runs")
 	for _, e := range entries {
-		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.at(e.Name())) {
+		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.at(e.Name())) && !k.settled(e.Name()) {
 			ids = append(ids, e.Name())
 		}
 	}
 	return ids
 }
 
+// ended: the last ajx was not killed. What it left here is for a cleanup that is owed.
+func (k *Kept) ended() bool { return lexistsThere(k.Reports() + "/ended") }
+
+// afterKill: and one before it was.
+func (k *Kept) afterKill() bool {
+	data, _ := os.ReadFile(k.Reports() + "/ended")
+	return len(data) > 0
+}
+
+// over: that one ended, and nothing of what it left has to come back. Then the plan and the record in the output folder are as the person left them, too.
+func (k *Kept) over() bool { return k.ended() && len(ReportsLeft(k.out)) == 0 }
+
+// settled: since that end the folder of this attempt is the person's own affair. Either it still tells of the owed cleanup itself, and what is
+// deleted or changed there is meant so. Or the attempt is gone, and its cleanup had run to its end: that it failed was told, and who works on a
+// [[teardown]] deletes the reports to begin anew. Not after a kill: there `ajx status` goes on naming the cleanup.
+func (k *Kept) settled(id string) bool {
+	copied, there := k.Reports()+"/runs/"+id, k.at(id)
+	if !k.ended() {
+		return false
+	} else if lexistsThere(there + "/state.json") {
+		return !OtherReports(there, copied)
+	}
+	in, _ := os.ReadDir(there)
+	how := util.MapOr(util.ReadMap(copied + "/state.json")["teardown"])
+	return NothingBegan(in) && !k.afterKill() && how["held_back"] == nil && (how["status"] == "failed" || how["status"] == "auth_errors")
+}
+
 // reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
 func reportsMiss(copied, there string) bool {
-	if OlderReports(there, copied) {
+	if OtherReports(there, copied) {
 		return true
 	}
 	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
@@ -95,10 +137,53 @@ func reportsMiss(copied, there string) bool {
 
 var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
 
-// OlderReports: the state that is there was written before the one of the copy: `git checkout` can bring back reports that were
-// committed. What an ajx did since for the attempt has newer times.
-func OlderReports(there, copied string) bool {
-	return lexistsThere(there+"/state.json") && lastTime(there) < lastTime(copied)
+// OtherReports: what is there is not what ajx wrote last: `git checkout` can bring back reports that were committed, and `git pull` those of
+// somebody else, all or some of them. What an ajx did since for the attempt has newer times and the same run_token. A person who
+// wrote in a report, or took a secret out of it, changed nothing that verdictOf reads.
+func OtherReports(there, copied string) bool {
+	if !lexistsThere(there + "/state.json") {
+		return false
+	}
+	now, was := lastTime(there), lastTime(copied)
+	if now != was {
+		mine := util.S(util.ReadMap(copied + "/state.json")["run_token"])
+		return now < was || mine != "" && util.S(util.ReadMap(there + "/state.json")["run_token"]) != mine
+	}
+	if lexistsThere(filepath.Dir(filepath.Dir(copied)) + "/ended") {
+		return false
+	}
+	done := archived(copied)
+	return done && len(util.ReadMap(there+"/state.json")) == 0 || slices.ContainsFunc(verdictFiles, func(name string) bool {
+		if !done && name != "verify.json" {
+			return false // ajx is still to write it
+		}
+		is, err := os.Stat(there + "/" + name)
+		was, none := os.Stat(copied + "/" + name)
+		if err != nil || none != nil || is.Size() == was.Size() && is.ModTime().Equal(was.ModTime()) {
+			return false
+		}
+		mine, now := verdictOf(copied, name), verdictOf(there, name)
+		return mine != "" && now != mine && (now != "" || name == "verify.json") // `ajx report` of a few files makes a page without the time
+	})
+}
+
+// verdictFiles say how an attempt ended.
+var verdictFiles = []string{"verify.json", "report.html"}
+
+var taskWindow = regexp.MustCompile(`Task window: [^<(]*`)
+
+// verdictOf is what tells the verdict of one attempt from that of any other: its times, and in verify.json the outcome too.
+func verdictOf(folder, name string) string {
+	switch path := folder + "/" + name; name {
+	case "report.html":
+		return taskWindow.FindString(smallText(path))
+	default:
+		doc := util.ReadMap(path)
+		if len(doc) == 0 {
+			return ""
+		}
+		return fmt.Sprint(util.Get(doc, "window", "start"), util.Get(doc, "window", "end"), doc["outcome"], doc["passed"], doc["total"])
+	}
 }
 
 // lastTime is the newest one in the state of an attempt, as it is written there.
@@ -117,7 +202,7 @@ func (r *Reports) outOwn() {
 	aside := r.kept.out + "/replaced/" + randomName()
 	for _, name := range outFiles[1:] {
 		path, copied := r.kept.out+"/"+name, r.kept.Reports()+"/"+name
-		if KeptHome() == "" || !lexistsThere(path) || !lexistsThere(copied) || !otherThan(name, path, copied) {
+		if KeptHome() == "" || !lexistsThere(path) || !lexistsThere(copied) || !otherThan(name, path, copied) && !(r.begun && name == "matrix-plan.json" && !wroteNow(path) && !sameBytes(copied, path)) {
 			continue
 		}
 		if r.moves(path, aside+"/"+name) == nil {
@@ -127,18 +212,25 @@ func (r *Reports) outOwn() {
 	}
 	if len(older) > 0 {
 		r.Again = true
-		r.say(fmt.Sprintf("NOTE older files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
+		r.say(fmt.Sprintf("NOTE other files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
 	}
 }
 
-// otherThan: what stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it.
+// otherThan: what stands there beside the attempts is older than what ajx wrote last, or was made for another folder. The prompt has no time, and no
+// other ajx writes it.
 func otherThan(name, path, copied string) bool {
-	if is, err := os.Lstat(path); err == nil && util.WroteIt(is) {
+	if wroteNow(path) {
 		return false // the clock can have gone back
 	} else if name == "task-prompt.md" {
 		return !sameBytes(copied, path)
 	}
-	return lastTimeIn(path) < lastTimeIn(copied)
+	key := map[string]string{"matrix-plan.json": "output_dir", InputsFile: "recorded_at"}[name]
+	return lastTimeIn(path) < lastTimeIn(copied) || !sameBytes(copied, path) && util.ReadMap(path)[key] != util.ReadMap(copied)[key]
+}
+
+func wroteNow(path string) bool {
+	is, err := os.Lstat(path)
+	return err == nil && util.WroteIt(is)
 }
 
 // Hold gives what ajx wrote now beside the attempts second names.
@@ -204,12 +296,9 @@ func (r *Reports) Starts(id string, began bool) {
 	from := r.kept.at(id)
 	if entries, _ := os.ReadDir(from); began || r.known[id] || Resolve(from) != from {
 		return
-	} else if len(entries) > 0 {
+	} else if !NothingBegan(entries) { // a .gitignore can come back alone
 		aside := r.aside(id)
-		if len(entries) == 1 && entries[0].Name() == ".gitignore" {
-			r.know(id) // a person's, which `git checkout` can bring back alone
-			return
-		} else if r.moves(from, aside) != nil || os.Mkdir(from, 0o755) != nil {
+		if r.moves(from, aside) != nil || os.Mkdir(from, 0o755) != nil {
 			return // its launch is refused then
 		}
 		ignoreStays(aside, from)
@@ -307,7 +396,7 @@ func (r *Reports) own(id string) {
 		}
 	}
 	if moved {
-		r.say(fmt.Sprintf("NOTE other files stood in the place of those of %s while ajx worked on it: something put them there, maybe `git checkout`. ajx put back what it has of its own, and moved the others to `%s`.", id, aside))
+		r.say(fmt.Sprintf("NOTE other files stood in the place of those of %s while ajx worked on it: something put them there, maybe `git checkout`. ajx put back what it has of its own, and moved the others to `%s`. If you took a secret out of them meanwhile, do it again.", id, aside))
 	}
 }
 
@@ -420,7 +509,7 @@ func DropReports(out string) {
 	}
 	needed := slices.ContainsFunc(ids, func(id string) bool { // by the next run
 		at := k.runs() + "/" + id
-		return !archived(at) || lexistsThere(at+"/project-files") || len(editedIn(at, k.Reports()+"/runs/"+id)) > 0
+		return !archived(at) || lexistsThere(at+"/project-files") || k.holdsWords(id)
 	})
 	needed = needed || slices.ContainsFunc(outFiles[2:], func(name string) bool {
 		path, copied := k.out+"/"+name, k.Reports()+"/"+name
@@ -434,7 +523,16 @@ func DropReports(out string) {
 
 // Begin keeps what is there before the first command.
 func (r *Reports) Begin() {
+	defer func() { r.begun = true }()
 	at := r.kept.runs()
+	r.first = r.filled()
+	kept, _ := os.ReadDir(r.kept.Reports() + "/runs")
+	for _, e := range kept {
+		if r.kept.settled(e.Name()) {
+			dropKept(r.kept.Reports() + "/runs/" + e.Name())
+		}
+	}
+	_ = os.Remove(r.kept.Reports() + "/ended")
 	if at != r.kept.out+"/runs" && KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.kept.noteRuns(at)
 	}
@@ -446,7 +544,7 @@ func (r *Reports) Begin() {
 			r.KeepOutput(id, false)
 		} else {
 			// shortcut: five seconds for those of earlier runs, some 200,000 files; what comes after has no copy, and its loss is told
-			r.keep(id, time.Since(began) < 5*time.Second)
+			r.keep(id, time.Since(began) < 5*time.Second, true)
 			r.know(id)
 		}
 	}
@@ -454,11 +552,44 @@ func (r *Reports) Begin() {
 	defer r.kept.mu.Unlock()
 	if KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
+		_ = os.WriteFile(r.kept.Reports()+"/first", []byte(strings.Join(r.first, "\n")), 0o600)
+	}
+}
+
+// filled are the folders in runs/ that hold something now.
+func (r *Reports) filled() (ids []string) {
+	entries, _ := os.ReadDir(r.kept.runs())
+	for _, e := range entries {
+		if in, _ := os.ReadDir(r.kept.runs() + "/" + e.Name()); e.IsDir() && !NothingBegan(in) {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids
+}
+
+// strange are planned attempts that were not there when the run began, and that no run made.
+func (r *Reports) strange() []string {
+	return slices.DeleteFunc(r.filled(), func(id string) bool {
+		return slices.Contains(r.first, id) || slices.Contains(r.ids, id) || r.known[id] || !InPlan(r.kept.out, nil, id)
+	})
+}
+
+// strangers go aside, whole or a few files of one. The record of the starting files is the one of this run,
+// so nobody could tell any more that they are of other files. The caller holds the lock.
+func (r *Reports) strangers() {
+	if !r.begun {
+		return
+	}
+	for _, id := range r.strange() {
+		if aside := r.aside(id); r.moves(r.kept.runs()+"/"+id, aside) == nil {
+			r.Again = true
+			r.say(fmt.Sprintf("NOTE %s came into the output folder while ajx worked: something put it there, maybe `git checkout`. No run of this trial made it from the files that ajx has on record, so it does not count, and ajx moved it to `%s`.", id, aside))
+		}
 	}
 }
 
 // Keep is for an attempt that this run is done with.
-func (r *Reports) Keep(id string) { r.keep(id, true) }
+func (r *Reports) Keep(id string) { r.keep(id, true, false) }
 
 func reportsAt(id string) string {
 	if slices.Contains(outFiles, id) {
@@ -467,13 +598,14 @@ func reportsAt(id string) string {
 	return "/runs/" + id
 }
 
-func (r *Reports) keep(id string, copies bool) {
+// keep. begins: no command ran yet, so what the person changed there since the copy was made is meant so.
+func (r *Reports) keep(id string, copies, begins bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OlderReports(from, place) || sameBytes(at, from+"/state.json")) {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || !begins && sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
 		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
@@ -521,10 +653,11 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
 	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.runs() + "/" + e.Name()) }) {
-		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.Killed && r.Owed != nil && r.Owed(e.Name()) })
+		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.Owed != nil && r.Owed(e.Name()) })
 		if len(done) == len(runs) {
 			r.Drop()
 		} else {
+			_ = os.WriteFile(r.kept.Reports()+"/ended", []byte(map[bool]string{true: "after a kill"}[r.Killed]), 0o600)
 			for _, e := range done { // a person who deletes one of these means it
 				dropKept(r.kept.Reports() + "/runs/" + e.Name())
 			}
@@ -557,6 +690,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	defer r.kept.mu.Unlock()
 	r.room, r.Again, gone = reportsRoom, false, map[string]string{}
 	r.outOwn()
+	defer r.strangers()
 	for _, id := range slices.Concat(outFiles[:1], r.ids, outFiles[1:]) { // the .gitignore first, as in ownFiles
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
@@ -573,7 +707,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}
-		if older := has && mark != "" && OlderReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
+		if older := has && mark != "" && OtherReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
 			if r.known == nil { // of what an ajx that was killed wrote, only the second names tell
 				r.known = map[string]bool{}
 			}
@@ -595,7 +729,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			}
 			madeHere()
 			r.Again = true
-			r.say(fmt.Sprintf("NOTE older reports stood in the place of those of %s: something put them there, maybe `git checkout` in a later attempt. ajx put back what it wrote last, and moved the others to `%s`.", id, aside))
+			r.say(fmt.Sprintf("NOTE other reports stood in the place of those of %s: something put them there, maybe `git checkout` or `git pull`. ajx put back what it wrote last, with its verdict, and moved the others to `%s`. If you took a secret out of them meanwhile, do it again.", id, aside))
 			continue
 		}
 		if has && mark != "" && archived(copied) && Resolve(there) == there {
@@ -625,27 +759,119 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 func (r *Reports) edited(id, there, copied string) {
 	var names []string
 	aside := r.aside(id)
-	for _, name := range editedIn(there, copied) {
+	theirs, unknown := editedIn(there, copied)
+	for _, name := range unknown {
+		_ = os.Remove(copied + "/" + name) // told once
+	}
+	if len(unknown) > 0 {
+		r.say(fmt.Sprintf("NOTE %s of %s changed after ajx had a copy. An older ajx made that attempt, so ajx cannot tell whether you had written in the version from before, and did not keep it.", InputList(unknown), id))
+	}
+	for _, name := range theirs {
 		if r.moves(copied+"/"+name, aside+"/"+name) == nil {
 			names = append(names, name)
 		}
 	}
 	if len(names) > 0 {
-		r.say(fmt.Sprintf("NOTE %s of %s changed after ajx had a copy: you did it, or a command such as `git checkout`. The version from before, with what you wrote in it, lies in `%s`.", InputList(names), id, aside))
+		r.say(fmt.Sprintf("NOTE %s of %s changed after ajx had a copy: you did it, or a command such as `git checkout`. The version from before, with what you wrote in it, lies in `%s`. If you took a secret out of it, delete that version too.", InputList(names), id, aside))
 	}
 }
 
-// editedIn: these pages of an attempt, and files of the person beside them.
-func editedIn(there, copied string) (names []string) {
-	entries, _ := os.ReadDir(copied)
-	for _, e := range entries {
-		name := e.Name()
-		is, err := os.Lstat(there + "/" + name)
-		if err == nil && e.Type().IsRegular() && !util.WroteIt(is) && (editedSince(copied+"/"+name, there+"/"+name) || !slices.Contains(ownFiles, name) && !sameBytes(copied+"/"+name, there+"/"+name)) {
-			names = append(names, name)
+// plainPages are the pages of an attempt that ajx writes without its mark. `pages` in its state has the PageSums of each.
+var plainPages = []string{"digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md"}
+
+// VerdictHeading begins the part of a digest that `ajx report` writes anew, and AsWritten is that digest as ajx would write it now (package evidence).
+const VerdictHeading = "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)"
+
+var AsWritten = func(digest string, verify, state M) string { return digest }
+
+// PageSums tell what ajx wrote from what a person changed in it: all, and a digest without its verdict.
+func PageSums(path string) []any {
+	data, _ := os.ReadFile(path)
+	text := string(data)
+	sums := []any{util.Sha256Bytes(data)}
+	if start := strings.LastIndex(text, "\n"+VerdictHeading); start >= 0 {
+		if end := strings.Index(text[start+1:], "\n\n## "); end >= 0 {
+			sums = append(sums, util.Sha256Bytes([]byte(text[:start]+text[start+1+end:])))
 		}
 	}
-	return names
+	return sums
+}
+
+// ajxWrote: the copy of a page is as ajx wrote it. sums: as its state has them.
+func ajxWrote(path string, sums []any) bool {
+	now := PageSums(path)
+	if len(sums) == 0 || now[0] == sums[0] {
+		return true
+	}
+	data, _ := os.ReadFile(path)
+	folder := filepath.Dir(path)
+	return len(now) > 1 && len(sums) > 1 && now[1] == sums[1] && AsWritten(string(data), util.ReadMap(folder+"/verify.json"), util.ReadMap(folder+"/state.json")) == string(data)
+}
+
+// editedIn: these pages of an attempt, and files of the person beside them. What ajx itself wrote is never among them: a person can have
+// taken a secret out of it. unknown: an older ajx wrote them, and nothing tells.
+func editedIn(there, copied string) (theirs, unknown []string) {
+	pages := util.Map(util.ReadMap(copied + "/state.json")["pages"])
+	entries, _ := os.ReadDir(copied)
+	for _, e := range entries {
+		name, path := e.Name(), copied+"/"+e.Name()
+		is, err := os.Lstat(there + "/" + name)
+		if err != nil || !e.Type().IsRegular() || util.WroteIt(is) {
+			continue
+		} else if !slices.Contains(ownFiles, name) {
+			if !noNote.MatchString(name) && !sameBytes(path, there+"/"+name) {
+				theirs = append(theirs, name)
+			}
+			continue
+		} else if !editedSince(path, there+"/"+name) {
+			continue
+		}
+		plain := slices.Contains(plainPages, name)
+		switch {
+		case plain && pages[name] == nil || !plain && pages == nil && !util.PageMarked(path):
+			unknown = append(unknown, name)
+		case !plain || !ajxWrote(path, util.List(pages[name])):
+			theirs = append(theirs, name)
+		}
+	}
+	return theirs, unknown
+}
+
+// holdsWords: the copy of an attempt has something that the person wrote, and that is not there any more.
+func (k *Kept) holdsWords(id string) bool {
+	theirs, _ := editedIn(k.runs()+"/"+id, k.Reports()+"/runs/"+id)
+	return len(theirs) > 0
+}
+
+// madeAgain: `ajx report` wrote this page anew.
+func madeAgain(path string) bool {
+	is, _ := util.EditedPage(path)
+	return !is && util.PageMarked(path)
+}
+
+// OtherCopies names the attempts of which ajx still has a file that is not as it is there now, with where: a person can have
+// taken a secret out of it.
+func OtherCopies(out string) map[string]string {
+	k, found := KeptFor(out), map[string]string{}
+	runs, _ := os.ReadDir(k.Reports() + "/runs")
+	for _, run := range runs {
+		copied, there := k.Reports()+"/runs/"+run.Name(), k.runs()+"/"+run.Name()
+		if !reportsMiss(copied, there) && filepath.WalkDir(copied, func(path string, e fs.DirEntry, err error) error { // else that is told
+			if err != nil || !e.Type().IsRegular() || path == copied+"/state.json" || path == copied+"/run.json" {
+				return nil
+			}
+			now := there + path[len(copied):]
+			was, err := e.Info()
+			is, gone := os.Lstat(now)
+			if err == nil && gone == nil && is.Mode().IsRegular() && !os.SameFile(is, was) && !(is.Size() == was.Size() && is.ModTime().Equal(was.ModTime())) && !sameBytes(path, now) && !madeAgain(now) {
+				return fs.ErrExist
+			}
+			return nil
+		}) != nil {
+			found[run.Name()] = copied
+		}
+	}
+	return found
 }
 
 // editedSince: the copy is a page that the person changed after ajx wrote it, and something else is there now.
@@ -679,6 +905,12 @@ func (r *Reports) second(from, to string) (int, error) {
 			return nil
 		}
 		made = append(made, path)
+		if filepath.Dir(path) == from && st.Mode().IsRegular() && st.Size() <= 10<<20 && !grows(path) { // bytes of its own: `cp` writes into each name of a file
+			if copyKept(path, at) == nil {
+				return nil // it costs no room
+			}
+			_ = os.Remove(at)
+		}
 		switch {
 		case st.IsDir():
 			return os.Mkdir(at, 0o700)

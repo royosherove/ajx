@@ -478,7 +478,7 @@ func journalProgress(trial, out string, sp M) bool {
 			if !util.Truthy(mark["status"]) {
 				continue
 			}
-			text := progressText(name, stage, status, d, st, mark, sp)
+			text := progressText(name, stage, status, filepath.Dir(runner.StateOf(out, name)), st, mark, sp)
 			if text == "" {
 				continue
 			}
@@ -556,7 +556,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
-		feedItems, note = feed(sp, d, feedLimit)
+		feedItems, note = feed(sp, kept, feedLimit)
 	}
 	asksData := readMapOrNil(filepath.Join(kept, "asks.json"))
 	var elapsed any
@@ -600,7 +600,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	var result any
 	if isTerminal(pstr(execStatus)) {
-		result = execution(sp, d, st)
+		result = execution(sp, kept, st)
 	}
 	var model any
 	switch {
@@ -629,7 +629,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	links := M{}
 	for _, l := range [][2]string{{"report", "report.html"}, {"journey", "pretty-journey.html"}, {"asks", "asks.md"},
 		{"journey_md", "journey.md"}} {
-		if isFile(filepath.Join(d, l[1])) {
+		if isFile(filepath.Join(d, l[1])) && kept == d { // other reports can stand there now
 			links[l[0]] = "runs/" + rid + "/" + l[1]
 		}
 	}
@@ -670,7 +670,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	var journey any
 	if feedLimit > 0 {
-		journey = journeyView(d, st)
+		journey = journeyView(kept, st)
 	}
 	reportCalls := 0 // the most model calls that a start makes for its report
 	if cell != nil && planned && !neverRan {
@@ -720,7 +720,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"asks":                asked,
 		"result":              result,
 		"model":               model,
-		"models_seen":         listOr(readMap(filepath.Join(d, "telemetry.execute.json"))["model_ids"]),
+		"models_seen":         listOr(readMap(filepath.Join(kept, "telemetry.execute.json"))["model_ids"]),
 		"strengths":           strengths,
 		"gates":               gates,
 		"review_status":       runJSON["review_status"],
@@ -729,7 +729,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links": links, "kept_pages": util.KeptPages(d),
+		"links": links, "kept_pages": util.KeptPages(kept),
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")), "teardown_note": envcheck.NotRun(util.MapOr(st["teardown"])),
