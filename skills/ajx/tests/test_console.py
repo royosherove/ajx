@@ -1890,8 +1890,42 @@ class OneYesTest(ServerCase):
         self.assertEqual([len(x) for x in console.starts(self.trial)], [2, 1, 3, 0])
         self.assertEqual(self._again("same-folder"), ["demo-r4"])
         self.assertEqual(console.starts(self.trial)[0], ["demo-r2", "demo-r3"])
-        self._reps(1)   # lowered: a new attempt takes a number none has had
-        self.assertEqual(self._again("same-folder"), ["demo-r5"])
+        self._reps(1)   # lowered: a new attempt takes the first number that no attempt has
+        self.assertEqual(self._again("same-folder"), ["demo-r2"])
+
+    def test_run_again_plans_no_more_attempts_than_it_names(self):
+        # `repetitions` is a count: a number above a gap would plan the gap too, and the next plain run would start it.
+        self._start()
+        runs = self.out() / "runs"
+        shutil.copytree(runs / "demo-r1", runs / "demo-r3", symlinks=True)   # a finished one above a deleted one
+        for name in ("demo-r2", "demo-r4", "demo-r9"):   # stopped before they began
+            (runs / name).mkdir()
+        (runs / "demo-r9" / "notes.md").write_text("mine")   # the person's own
+        self.assertEqual((console.starts(self.trial)[1], console.later(self.trial)), (["demo-r2"], ""))
+        self._again("same-folder")
+        self.assertEqual((console.load(self.trial)[0]["trial"]["repetitions"], console.starts(self.trial)[0]), (2, []))
+        self.assertEqual(console.starts(self.trial)[1], ["demo-r4"])   # over the finished one, which starts nothing
+        self.assertEqual(console.later(self.trial), "")
+
+    def test_a_gap_that_run_again_plans_is_told_first(self):
+        # Where one worker has the number and another has not, the gap cannot be left out. A restart does not start it.
+        self._reps(2)
+        self._start()
+        self._reps(1)
+        self.trial.write_text(self.trial.read_text() + '\n[[cells]]\nid = "two"\nharness = "console-demo"\n')
+        says = "Later, the next Resume, `ajx run` or `ajx ci` also starts 1 agent (two-r2), because the plan then goes up to attempt 3."
+        self.assertEqual((console.since(self.trial, 0)["output"]["run_again"]["later"], console.later(self.trial)), (says, says))
+        console.run_again(self.trial, actor="user", via="console", mode="same-folder", plan=self.plan(), left=True,
+                          on_launch=lambda proc, entry: proc.wait())
+        self.assertEqual(sorted(d.name for d in (self.out() / "runs").iterdir()), ["demo-r1", "demo-r2", "demo-r3", "two-r1", "two-r3"])
+        added = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "attempt_added"][-1]
+        self.assertEqual(console.describe(added), "Added one attempt per worker: attempts 1 -> 3. " + says)
+        self.assertEqual(console.starts(self.trial)[0], ["two-r2"])
+
+    def test_a_report_that_run_again_plans_is_told_first(self):
+        self._start()
+        write_json(self.out() / "runs" / "demo-r2" / "state.json", {"stages": {"prepare": {"status": "done"}, "execute": {"status": "interrupted"}}})
+        self.assertIn("also finishes the report for demo-r2, because", console.later(self.trial))
 
     def test_a_refused_run_again_leaves_the_trial_as_it_was(self):
         before = self.trial.read_text()

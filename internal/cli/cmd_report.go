@@ -677,13 +677,16 @@ func cmdConsole(ns *Namespace) (int, error) {
 			return 2, err
 		}
 		left, same, runs, _ := console.Starts(trial)
-		mode := "fresh-folder"
+		mode, later := "fresh-folder", ""
 		if ns.Bool("same_folder") {
-			mode, runs = "same-folder", same
+			mode, runs, later = "same-folder", same, console.Later(trial)
 		} else {
 			left = nil
 		}
 		outf("run again (%s): this starts %s; checking readiness first (ajx validate, then ajx doctor)...\n", mode, console.Agents(runs))
+		if later != "" {
+			outln(later)
+		}
 		if mode == "fresh-folder" {
 			outf("%s", console.LeftSays(trial))
 		}
