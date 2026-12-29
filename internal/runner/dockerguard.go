@@ -355,6 +355,11 @@ func (r *Run) dropGuards() {
 	removeGuard(filepath.Join(r.RunDir, guardName))
 	if r.guardAlso != "" {
 		removeGuard(r.guardAlso)
+		if home := dockerHome(false); home != "" { // a trial without docker leaves nothing in the home
+			if entries, err := os.ReadDir(home); err == nil && len(entries) == 1 && entries[0].Name() == ".gitignore" {
+				_, _ = os.Remove(filepath.Join(home, ".gitignore")), os.Remove(home)
+			}
+		}
 	}
 	if made := util.S(r.State["docker_guard"]); filepath.Dir(made) == tempFolder() && strings.HasPrefix(filepath.Base(made), "ajx-"+guardName+"-") {
 		removeGuard(made)

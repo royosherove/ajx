@@ -85,6 +85,15 @@ def remove(folder):
     _remove(folder)
 
 
+def tidy():
+    """A trial without docker leaves nothing in the home."""
+    folder = home(False)
+    with contextlib.suppress(OSError):
+        if folder and os.listdir(folder) == [".gitignore"]:
+            (folder / ".gitignore").unlink()
+            folder.rmdir()
+
+
 def places(run):
     """The two folders with the script before docker: the one in the reports can be deleted while a command works."""
     return [each for each in (run.guard_folder, run.guard_also) if each]

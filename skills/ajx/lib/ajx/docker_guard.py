@@ -60,6 +60,7 @@ def _drop(run):
     _remove(run.run_dir / _NAME)
     if run.guard_also:
         _remove(run.guard_also)
+        docker_notes.tidy()
     made = str(run.state.get("docker_guard") or "")
     if os.path.dirname(made) == os.path.normpath(tempfile.gettempdir()) and os.path.basename(made).startswith(f"ajx-{_NAME}-"):
         _remove(Path(made))
