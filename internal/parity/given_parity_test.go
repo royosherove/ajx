@@ -114,3 +114,103 @@ auth = "k"
 		}
 	}
 }
+
+// Every other text that a command of the trial prints goes by the same rule, in the
+// same words in both CLIs: what identity_cmd says in doctor and in a run, a
+// [[preflight]] that fails in doctor, the product's version, and the line with which
+// the console tells how a worker failed, also in a later shell without the key.
+func TestParityEarlierKeyInEveryText(t *testing.T) {
+	random := make([]byte, 24)
+	rand.Read(random)
+	key, other := "Zq7"+hex.EncodeToString(random[:12]), "Zq7"+hex.EncodeToString(random[12:])
+	for name, today := range map[string][]string{"another": {"OPENAI_API_KEY=" + other}, "same": {"OPENAI_API_KEY=" + key}, "under another name": {"OPENAI_API_KEY=" + other, "OLD=" + key}} {
+		t.Run(name, func(t *testing.T) {
+			told := map[string][]string{}
+			for _, which := range []string{"go", "py"} {
+				dir := realpath(t.TempDir())
+				trial, outside := filepath.Join(dir, "trial"), filepath.Join(dir, "outside")
+				write := func(path, text string) {
+					os.MkdirAll(filepath.Dir(path), 0o755)
+					os.WriteFile(path, []byte(text), 0o644)
+				}
+				write(filepath.Join(outside, "app.log"), "client key="+key+"\n")
+				write(filepath.Join(outside, "version"), "tool 1\n")
+				write(filepath.Join(trial, "task.md"), "x\n")
+				write(filepath.Join(trial, "trial.toml"), strings.ReplaceAll(`[trial]
+id = "t"
+product = "p"
+workspace_root = "DIR/ws"
+output_dir = "out"
+repetitions = 2
+product_version_cmd = "cat DIR/outside/version"
+[task]
+prompt_file = "task.md"
+identity_cmd = "cat DIR/outside/app.log"
+[adapters.w]
+execute = ["sh", "-c", "test ! -e DIR/outside/late || { cat DIR/outside/app.log >&2; echo second line >&2; exit 4; }"]
+version = ["cat", "DIR/outside/app.log"]
+[auth.k]
+type = "openai-api"
+identity_cmd = ["cat", "DIR/outside/app.log"]
+[[preflight]]
+name = "p"
+run = "test ! -e DIR/outside/early || { echo AccessDenied $(cat DIR/outside/app.log) >&2; exit 1; }"
+[[cells]]
+id = "s"
+harness = "w"
+auth = "k"
+`, "DIR", dir))
+				call := func(given []string, args ...string) string {
+					out := ""
+					for range 2 {
+						cmd := exec.Command(goBin, args...)
+						if which == "py" {
+							cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+						}
+						cmd.Dir, cmd.Env = trial, env(given...)
+						data, _ := cmd.CombinedOutput()
+						if strings.Contains(string(data), key) {
+							t.Errorf("%s %v shows the key", which, args)
+						}
+						out = string(data)
+						yes := regexp.MustCompile("`touch ([^`]+)`").FindStringSubmatch(out) // another key is asked about first
+						if yes == nil {
+							break
+						}
+						write(yes[1], "")
+					}
+					return out
+				}
+				stages := []string{"--stages", "prepare,execute,verify,teardown,archive,normalize"}
+				call([]string{"OPENAI_API_KEY=" + key}, append([]string{"run", "trial.toml", "--runs", "s-r1"}, stages...)...)
+				write(filepath.Join(outside, "late"), "")
+				said := call(today, "doctor", "trial.toml")
+				call(today, append([]string{"run", "trial.toml", "--runs", "s-r2"}, stages...)...)
+				said += call(nil, "console", "since", "trial.toml", "--cursor", "0")
+				write(filepath.Join(outside, "early"), "")
+				write(filepath.Join(outside, "version"), "tool "+key+"\n")
+				said += call(today, "doctor", "trial.toml")
+				run := filepath.Join(trial, "out", "runs", "s-r2")
+				for _, line := range strings.Split(said+fmt.Sprint(readJSON(filepath.Join(run, "environment.json"))["task_identity"]), "\n") {
+					if strings.Contains(line, "not kept") || strings.Contains(line, "client key=") || strings.Contains(line, "another version") {
+						told[which] = append(told[which], regexp.MustCompile("[0-9a-f]{12}-[0-9a-f]{4}").ReplaceAllString(strings.ReplaceAll(line, dir, "DIR"), "MARK"))
+					}
+				}
+				if len(told[which]) < 6 || strings.Contains(strings.Join(told[which], ""), "not kept") != (name == "another") {
+					t.Errorf("%s says %s", which, strings.Join(told[which], "\n"))
+				}
+				filepath.WalkDir(trial, func(path string, entry fs.DirEntry, err error) error {
+					if err == nil && entry.Type().IsRegular() {
+						if data, _ := os.ReadFile(path); strings.Contains(string(data), key) != (path == filepath.Join(run, "execute.stderr.txt")) { // what the worker printed stays as it came
+							t.Errorf("%s: the key in %s", which, strings.TrimPrefix(path, dir))
+						}
+					}
+					return nil
+				})
+			}
+			if g, p := strings.Join(told["go"], "\n"), strings.Join(told["py"], "\n"); g != p {
+				t.Errorf("not the same words\ngo:\n%s\npy:\n%s", g, p)
+			}
+		})
+	}
+}
