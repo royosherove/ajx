@@ -469,7 +469,7 @@ func journalProgress(trial, out string, sp M) bool {
 	changed := false
 	for _, name := range runDirs(out, sp) {
 		d := filepath.Join(out, "runs", name)
-		st := readMap(filepath.Join(d, "state.json"))
+		st := readMap(runner.StateOf(out, name))
 		util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 		marks := util.MapOr(st["stages"])
 		for _, stage := range stages {
@@ -532,7 +532,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if envcheck.NoVerdict(st) != "" {
 		verify = nil
 	}
-	runJSON := readMap(filepath.Join(d, "run.json"))
+	runJSON := readMap(filepath.Join(kept, "run.json"))
 	teardown := util.Get(st, "teardown", "status")
 	envCleanup := util.Map(st["environment_cleanup"])
 	cell := cellForRun(sp, rid)
@@ -558,7 +558,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)
 	}
-	asksData := readMapOrNil(filepath.Join(d, "asks.json"))
+	asksData := readMapOrNil(filepath.Join(kept, "asks.json"))
 	var elapsed any
 	if execStatus == "running" {
 		elapsed = secondsSince(execStarted)
@@ -591,7 +591,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			"reason": clipOrNil(envCleanup["reason"], 300), "error": clipOrNil(envCleanup["error"], 300)}
 	}
 	teardownCommands := []any{}
-	for _, c := range util.Maps(readJSON(filepath.Join(d, "teardown.json"), nil)) {
+	for _, c := range util.Maps(readJSON(filepath.Join(kept, "teardown.json"), nil)) {
 		if len(teardownCommands) >= 20 {
 			break
 		}

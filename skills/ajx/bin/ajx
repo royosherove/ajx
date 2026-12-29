@@ -54,7 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, given, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
-from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
+from ajx.payers import PAYER_CHANGES, commands_unset, for_commands, for_commands_alone, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, guarded, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -1019,7 +1019,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 ok = False
                 if _saved_sign_in_missing(auth, probs):
                     late_sign_ins.append(auth.profile)
-            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, None, ctx, True, unsigned)
+            add_group(rn.child_env(ctx["check_env"], commands_unset(ctx)), cell, None, ctx, True, unsigned)
             continue
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
@@ -1055,6 +1055,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                   f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
               f"isolates_config={auth.isolates_config}")
+        if not profile and (names := for_commands_alone(auth, ctx.get("env") or {}, withheld_from(ctx, ctx.get("env") or {}))):
+            print(f"    the agent does not get {', '.join(names)} of your shell; setup, checks and cleanup do. If one of them starts an agent itself, that call can be paid with it")
         for label, key in (("configuration", "configuration"), ("shell startup", "shell_startup")):
             note = (checks.get(key) or {}).get("note")
             if note:
@@ -1180,12 +1182,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
                          "[[preflight]], which may make it; without it no worker starts")
         if profile:
-            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
+            add_group(rn.child_env(ctx["check_env"], commands_unset(ctx)), cell, checks["task_identity"], ctx, False, unsigned)
         else:
             env = specmod.worker_env(spec, cell, auth)
             compose_name.own(spec, cell, env, doctor_compose.project(tmp))
             owncopy.own_env(spec, ws, env, True, auth.unset())
-            add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
+            add_group(envcheck.command_env(env, for_commands(auth, auth.unset()), "doctor", spec), cell,
                       checks["task_identity"], elsewhere=elsewhere)
     if not (ident_cmd or spec["preflight"]):
         return ok
@@ -1325,7 +1327,7 @@ def cmd_validate(args):
     unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
     for warning in util.say_when_slow()(_trial_warnings)(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
+    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.command_key_notes(spec, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1520,7 +1522,7 @@ def _run(args):
         for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.command_key_notes(spec, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1700,8 +1702,9 @@ def cmd_status(args):
         elsewhere = elsewhere or bool(copied and container)
         if container and not copied:
             cleanup.append(f"{d.name}: {container}")
-        verify = read_json(d / "verify.json", {})
-        verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
+        seen = project_files.state_folder(out, d.name)   # where ajx still has what it wrote last
+        verify = read_json(seen / "verify.json", {})
+        verified = verify.get("outcome") or read_json(seen / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         elif envcheck.task_outcome(verified, st) == "check_cut":
@@ -1921,6 +1924,8 @@ def _run_state(run_dir, spec=None):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
         try:
             st = read_json(path)
+            if st is not None:
+                st = read_json(project_files.state_folder(out, run.name) / "state.json")
         except (OSError, ValueError, RecursionError):
             raise damaged() from None
         if isinstance(st, dict) and isinstance(st.get("stages"), dict):

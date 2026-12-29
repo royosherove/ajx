@@ -42,6 +42,9 @@ func (a *simpleAuth) Unset() []string {
 	return append(out, a.AuthBase.Unset()...)
 }
 
+// KeptFromAgent is what the type unsets: for the agent, not for the trial's commands (plugin.ForCommands).
+func (a *simpleAuth) KeptFromAgent() []string { return a.baseUnset }
+
 func (a *simpleAuth) Identity(env map[string]string) (string, bool) {
 	if a.identityCmd != nil {
 		if _, ok := a.Conf["identity_cmd"]; !ok {

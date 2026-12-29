@@ -438,9 +438,7 @@ class ClaudeSubscription(Auth):
     isolates_config = False   # a fresh CLAUDE_CONFIG_DIR has no login; clean = --safe-mode only
     model_env = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "anthropic-api")
@@ -450,8 +448,7 @@ class AnthropicApi(Auth):
     required_env = ("ANTHROPIC_API_KEY",)
     model_env = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 
-    def unset(self):
-        return ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-bedrock")
@@ -471,8 +468,7 @@ class ClaudeBedrock(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_BEDROCK": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-vertex")
@@ -490,8 +486,7 @@ class ClaudeVertex(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_VERTEX": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-foundry")
@@ -509,5 +504,4 @@ class ClaudeFoundry(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_FOUNDRY": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")

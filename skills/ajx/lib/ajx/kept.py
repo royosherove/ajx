@@ -203,6 +203,29 @@ class Store:
         """An attempt has not looked again yet."""
         return bool(self.looks())
 
+    def runs(self):
+        """The folder of the attempts. A link in its place counts when it was there before the first second name: one that came later leads
+        elsewhere, and nothing goes through it."""
+        return self.linked_runs() or f"{self.out}/runs"
+
+    def linked_runs(self):
+        """Where that link leads, "" when none counts."""
+        to, noted = os.path.realpath(f"{self.out}/runs"), None
+        with suppress(OSError):
+            noted = os.fsdecode(Path(f"{self.dir}/reports/linked").read_bytes())
+        return "" if to == f"{self.out}/runs" or noted != to and os.path.isdir(f"{self.dir}/reports") else to
+
+    def note_runs(self, runs):
+        """Writes down where that link leads."""
+        if runs != f"{self.out}/runs" and not os.path.lexists(f"{self.dir}/reports/linked"):
+            with suppress(OSError):
+                Path(f"{self.dir}/reports/linked").write_bytes(os.fsencode(runs))
+
+    def at(self, name):
+        """Where the reports of an attempt lie, or one of OUT_FILES."""
+        from .kept_reports import OUT_FILES   # it imports this module
+        return f"{self.out}/{name}" if name in OUT_FILES else f"{self.runs()}/{name}"
+
     def looks(self):
         """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
         stored = Path(f"{self.dir}/reports").glob("runs/*/project-files")
@@ -583,6 +606,7 @@ class _Lost:
     def __init__(self, store, before, found, attempt):
         self.store, self.before, self.found, self.attempt = store, before, found, attempt
         self.missing, self.items, self.no_repo = [], {}, set()   # no_repo: repositories without a copy
+        self.pages = set()   # of reports, in which the person wrote
         self.refs = []   # (repository, ref, its commit, the text of a stash, and the folder of its files) that nothing leads to any more
         self.in_repos = {name: state for files in before.repos.values() for name, state in files.items()}
         self.repos = {name: state for name, state in self.in_repos.items() if state != NO_COPY}
@@ -615,7 +639,7 @@ class _Lost:
         root, rel = self.place(name)
         path = f"{root}/{rel}"
         while rel := os.path.dirname(rel):
-            if os.path.dirname(f"{root}/{rel}") == f"{self.store.out}/runs" and any(
+            if os.path.dirname(f"{root}/{rel}") == self.store.runs() and any(
                     os.path.lexists(f"{moved}{path[len(root) + 1 + len(rel):]}") for moved in Path(f"{self.store.out}/replaced").glob("*") if moved.name.startswith(os.path.basename(rel) + "-")):
                 return True
             if attempt_in(f"{root}/{rel}") is not None:
@@ -624,7 +648,7 @@ class _Lost:
 
     def comes_again(self, name):
         """The folder of an attempt of this trial. kept_reports.py puts it back, without what ajx did not write there."""
-        return os.path.dirname("/".join(self.place(name))) == f"{self.store.out}/runs"
+        return os.path.dirname("/".join(self.place(name))) == self.store.runs()
 
     def beside(self):
         """What is gone from a repository of git that is there, and that git does not remove by itself: {a name that says it: its
@@ -763,7 +787,14 @@ class _Lost:
                     if repo[0] != "/":
                         self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
         unread = {*self.before.missing, *self.found.missing}
+        from .kept_reports import NO_MARK, edited_since   # it imports this module
         for name, state in self.before.reports.items():
+            copy = self.store.have.get((name, state), "")
+            if copy and self.there(name) and not NO_MARK.search(name) and edited_since(copy, "/".join(self.place(name))) and not self.went_on(name):
+                self.file(name, state)
+                self.pages.add(name)
+                self.found.beside[name] = "changed"
+                continue
             if self.there(name) or "." in unread or any(name.startswith(f"{folder}/") for folder in unread):
                 continue
             if state == NO_COPY:
@@ -882,7 +913,7 @@ class _Lost:
                 mark = copy_mark(target)
                 if kind == "f" and name in self.base_of and not holds_nothing(name):
                     mark = f"b{mark[1:]}"   # its database is not whole without it
-                if kind == "f" and name in self.before.reports:
+                if kind == "f" and name in self.before.reports and name not in self.pages:
                     mark = f"k{mark[1:]}"   # ajx itself can write it anew
                 copied.append((target[len(tmp) + 1:], mark))
             for repo, ref, ident, text, files in self.refs:
@@ -1149,6 +1180,8 @@ def _bring(source, target):
         os.mkdir(target, 0o700)
         for name in os.listdir(source):
             _bring(f"{source}/{name}", f"{target}/{name}")
+    elif not stat.S_ISREG(info.st_mode):   # a pipe would wait for ever
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), source)
     else:
         fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC)
         try:
@@ -1159,6 +1192,21 @@ def _bring(source, target):
         finally:
             os.close(fd)
     _attributes(target, info)
+
+
+def move_over(source, target):
+    """Moves also to another disk."""
+    try:
+        return os.rename(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    try:
+        _bring(source, target)
+    except OSError:
+        _drop(target) if os.path.isdir(target) else Path(target).unlink(missing_ok=True)   # half of it
+        raise
+    _drop(source) if os.path.isdir(source) and not os.path.islink(source) else os.unlink(source)
 
 
 def _fails(exc):

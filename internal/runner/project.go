@@ -394,10 +394,11 @@ func keptReports(out string, all bool) map[string]string {
 	return kept
 }
 
-// StateOf is the state file of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it.
+// StateOf is the state file of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what
+// ajx wrote last holds, and it puts that back.
 func StateOf(out, id string) string {
 	path := filepath.Join(out, "runs", id, "state.json")
-	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); !lexists(path) && isFile(kept) {
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OlderReports(filepath.Dir(path), filepath.Dir(kept))) {
 		return kept
 	}
 	return path

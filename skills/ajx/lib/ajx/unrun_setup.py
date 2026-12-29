@@ -10,7 +10,8 @@ import shlex
 import stat
 import time
 
-from . import asks, compose_name, erroroutput, root_inside, spec as specmod, waysback
+from . import asks, compose_name, erroroutput, payers, root_inside, spec as specmod, waysback
+from .base import withheld
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
@@ -189,6 +190,24 @@ def own_settings(spec, plan):
 
 def _setup_texts(spec):
     return "".join(f"{one.get('run') or ''}\n" for one in spec["setup"])
+
+
+def command_key_notes(spec, plan):
+    """The commands get a key that the sign-in type keeps from the agent, so a command that starts the agent itself is paid with it. No pattern finds
+    each such command (make, npx, a script of a script), so it is said to all who have the key in the shell."""
+    cells = {}
+    if not any(cmd.get("run") for kind in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(kind) or ()):
+        return []
+    for cell, _ in plan:
+        if specmod.environment_for(spec, cell):
+            continue
+        auth = specmod.auth_for(spec, cell)
+        env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
+        if payers.for_commands_alone(auth, env, ()):
+            names = payers.for_commands_alone(auth, env, withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None))   # each that can pay in place of the sign-in
+            cells.setdefault(f"setup, checks and cleanup get {', '.join(names)} of your shell, the agent does not (auth {auth.profile}). If one of them starts an agent itself, that call can be paid with it: "
+                             f"to keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]
 
 
 def own_notes(spec, plan):

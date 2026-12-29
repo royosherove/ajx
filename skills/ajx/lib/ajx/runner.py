@@ -579,7 +579,7 @@ def version_outside(spec, cell):
             ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
             ctx["docker_guard"] = docker.guard
             return product_version(
-                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], ctx["unset_env"])), raw=True)
+                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], payers.commands_unset(ctx))), raw=True)
                 if profile else context_shell(cmd, ctx, timeout=60, raw=True))
     except (OSError, RuntimeError, ValueError, shutil.Error):
         return None, ""
@@ -2476,8 +2476,8 @@ class Run(held_sign_in.Holder):
 
     def _shell_env(self, ctx):
         if self.environment_profile:
-            return self.runner.child_env(ctx["check_env"], ctx["unset_env"])
-        return envcheck.command_env(ctx["env"], ctx["unset_env"], ctx["run_token"], ctx["spec"])
+            return self.runner.child_env(ctx["check_env"], payers.commands_unset(ctx))
+        return envcheck.command_env(ctx["env"], payers.commands_unset(ctx), ctx["run_token"], ctx["spec"])
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
@@ -3030,7 +3030,7 @@ class Run(held_sign_in.Holder):
         docker_guard.stands(self, ctx, "verify")
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
-                env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
+                env = self.runner.host_env(ctx, ctx["check_env"], payers.commands_unset(ctx))
             except Exception:  # noqa: BLE001  (each check meets it again and says it)
                 env = {}
             ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
@@ -3778,7 +3778,7 @@ class Run(held_sign_in.Holder):
             return
         ctx, names = self.ctx(), list(self.state.get("older_shell") or ())
         given, workspace = ctx.get("check_env") or {}, str(ctx["workspace"])
-        led = [name for name in ownvars.shell_leads_back(self.spec, workspace, util.child_env(None, ctx.get("unset_env") or ()))
+        led = [name for name in ownvars.shell_leads_back(self.spec, workspace, util.child_env(None, payers.commands_unset(ctx)))
                if workspace in (given.get(name) or "") and name not in names]   # else the trial sets it
         if led:
             self.state["older_shell"] = names + led
@@ -5783,9 +5783,9 @@ def _goes(run, stages, keep_workspace):
         util.OUTPUTS.pop(str(run.run_dir), None)
         run.keep_output()
         if run.reports and run.status("archive") == "done":
-            if not os.path.lexists(run.state_path):
+            if not archived or not os.path.lexists(run.state_path):
                 with suppress(OSError, ValueError):
-                    run.save()   # a command of another attempt deleted it just now
+                    run.save()   # a command of another attempt can have deleted it just now, or brought an older one
             run.reports.keep(run.run_id)
 
 
@@ -6207,7 +6207,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             raise specmod.SpecError(f"unknown attempt id(s) {unknown}; attempts are {known}")
         plan = [(c, r) for c, r in plan if f"{c['id']}-r{r}" in only_runs]
     parallel = int(spec["trial"]["parallel"])
-    lock = acquire_lock(out, named)
+    lock, look = acquire_lock(out, named), None
     try:
         util.note_originals(spec)
         specmod.note_secrets(spec)
@@ -6280,7 +6280,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")
         if not dry_run:
-            for note in unrun_setup.own_notes(*_named_now(spec, plan, runs, stages)):
+            due = _named_now(spec, plan, runs, stages)
+            older = {run.run_id for run in runs if run.done("prepare") and payers.older_commands(run.state)}
+            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(due[0], [(c, r) for c, r in due[1] if f"{c['id']}-r{r}" not in older]):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")
@@ -6346,13 +6348,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         for run in runs:
             run.crowd, run.reports, run.had_output = together, reports, os.path.lexists(run.run_dir / "execute.raw.jsonl")
 
-        def reports_end():
+        def look(last=False):
             if reports.ended:
                 return
-            reports.ended = True
-            for run in runs:   # a stop can come before the turn of some
-                reports.starts(run.run_id, bool(run.state["stages"]))
-            back, lost = reports.end()
+            reports.ended = last
+            back, lost = reports.end() if last else reports.look()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
                     "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.")
@@ -6362,6 +6362,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if lost:
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", meta)
+
+        def reports_end():
+            if not reports.looked:
+                reports.looked = True
+                for run in runs:   # a stop can come before the turn of some
+                    reports.starts(run.run_id, bool(run.state["stages"]))
+                look()
 
         reports.begin()
         try:
@@ -6395,14 +6402,24 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             elif meta:   # a cleanup can have been given another key
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", {**meta, "met": {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}})
+            reports.hold()
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         try:
-            render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                                 changed_since=since.since())
+            how = {"synthesize": synthesize and not recovery, "log": log, "changed_since": since.since()}
+            try:
+                render.matrix_report(spec, kept_only=kept_only, **how)
+            finally:
+                look(True)
+                if reports.again:
+                    render.matrix_report(spec, kept_only=True, **how)   # no model call, and after Ctrl-C too
         except BaseException:
             project_files.stopped_says(spec, runs, log)
             raise
     finally:
-        release_lock(lock)
+        try:
+            if look:   # what ajx wrote last holds until it has read all of it: the report of all attempts can take a paid call
+                look(True)
+        finally:
+            release_lock(lock)
     return meta

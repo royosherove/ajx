@@ -37,9 +37,9 @@ func (r *Run) whichDocker(docker string, env []string) (id string) {
 
 // dockerNow is dockerHere for an attempt that nobody works on.
 func (r *Run) dockerNow() (docker string, env []string) {
-	ctx := &plugin.Ctx{}
+	ctx := &plugin.Ctx{State: r.State}
 	if auth, err := spec.AuthFor(r.Spec, r.Cell, ""); err == nil {
-		ctx.CheckEnv, ctx.UnsetEnv = spec.WorkerEnv(r.Spec, r.Cell, auth), auth.Unset()
+		ctx.Auth, ctx.CheckEnv, ctx.UnsetEnv = auth, spec.WorkerEnv(r.Spec, r.Cell, auth), auth.Unset()
 	}
 	docker, env, _ = r.dockerHere(ctx)
 	return docker, env

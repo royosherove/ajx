@@ -225,6 +225,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 		}
 		return shared[root][real]
 	}
+	runs := KeptFor(output).linkedRuns()
 	around := func(real string) (known, brought bool) { // by one of these folders
 		for dir := real; len(shared) > 0; dir = filepath.Dir(dir) {
 			if files, met := shared[dir]; met {
@@ -266,6 +267,11 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 	chosen := !inside(Resolve(util.S(sp["path"])), fixture) && slices.ContainsFunc([]string{"matrix-plan.json", "state.json", "report.html", "*/report.html", "runs/*/state.json"}, func(name string) bool { return slices.ContainsFunc(util.GlobIn(fixture, name), ajxMade) }) &&
 		len(notByAjx(sp, fixture)) == 0
 	inOwn := func(real string) bool {
+		if name, in := strings.CutPrefix(real, runs+"/"); runs != "" && in {
+			if attempt, _, _ := strings.Cut(name, "/"); attemptIn(runs+"/"+attempt) != nil {
+				return true
+			}
+		}
 		for _, dir := range own {
 			if inside(real, dir) && !((dir == output || dir == reports || dir == workspaces) && brought(dir, real)) {
 				return true

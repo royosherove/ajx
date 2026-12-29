@@ -626,6 +626,21 @@ class KeptTests(unittest.TestCase):
         one("a-r2", "prepare", "execute")
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && test -e {self.out}/runs/a-r1/teardown.json && grep -q '\"verify\"' {self.out}/runs/a-r1/state.json && test ! -e {self.out}/replaced/a-r1-*/verify.json")
 
+    def test_a_pipe_is_not_copied(self):
+        self.sh("mkdir a; mkfifo a/pipe")   # to another disk a folder is copied, and a pipe would wait for ever
+        with self.assertRaises(OSError):
+            kept._bring(str(self.root / "a"), str(self.root / "b"))
+
+    def test_a_linked_folder_of_attempts(self):
+        # what lies there is ajx's own by either way, and comes back through a link that was there before
+        self.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine; mkdir p/data/exp-r1; echo 1 > p/data/exp-r1/mine")
+        self.trial("[ -e n ] && rm -rf p/data/a-r1; touch n", 2, 'output_dir = "../p/out"')
+        self.run_reports()
+        for name in ("a-r1", "a-r2"):
+            record = self.states()[name]["project_folder"]
+            self.assertEqual((record["count"], kept.words([record])), (0, ""))
+        self.sh("grep -q succeeded p/data/a-r1/verify.json && ! ls p/data/a-r2/workspace/data/a-r1 && test -e p/data/a-r2/workspace/data/mine && test -e p/data/a-r2/workspace/data/exp-r1/mine && test ! -e state/ajx/kept/*/reports")
+
     def test_a_note_in_a_kept_attempt_is_named(self):
         # of an attempt that is not archived ajx keeps only what it wrote itself
         self.assertEqual(tuple(kept_reports.STAGES), runner.STAGES)   # an attempt is known by them
@@ -664,6 +679,68 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
         self.assertEqual("\n".join(self.said).count("NOTE older reports stood in the place of those of a-r1: "), 1)
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && ! grep -q succeeded {self.out}/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
+
+    def test_what_ajx_wrote_last_holds_until_the_end(self):
+        # also right after the archive stage, and while the report of all attempts is made
+        stages = ["prepare", "execute", "verify", "teardown", "render", "archive"]
+        self.reports_trial("true", 2)
+        self.run_reports()
+        out = self.out
+        self.sh(f"sed -i.b s/20[2-9][0-9]-/2009-/g {out}/runs/*/state.json {out}/*.json; sed -i.b s/succeeded/failed/ {out}/runs/*/verify.json; rm {out}/*.b {out}/runs/*/*.b; mv {out} old; mkdir -p {out}")
+        comes = f"cd old; find . -type f | while read f; do mkdir -p '{out}'/$(dirname $f); rm -f '{out}'/$f; cp $f '{out}'/$f; done"
+
+        def run(does):
+            said = []
+
+            def log(line):
+                said.append(line)
+                if line.endswith("[a-r2] stage archive: done"):
+                    self.sh(does)
+            for name in ("a-r1", "a-r2"):
+                runner.run_matrix(self.spec, stages=stages, only_runs=[name], log=log)
+            return "\n".join(said)
+        said = run(comes)
+        good = f"grep -q succeeded {out}/runs/a-r1/verify.json && grep -q succeeded {out}/runs/a-r2/verify.json && ! grep -q '\"2009-' {out}/input-files.json"
+        self.sh(f"{good} {out}/matrix-plan.json && grep -q '\"2009-' {out}/replaced/*/input-files.json")
+        self.assertIn("NOTE older files stood in the output folder: matrix-plan.json, input-files.json. ", said)
+        self.sh(f"rm -rf {out}")
+        run(f"rm -rf {out}/runs")
+        self.sh(f"{good} && grep -A3 '\"archive\"' {out}/runs/a-r2/state.json | grep -q done")
+
+        reports = kept_reports.Reports(out, self.said.append)
+        reports.begin()
+        reports.look()
+        self.assertFalse(reports.again)
+        self.sh(comes)
+        self.assertIn("/reports/runs/a-r1", str(project_files.state_folder(out, "a-r1")))   # what `status` and the console show meanwhile
+        self.sh(f"rm -r {out}/runs/a-r2")
+        reports.keep("a-r2")   # the copy stays when nothing is there
+        reports.end()
+        self.assertTrue(reports.again)
+        self.sh(f"{good} && test ! -e state/ajx/kept/*/reports")
+
+    def test_whose_is_what_stands_there(self):
+        # which page of another trial is the person's, and which record beside the attempts is an older one
+        for name, mine in {"r/runs/a-r1/asks.md": False, "r/runs/a-r1/REVIEW.md": False, "r/runs/a-r1/workspace-notes.md": False, "r/task-prompt.md": True,
+                           "r/ci-summary.md": True, "r/runs/a-r1/digest.narrator.md": True, "r/runs/a-r1/workspace.previous-1/x.md": True}.items():
+            self.assertEqual(bool(kept_reports.NO_MARK.search(name)), mine, name)
+        there, copy = str(self.root / "there"), str(self.root / "copy")
+        Path(there).write_text('"2026-01-01T00:00:00Z"')
+        Path(copy).write_text('"2026-01-02T00:00:00Z"')
+        self.assertEqual((kept_reports.other("input-files.json", there, copy), kept_reports.other("input-files.json", copy, there)), (True, False))
+        runner.util.wrote(there)
+        self.assertFalse(kept_reports.other("input-files.json", there, copy))   # this process wrote it, whatever the clock said
+
+    def test_notes_in_a_report_are_not_dropped(self):
+        # a person writes in a page of a report that git tracks, and a command types `git checkout .`
+        self.reports_trial("[ -e n ] && cp p1 p2 && mv p2 @/runs/a-r1/asks.md; touch n", 2)
+        runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], only_runs=["a-r1"], log=self.said.append)
+        runner.util.write_page(self.root / "p1", "asks")
+        self.sh(f"cp p1 {self.out}/runs/a-r1/asks.md; echo my note >> {self.out}/runs/a-r1/asks.md")
+        runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], only_runs=["a-r2"], log=self.said.append)
+        said = "\n".join(self.said)
+        self.assertEqual(said.count("NOTE asks.md of a-r1 changed after ajx had a copy"), 1, said)
+        self.sh(f"grep -q 'my note' {self.out}/replaced/a-r1-*/asks.md")
 
     def test_other_reports_in_the_place_of_an_attempt_at_work(self):
         # The same in each stage: what it reads and what stays is its own

@@ -196,11 +196,32 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 // leaves: the copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports.
 func (p *ProjectFiles) leaves(sp M, path, name string, keep bool, leaveOut func(string) bool, visit func(path, name string, all bool)) bool {
 	output, reports, _, workspaces, temp := ownFolders(sp)
-	if real := Resolve(path); real != temp && (real == output || real == reports || real == workspaces || outputOfTrialIn(real, p.Folder) || isAttempt(real)) {
+	runs := KeptFor(output).linkedRuns() // the attempts can be seen by another way
+	if real := Resolve(path); real != temp && (real == output || real == reports || real == workspaces || outputOfTrialIn(real, p.Folder) || filepath.Dir(real) != runs && isAttempt(real)) {
 		p.among(sp, path, name, keep, visit)
 		return true
 	} else if !leaveOut(path) {
 		return false
+	}
+	if runs != "" {
+		real := Resolve(path)
+		attempts := []string{""}
+		if real == runs {
+			attempts = nil
+			for _, e := range p.list(path, name) {
+				attempts = append(attempts, "/"+e.Name())
+			}
+		} else if filepath.Dir(real) != runs {
+			attempts = nil
+		}
+		for _, one := range attempts {
+			if state := attemptIn(path + one); state != nil {
+				p.attempt(path+one, name+one, state, keep, true)
+			}
+		}
+		if len(attempts) > 0 {
+			return true
+		}
 	}
 	p.own = append(p.own, name)
 	return true

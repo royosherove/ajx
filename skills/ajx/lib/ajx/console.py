@@ -1375,7 +1375,7 @@ def journal_progress(trial, out, spec=None):
     seen.mkdir(exist_ok=True)
     changed = False
     for d in specmod.attempts_in(out, spec):
-        st = _run_state(d)
+        st = _run_state(project_files.state_folder(out, d.name))
         older.note(st, d, live=bool(runner.lock_problem(out)))
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
@@ -1514,8 +1514,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     execution = st.get("execute") or {}
     exec_mark = marks.get("execute") or {}
     exec_started = execution.get("started_at") or (exec_mark.get("at") if exec_mark.get("status") == "running" else None)
-    verify = None if envcheck.no_verdict(st) else read_json(d / "verify.json", None)
-    run_json = read_json(d / "run.json", None) or {}
+    verify = None if envcheck.no_verdict(st) else read_json(kept / "verify.json", None)
+    run_json = read_json(kept / "run.json", None) or {}
     teardown = (st.get("teardown") or {}).get("status")
     env_cleanup = st.get("environment_cleanup")
     cell = _cell_for_run(spec, rid)
@@ -1545,7 +1545,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     if left is None and prepared == "running":
         after_stop = not owned_env and (not st.get("setup_started") or st.get("preflight_made") is True)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
-    asks_data = read_json(d / "asks.json", None)
+    asks_data = read_json(kept / "asks.json", None)
     # no command helps before the person has looked for the worker
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
     if left:
@@ -1592,7 +1592,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
-                              for c in (read_json(d / "teardown.json", None) or []) if isinstance(c, dict)][:20],
+                              for c in (read_json(kept / "teardown.json", None) or []) if isinstance(c, dict)][:20],
         "environment_cleanup": None if not env_cleanup else {
             "status": env_cleanup.get("status"), "confirmed": env_cleanup.get("confirmed"),
             "reason": _clip(env_cleanup.get("reason"), 300) or None, "error": _clip(env_cleanup.get("error"), 300) or None},
@@ -2955,7 +2955,7 @@ def _ask_left(runs, rids, sure):
     """_ask_unplaced for the workers that a killed ajx left in these attempts."""
     asked, workers = [], []
     for rid in rids:
-        state = _run_state(runs / rid)
+        state = _run_state(project_files.state_folder(runs.parent, rid))
         place = state.get("place")
         if place != "here" and not (isinstance(place, dict) and place.get("ino")):
             asked.append(rid)
@@ -3006,7 +3006,7 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in specmod.attempts_in(runs.parent, spec)} if runs.is_dir() else {}
+    lefts = {d.name: abandoned.look(d, _run_state(project_files.state_folder(runs.parent, d.name))) for d in specmod.attempts_in(runs.parent, spec)} if runs.is_dir() else {}
     lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
     # of an older ajx's worker there is no proof which process it is
     problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}
@@ -3053,7 +3053,7 @@ def run_stages(trial, actor, run_id, stages, on_launch=None, sure=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
-    left = abandoned.look(out / "runs" / run_id, _run_state(out / "runs" / run_id))
+    left = abandoned.look(out / "runs" / run_id, _run_state(project_files.state_folder(out, run_id)))
     if abandoned.may_run(left) and not left["older"]:   # it would end the worker
         _ask_left(out / "runs", [run_id], sure)
     # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
