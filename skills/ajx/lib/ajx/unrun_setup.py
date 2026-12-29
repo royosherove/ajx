@@ -11,6 +11,7 @@ import stat
 import time
 
 from . import asks, compose_name, erroroutput, payers, root_inside, spec as specmod, waysback
+from .base import withheld
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
@@ -203,7 +204,9 @@ def command_key_notes(spec, plan):
         if specmod.environment_for(spec, cell):
             continue
         auth = specmod.auth_for(spec, cell)
-        if names := payers.for_commands_alone(auth, specmod.worker_env(spec, cell, auth), ()):
+        env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
+        if payers.for_commands_alone(auth, env, ()):
+            names = payers.for_commands_alone(auth, env, withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None))   # each that can pay in place of the sign-in
             cells.setdefault(f"setup, checks and cleanup get {', '.join(names)} of your shell, the agent does not (auth {auth.profile}). If one of them starts an agent itself, that call can be paid with it: "
                              f"to keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]

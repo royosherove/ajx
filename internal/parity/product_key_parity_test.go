@@ -179,10 +179,11 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 	const says = "NOTE cells c, d: setup, checks and cleanup get ANTHROPIC_API_KEY of your shell, the agent does not (auth claude-subscription). If one of them starts an agent itself, that call can be paid with it: " +
 		"to keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it\n"
 	for _, c := range []struct {
-		check, auth, key string
-		said             bool
+		check, auth, key, token string
+		said                    bool
 	}{
 		{check: "run = \"make judge\"", auth: "claude-subscription", key: "made-up", said: true},
+		{check: "run = \"make judge\"", auth: "claude-subscription", key: "made-up", token: "made-up", said: true}, // Claude Code takes the token first
 		{check: "run = \"make judge\"", auth: "claude-subscription"},
 		{check: "run = \"make judge\"", auth: "inherit", key: "made-up"},
 		{check: "type = \"file_exists\"\npath = \"x\"", auth: "claude-subscription", key: "made-up"},
@@ -206,7 +207,14 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 				if c.key != "" {
 					cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY="+c.key)
 				}
+				if c.token != "" {
+					cmd.Env = append(cmd.Env, "ANTHROPIC_AUTH_TOKEN="+c.token)
+				}
 				out, _ := cmd.CombinedOutput()
+				says := says
+				if c.token != "" {
+					says = strings.NewReplacer("ANTHROPIC_API_KEY of", "ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN of", "ANTHROPIC_API_KEY`", "ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN`").Replace(says)
+				}
 				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "setup, checks and cleanup get") {
 					t.Errorf("%s %v %q %s: said %d times\n%s", argv[0], args, c.check, c.auth, n, out)
 				}

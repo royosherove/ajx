@@ -364,7 +364,7 @@ without. Setup, preflight, checks and cleanup still get it, so a product that ca
 
 - **A command of yours that starts the agent itself**, such as a check with `claude -p`, gets the key too, and then that call is paid with it and not with
   the sign-in of the trial. Write `env -u ANTHROPIC_API_KEY claude -p ...` there to keep it on your plan. ajx cannot see what each command starts, so
-  `validate` and `run` say it in one NOTE whenever your shell has such a key.
+  `validate` and `run` say it in one NOTE whenever your shell has `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or a `*_USE_*` switch that the sign-in type keeps from the agent.
 - **To keep one from the commands too**, write it under `unset` in the `[auth.*]` table: `unset = ["ANTHROPIC_API_KEY"]`. Then no NOTE is said.
 - **An `[environments.*]` profile** gives nothing of your shell to the commands: hand the key over under another name, as `TASK_ANTHROPIC_API_KEY` below.
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or

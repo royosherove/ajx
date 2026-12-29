@@ -432,10 +432,11 @@ func CommandKeyNotes(sp M, plan []PlanItem) (out []string) {
 		if err != nil || EnvironmentFor(sp, item.Cell) != nil {
 			continue
 		}
-		names := plugin.ForCommandsAlone(auth, WorkerEnv(sp, item.Cell, auth), nil)
-		if len(names) == 0 {
+		env, words := WorkerEnv(sp, item.Cell, auth), plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"])))
+		if len(plugin.ForCommandsAlone(auth, env, nil)) == 0 {
 			continue
 		}
+		names := plugin.ForCommandsAlone(auth, env, plugin.Withheld(auth, sp, item.Cell, env, nil, words)) // each that can pay in place of the sign-in
 		said := fmt.Sprintf("setup, checks and cleanup get %s of your shell, the agent does not (auth %s). If one of them starts an agent itself, that call can be paid with it: "+
 			"to keep it on your sign-in, write `env -u %s` before it", strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "))
 		if cells[said] == nil {
