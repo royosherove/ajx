@@ -772,5 +772,345 @@
    "held": "volume shop_data"
   }
  ],
- "claude": "#!/bin/sh\n# An agent for tests. Each line of HERE/does is a command of the worker: it stands in the record when it starts and when it ended, as with a real one.\ncase \"$*\" in *--version*) echo 2.1.0; exit ;; auth*) echo '{\"loggedIn\": true}'; exit ;; esac\ncat >/dev/null\nmv HERE/does HERE/does.now || exit 1 # asked for its journey after the cleanup\nwhile [ \"$1\" != --session-id ]; do shift; done\nmkdir -p \"$HOME/.claude/projects/p\"\nrow() { echo '{\"type\":\"'$1'\",\"timestamp\":\"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'\",\"message\":{\"id\":\"m'$n'\",\"role\":\"'$1'\",\"content\":['\"$2\"']}}' | tee -a \"$HOME/.claude/projects/p/$sid.jsonl\"; }\nsid=$2 n=0\nwhile read -r typed; do\n  n=$((n + 1))\n  row assistant '{\"type\":\"tool_use\",\"id\":\"t'$n'\",\"name\":\"Bash\",\"input\":{\"command\":\"'\"$typed\"'\"}}'\n  said=$(sh -c \"$typed\" 2>&1 </dev/null | tr '\\n\"' '  ')\n  row user '{\"type\":\"tool_result\",\"tool_use_id\":\"t'$n'\",\"content\":\"'\"$said\"'\"}'\ndone <HERE/does.now\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n"
+ "claude": "#!/bin/sh\n# An agent for tests. Each line of HERE/does is a command of the worker: it stands in the record when it starts and when it ended, as with a real one.\ncase \"$*\" in *--version*) echo 2.1.0; exit ;; auth*) echo '{\"loggedIn\": true}'; exit ;; esac\ncat >/dev/null\nmv HERE/does HERE/does.now || exit 1 # asked for its journey after the cleanup\nwhile [ \"$1\" != --session-id ]; do shift; done\nmkdir -p \"$HOME/.claude/projects/p\"\nrow() { echo '{\"type\":\"'$1'\",\"timestamp\":\"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'\",\"message\":{\"id\":\"m'$n'\",\"role\":\"'$1'\",\"content\":['\"$2\"']}}' | tee -a \"$HOME/.claude/projects/p/$sid.jsonl\"; }\nsid=$2 n=0\nwhile read -r typed; do\n  n=$((n + 1))\n  row assistant '{\"type\":\"tool_use\",\"id\":\"t'$n'\",\"name\":\"Bash\",\"input\":{\"command\":\"'\"$typed\"'\"}}'\n  said=$(sh -c \"$typed\" 2>&1 </dev/null | tr '\\n\"' '  ')\n  row user '{\"type\":\"tool_result\",\"tool_use_id\":\"t'$n'\",\"content\":\"'\"$said\"'\"}'\ndone <HERE/does.now\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n",
+ "calls": [
+  {
+   "name": "it ran then",
+   "made": "2026-12-29T10:00:02Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:03Z",
+     "input_raw": {
+      "command": "docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "what it said names it",
+   "made": "2026-12-29T10:00:02Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:03Z",
+     "input_raw": {
+      "command": "make up"
+     },
+     "output": " Volume \"w1\"  Created"
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "beside one that was asked for later",
+   "made": "2026-12-29T10:00:02Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:03Z",
+     "input_raw": {
+      "command": "docker volume create w1"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "beside an earlier one that ends later",
+   "made": "2026-12-29T10:00:03Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:02Z",
+     "end": "2026-12-29T10:00:04Z",
+     "input_raw": {
+      "command": "docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "it waited, and ran then",
+   "made": "2026-12-29T10:00:07Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:05Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:09Z",
+     "input_raw": {
+      "command": "docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "queued: it waited for a long one",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:51Z",
+     "input_raw": {
+      "command": "docker volume inspect w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "queued behind two",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:10Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:02Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:03Z",
+     "end": "2026-12-29T10:00:51Z",
+     "input_raw": {
+      "command": "docker volume inspect w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "a sub-agent was asked with its name",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "prompt": "run docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "a sub-agent said its name",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "prompt": "look at docker"
+     },
+     "output": "docker has w1"
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "no result",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": null,
+     "input_raw": {
+      "command": "docker volume inspect w1"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:01:00Z",
+     "end": "2026-12-29T10:01:01Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "an earlier one has no result",
+   "made": "2026-12-29T10:00:05Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": null,
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:02Z",
+     "end": "2026-12-29T10:00:09Z",
+     "input_raw": {
+      "command": "docker volume inspect w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "control: it had ended",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:02Z",
+     "input_raw": {
+      "command": "docker volume inspect w1"
+     },
+     "output": ""
+    },
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:30Z",
+     "end": "2026-12-29T10:00:31Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "control: another one ran",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "npm test"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "it ran later",
+   "made": "2026-12-29T10:00:02Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:10Z",
+     "end": "2026-12-29T10:00:12Z",
+     "input_raw": {
+      "command": "docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "a file with its name was written",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "path": "up.sh",
+      "file_text": "docker volume create w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "only longer names and paths",
+   "made": "2026-12-29T10:00:20Z",
+   "calls": [
+    {
+     "kind": "tool",
+     "at": "2026-12-29T10:00:01Z",
+     "end": "2026-12-29T10:00:50Z",
+     "input_raw": {
+      "command": "docker volume create w1-old my-w1; ls /w1 a/w1"
+     },
+     "output": ""
+    }
+   ],
+   "want": false
+  }
+ ]
 }

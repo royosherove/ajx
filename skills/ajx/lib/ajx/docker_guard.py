@@ -235,16 +235,21 @@ def after(run):
         _look(run)
 
 
-def _worker_made(calls, made, stop, name, project):
-    """docker made this while a command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
-    nothing: lists and manuals have the person's too. calls: the events of the worker; stop: its end, for a command that has none."""
+def _worker_made(calls, made, name, project):
+    """docker made this while a shell command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
+    nothing: lists and manuals have the person's too. A call that was asked for beside others can have waited for them, so it counts from the end of
+    those before it; one without an end can have run at any time, and does not count. calls: the events of the worker."""
     named = re.compile(rf"(?:^|\\[nrt]|[^\w./-])(?:{re.escape(name)}|{re.escape(project or name)})(?:[^\w./-]|$)", re.ASCII)
-    for call in calls:
-        began, ended = compose_name._seconds(call.get("at")), compose_name._seconds(call.get("end"))
-        if call.get("kind") == "tool" and began is not None and began < made + 1 and (stop if ended is None else ended) >= made:
-            text = json.dumps(call.get("input_raw"), ensure_ascii=False) + "\n" + (call.get("output") or "")
-            if re.search("docker|compose|Creat", text) and named.search(text):
-                return True
+    calls = [(call, compose_name._seconds(call.get("at")), compose_name._seconds(call.get("end"))) for call in calls if call.get("kind") == "tool"]
+    for call, asked, ended in calls:
+        raw = inputfiles._dict(call.get("input_raw"))
+        typed = raw.get("command") or raw.get("cmd")
+        text = json.dumps(typed, ensure_ascii=False) + "\n" + (call.get("output") or "")
+        if not typed or asked is None or ended is None or ended < made or not re.search("docker|compose|Creat", text) or not named.search(text):
+            continue
+        before = [(start, end) for other, start, end in calls if other is not call and (start is None or start <= asked)]
+        if all(None not in each for each in before) and max([asked, *(end for _, end in before if end <= ended)]) < made + 1:
+            return True
     return False
 
 
@@ -349,7 +354,7 @@ def _look(run, first=False):
                 calls = []
                 with contextlib.suppress(Exception):   # a plugin can parse by itself; without an answer it is held
                     calls = run.harness.normalize(run.ctx(), "execute")["events"]
-            if any(home and home in name for home in homes) or _worker_made(calls, made, stop, name, project):
+            if any(home and home in name for home in homes) or _worker_made(calls, made, name, project):
                 return
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
