@@ -18,11 +18,9 @@ import (
 
 // lostRef is a branch, a tag or a stash of a repository that is gone, and nothing leads to its commit now. text: of a stash.
 // top: the folder of the repository's files. told: when ajx saw that a stash is gone, zero while it looks.
-// near: what else that attempt changed, by its place.
 type lostRef struct {
 	repo, ref, id, text, top string
 	told                     time.Time
-	near                     map[string]keptUnit
 }
 
 var (
@@ -196,7 +194,7 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 // looseRefs are those of the refs that nothing leads to now, by ref and commit: "loose", or "gone" when git does not know the commit.
 // While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does
 // not count: it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands in a commit, or in
-// files that were all written after ajx told of it, and of which ajx tells no earlier version: a copy of that would take it out again.
+// files that were all written after ajx told of it: the person popped it. takesOut knows of the copies that would take it out again.
 func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	is, there := refsAt(repo), map[string]bool{}
 	for _, one := range is {
@@ -326,7 +324,7 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 }
 
 // stands: what the stash changed stands in a commit that a branch or a tag leads to, or, with top, in the project now, as after `git
-// stash pop`, in files that were all written after told, and none of near that is not back. That a file has more in it says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
+// stash pop`, in files that were all written after told. That a file has more in it says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
 // and the third the files that git did not know.
 func stands(repo string, one lostRef, until time.Time) bool {
 	top, id := one.top, one.id
@@ -350,9 +348,6 @@ func stands(repo string, one lostRef, until time.Time) bool {
 			data, err := os.ReadFile(path)
 			if text, linked := os.Readlink(path); linked == nil {
 				data, err = []byte(text), nil
-			}
-			if near, is := one.near[path]; is && !near.isBack(path, false) {
-				return false
 			}
 			own, gone := os.Lstat(path)
 			if gone != nil { // the folder tells when
@@ -398,6 +393,24 @@ func stands(repo string, one lostRef, until time.Time) bool {
 		}
 	}
 	return count > 0 && time.Now().Before(until) // else an answer can be missing
+}
+
+// stashFiles are the places of the files of a stash.
+func (u keptUnit) stashFiles() (places []string) {
+	for _, repo := range []string{u.own, u.repo} {
+		for _, of := range [][]string{{u.kept + "^1", u.kept}, {u.kept + "^1", u.kept + "^2"}, {"--root", "--no-commit-id", u.kept + "^3"}} {
+			said, _ := askGit(repo, time.Now().Add(20*time.Second), "", append([]string{"--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", "--name-only"}, of...)...)
+			for _, name := range strings.Split(strings.TrimSuffix(said, "\x00"), "\x00") {
+				if name != "" {
+					places = append(places, u.files+"/"+name)
+				}
+			}
+		}
+		if len(places) > 0 {
+			break
+		}
+	}
+	return places
 }
 
 var hasWord = regexp.MustCompile(`\w|[^\x00-\x7f]`)

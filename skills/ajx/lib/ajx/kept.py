@@ -753,7 +753,7 @@ class _Lost:
                 self.refs.append((repo, ref, ident, text, ""))
                 self.found.beside[f"{text.partition(chr(10))[2]}, as it was staged"] = "gone"
             was = {ref: one for ref, one in was.items() if not ref.startswith(STAGED)}
-            now_is, loose = _refs_at(place), _loose(place, [(ref, one[0], one[2] if one[1] else None, 0, {}) for ref, one in was.items()])
+            now_is, loose = _refs_at(place), _loose(place, [(ref, one[0], one[2] if one[1] else None, 0) for ref, one in was.items()])
             for ref, (ident, text, top) in sorted(was.items()):
                 state = loose.get((ref, ident))
                 if state == "gone" and (repo[0] != "/" or ref in now_is):   # gone from a repository in the project: lacks says it
@@ -1074,7 +1074,6 @@ class _Unit:
         self.report = False   # of another trial: what stands there now is as good
         self.ref = self.text = self.own = ""   # of a commit; own: a repository of ajx's with it
         self.files, self.told = "", 0   # of a stash: the folder of the repository's files, and when ajx saw that it is gone
-        self.near = {}   # and what else that attempt changed: {its place: _Unit}
         self.parts = {}   # of a database: each file in its place, and its copy; "": there was none
 
     def is_back(self, place, strict=False):
@@ -1083,7 +1082,7 @@ class _Unit:
         if self.kind == "c" and self.ref.startswith(STAGED):
             return is_repo(self.repo) and _staged_stands(self.kept, self.text, "", self.repo)   # its folder can be another one now
         if self.kind == "c":
-            return is_repo(self.repo) and not _loose(self.repo, [(self.ref, self.kept, self.files if self.text else None, self.told, self.near)])
+            return is_repo(self.repo) and not _loose(self.repo, [(self.ref, self.kept, self.files if self.text else None, self.told)])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
             return False
         if self.report:
@@ -1299,11 +1298,11 @@ def _staged_now(top, path):
 
 
 def _loose(repo, refs):
-    """Of these (ref, its commit, of a stash the folder of its files, else None, when ajx saw that it is gone, 0 while it looks, and its near) those
+    """Of these (ref, its commit, of a stash the folder of its files, else None, and when ajx saw that it is gone, 0 while it looks) those
     that nothing leads to now: {the two: "loose", or "gone" when git does not know the commit}. While
     a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does not count:
     it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands in a commit, or in
-    files that were all written after ajx told of it, and of which ajx tells no earlier version: a copy of that would take it out again."""
+    files that were all written after ajx told of it: the person popped it. takes_out knows of the copies that would take it out again."""
     from .owncopy import ask_git   # it imports this module
     now_is = _refs_at(repo)
     there, said = {one[0] for one in now_is.values()}, {}
@@ -1320,7 +1319,7 @@ def _loose(repo, refs):
     if of:
         out, why = ask_git(repo, None, "".join(f"{commit[one]}\n" for one in of), *git, "rev-list", "--stdin", "--not", "--all")
         loose, until = set(out.split("\n")), time.monotonic() + 20   # for all of the stashes
-        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and (_in_own_log(repo, *one) or one[0].startswith("refs/tags/") and _in_branch_log(repo, commit[one], now_is)) or tops[one][0][0] is not None and (_stands(repo, "", one[1], until) or all(told and _stands(repo, top, one[1], until, told, near) for top, told, near in tops[one])))}
+        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and (_in_own_log(repo, *one) or one[0].startswith("refs/tags/") and _in_branch_log(repo, commit[one], now_is)) or tops[one][0][0] is not None and (_stands(repo, "", one[1], until) or all(told and _stands(repo, top, one[1], until, told) for top, told in tops[one])))}
     return said | {one: "gone" for one in asked if not commit.get(one)}
 
 
@@ -1339,9 +1338,9 @@ def _in_branch_log(repo, ident, now_is):
                if ref.startswith("refs/heads/") and (os.path.isdir(f"{repo}/reftable") or os.path.lexists(f"{repo}/logs/{ref}")))
 
 
-def _stands(repo, top, ident, until, since=0, near=()):
+def _stands(repo, top, ident, until, since=0):
     """What the stash changed stands in a commit that a branch or a tag leads to, or, with top, in the project now, as after `git stash
-    pop`, in files that were all written after since, and none of near that is not back. That a file has more in it says nothing. The second parent has the staged part,
+    pop`, in files that were all written after since. That a file has more in it says nothing. The second parent has the staged part,
     which only `git stash pop --index` stages again, and the third the files that git did not know."""
     from .owncopy import ask_git   # it imports this module
 
@@ -1361,8 +1360,6 @@ def _stands(repo, top, ident, until, since=0, near=()):
                 data = None
             data = data if top else None
             if top:
-                if path in near and not near[path].is_back(path):
-                    return False
                 with suppress(OSError):
                     if os.lstat(path if os.path.lexists(path) else os.path.dirname(path)).st_mtime_ns <= since:   # of one that is gone the folder tells when
                         return False
@@ -1385,6 +1382,17 @@ def _stands(repo, top, ident, until, since=0, near=()):
                 if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
                     return False
     return count > 0 and time.monotonic() < until   # else an answer can be missing
+
+
+def _stash_files(unit):
+    """The places of the files of a stash."""
+    from .owncopy import ask_git   # it imports this module
+    for repo in (unit.own, unit.repo):
+        said = "".join(ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", "--name-only", *of)[0]
+                       for of in ([f"{unit.kept}^1", unit.kept], [f"{unit.kept}^1", f"{unit.kept}^2"], ["--root", "--no-commit-id", f"{unit.kept}^3"]))
+        if said:
+            return {f"{unit.files}/{name}" for name in said.split("\0") if name}
+    return set()
 
 
 def _has_staged(unit):
@@ -1503,6 +1511,7 @@ def _read(folder):
             while up not in repos and up != f"{unit.root}/{repo}":
                 up = os.path.dirname(up)
             unit.repo = up
+    units |= commits
     files = {place: unit.kept for place, unit in units.items() if unit.kind == "f"}   # and what stands beside their places
     for beside in {os.path.dirname(place) for place in files}:
         with suppress(OSError), os.scandir(beside) as entries:
@@ -1522,9 +1531,7 @@ def _read(folder):
         if os.path.basename(base) == "CURRENT":   # the folder is the database
             base, unit.kept = os.path.dirname(base), os.path.dirname(unit.kept)
         units[base] = unit
-    for unit in commits.values():
-        unit.near = units
-    return units | commits, away
+    return units, away
 
 
 def _bytes_in(path):
@@ -1663,12 +1670,13 @@ def not_back(folders, told=(), asked=None):
         made, brings = _made_from(units), set()
         for place in asked.places(folder):
             unit = units[place]
-            if not mine and place not in now.told:
+            if not mine and place not in now.told and unit.kind != "c":
                 continue
             if unit.kind == "c":
-                if mine and place not in told and not asked.is_back(unit, place):
+                if place not in told and (mine and not asked.is_back(unit, place) or asked.takes_out(unit, {*now.told, *told})):
+                    now.told.add(place)
                     loose.setdefault(place, (unit, folder))
-                    now.left += [folder] if folder not in now.left else []
+                    now.left += [folder] if mine and folder not in now.left else []
                 continue
             name, newer, left = _plain(place[len(unit.root) + 1:]), taken.get(place), lefts.setdefault(unit.root, [])
             if place in told or asked.is_back(unit, place):
@@ -1815,6 +1823,7 @@ class Asked:
 
     def __init__(self):
         self.units, self.backs, self.others = {}, {}, {}
+        self.stands = {}   # {the commit of a stash that only files can hold now: the places of these}
 
     def read(self, folder):
         if folder not in self.units:
@@ -1835,14 +1844,24 @@ class Asked:
         key = unit.kind, unit.kept, place
         if key not in self.backs and unit.kind == "c" and not unit.ref.startswith(STAGED) and is_repo(unit.repo):   # all of one folder at once: a large repository takes a second
             mine = {at: one for units, _ in self.units.values() if isinstance(units, tuple) for at, one in units[0].items() if one.kind == "c" and one.repo == unit.repo and not one.ref.startswith(STAGED)}
-            loose = _loose(unit.repo, [(one.ref, one.kept, one.files if one.text else None, one.told, one.near) for one in mine.values()])
+            loose = _loose(unit.repo, [(one.ref, one.kept, one.files if one.text else None, one.told) for one in mine.values()])
             self.backs.update({("c", one.kept, at): (one.ref, one.kept) not in loose for at, one in mine.items()})
         if key not in self.backs:
             self.backs[key] = unit.is_back(place)
         return self.backs[key]
 
+    def takes_out(self, unit, told):
+        """A file of the stash is among those that ajx tells an earlier version of, and the work of the stash stands in no commit: who
+        copies that version back takes the work out of the last place that has it."""
+        if not unit.text or unit.ref.startswith(STAGED):
+            return False
+        if unit.kept not in self.stands:
+            only = is_repo(unit.repo) and _loose(unit.repo, [(unit.ref, unit.kept, unit.files, 0)])
+            self.stands[unit.kept] = _stash_files(unit) if only else set()
+        return not self.stands[unit.kept].isdisjoint(told)
+
     def with_others(self, folders, missed):
-        """These folders and those of other attempts on the project that hold one of the missed places, the newest first."""
+        """These folders and those of other attempts on the project that hold one of the missed places, or a stash with one, the newest first."""
         project, found = None, []
         for folder in folders if missed else ():
             with suppress(*_DAMAGED):
@@ -1852,7 +1871,7 @@ class Asked:
             self.others[project] = list(of_project(project))
         for folder in self.others.get(project, ()):
             with suppress(*_DAMAGED):
-                if folder in folders or not missed.isdisjoint(self.read(folder)[0]):
+                if folder in folders or not missed.isdisjoint(self.read(folder)[0]) or any(self.takes_out(unit, missed) for unit in self.read(folder)[0].values()):
                     found.append(folder)
         return found + [folder for folder in folders if missed and folder not in found]   # an older ajx did not write down the project
 

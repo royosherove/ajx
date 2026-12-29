@@ -1455,12 +1455,11 @@ func repoBack(kept, place string, strict bool) bool {
 // of one, b a database with the files beside it. root: the folder it was in, top: what stands for that in the store.
 type keptUnit struct {
 	kept, kind, root, top string
-	repo                  string    // the one that it is a part of
-	report                bool      // of another trial: what stands there now is as good
-	ref, text, own        string    // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
-	files                 string    // of a stash: the folder of the repository's files
-	told                  time.Time // and when ajx saw that it is gone
-	near                  map[string]keptUnit
+	repo                  string            // the one that it is a part of
+	report                bool              // of another trial: what stands there now is as good
+	ref, text, own        string            // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
+	files                 string            // of a stash: the folder of the repository's files
+	told                  time.Time         // and when ajx saw that it is gone
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1601,6 +1600,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			return nil, nil, err
 		}
 	}
+	maps.Copy(units, commits)
 	files, listed := map[string]string{}, map[string]bool{} // what is kept, and what stands beside its place
 	for place, unit := range units {
 		if unit.kind == "f" {
@@ -1643,11 +1643,6 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			base = filepath.Dir(base)
 		}
 		units[base] = unit
-	}
-	near := maps.Clone(units)
-	for place, unit := range commits {
-		unit.near = near
-		units[place] = unit
 	}
 	return units, away, nil
 }
@@ -1693,7 +1688,7 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 }
 
 func (u keptUnit) lost() lostRef {
-	return lostRef{ref: u.ref, id: u.kept, text: u.text, top: u.files, told: u.told, near: u.near}
+	return lostRef{ref: u.ref, id: u.kept, text: u.text, top: u.files, told: u.told}
 }
 
 func keptSame(kept, place string) bool {
@@ -1980,16 +1975,17 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		made, brings := madeFrom(units), map[string]bool{}
 		for _, place := range asked.places(folder) {
 			unit := units[place]
-			if !mine && !now.Told[place] {
+			if !mine && !now.Told[place] && unit.kind != "c" {
 				continue
 			}
 			if unit.kind == "c" {
-				if mine && !told[place] && !asked.isBack(unit, place) {
+				if !told[place] && (mine && !asked.isBack(unit, place) || asked.takesOut(unit, now.Told, told)) {
+					now.Told[place] = true
 					if loose[place] == nil {
 						loose[place], looseAt = &unit, append(looseAt, place)
 						looseIn = append(looseIn, folder)
 					}
-					if !slices.Contains(now.Left, folder) {
+					if mine && !slices.Contains(now.Left, folder) {
 						now.Left = append(now.Left, folder)
 					}
 				}

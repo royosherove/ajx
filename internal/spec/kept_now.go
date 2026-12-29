@@ -68,6 +68,7 @@ type Asked struct {
 	units  map[string]keptRead
 	backs  map[[2]string]bool
 	others map[string][]string // by project
+	stands map[string][]string // of a stash that only files can hold now: the places of these
 }
 
 type keptRead struct {
@@ -123,7 +124,28 @@ func (a *Asked) isBack(unit keptUnit, place string) bool {
 	return is
 }
 
-// withOthers: these folders and those of other attempts on the project that hold one of the missed places, the newest first.
+// takesOut: a file of the stash is among those that ajx tells an earlier version of, and the work of the stash stands in no commit: who
+// copies that version back takes the work out of the last place that has it.
+func (a *Asked) takesOut(unit keptUnit, told ...map[string]bool) bool {
+	if unit.text == "" || isStaged(unit.ref) {
+		return false
+	}
+	places, known := a.stands[unit.kept]
+	if !known {
+		if a.stands == nil {
+			a.stands = map[string][]string{}
+		}
+		if isRepo(unit.repo) && len(looseRefs(unit.repo, []lostRef{{ref: unit.ref, id: unit.kept, text: unit.text}})) > 0 {
+			places = unit.stashFiles()
+		}
+		a.stands[unit.kept] = places
+	}
+	return slices.ContainsFunc(places, func(place string) bool {
+		return slices.ContainsFunc(told, func(told map[string]bool) bool { return told[place] })
+	})
+}
+
+// withOthers: these folders and those of other attempts on the project that hold one of the missed places, or a stash with one, the newest first.
 func (a *Asked) withOthers(folders []string, missed map[string]bool) (all []string) {
 	if len(missed) == 0 {
 		return nil
@@ -145,7 +167,9 @@ func (a *Asked) withOthers(folders []string, missed map[string]bool) (all []stri
 	}
 	for _, folder := range others {
 		_, _, _ = a.read(folder)
-		if slices.Contains(folders, folder) || slices.ContainsFunc(a.places(folder), func(place string) bool { return missed[place] }) {
+		if slices.Contains(folders, folder) || slices.ContainsFunc(a.places(folder), func(place string) bool {
+			return missed[place] || a.takesOut(a.units[folder].units[place], missed)
+		}) {
 			all = append(all, folder)
 		}
 	}

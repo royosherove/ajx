@@ -1066,6 +1066,14 @@ class KeptTests(unittest.TestCase):
         self.sh("git -C p stash pop -q")   # the line on a is there again, so this one is too
         self.assertRegex(kept.words([record]), "the stash .*decide: a[.]")
 
+    def test_a_stash_is_named_with_the_copy_of_another_attempt(self):
+        git = "git -c user.name=a -c user.email=a@example.com"
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; echo mine >> a; {git} stash -q")
+        self.trial("cd p; echo x >> ../n; case $(wc -l < ../n | tr -d ' ') in 1) rm a;; 2) git stash pop -q;; 3) echo more >> a;; esac", 3)
+        self.run_all()
+        for attempt in ("a-r1", "a-r3"):   # the file is gone in the first, the stash in the second
+            self.assertRegex(kept.words([self.states()[attempt]["project_folder"]]), "the stash .*you copy an earlier .*decide: a[.]")
+
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "
                 "mkdir -p .git/lfs/objects; head -c 2000 /dev/zero > .git/lfs/objects/x")

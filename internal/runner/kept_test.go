@@ -558,6 +558,19 @@ func TestAPoppedStashIsNamedWhileACopyCouldTakeItOut(t *testing.T) {
 	}
 }
 
+func TestAStashIsNamedWithTheCopyOfAnotherAttempt(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; echo mine >> a; " + git + " stash -q")
+	k.run(k.trial("cd p; echo x >> ../n; case $(wc -l < ../n | tr -d ' ') in 1) rm a;; 2) git stash pop -q;; 3) echo more >> a;; esac", 3), false, allStages...)
+	for _, attempt := range []string{"a-r1", "a-r3"} { // the file is gone in the first, the stash in the second
+		record := util.Map(util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/" + attempt + "/state.json")["project_folder"])
+		if said := spec.KeptWords(record); !regexp.MustCompile("the stash .*you copy an earlier .*decide: a\\.").MatchString(said) {
+			t.Error(attempt, said)
+		}
+	}
+}
+
 func TestOnlyFilesAndFoldersAreCopied(t *testing.T) {
 	k := newKeptTrial(t)
 	k.sh("cd p; echo a > a; mkdir odd sub; mkfifo pipe; ln -s /dev/null odd/null; ln -s ../pipe odd/way; echo 'gitdir: /' > sub/.git") // no repository: its folder would be the whole disk
