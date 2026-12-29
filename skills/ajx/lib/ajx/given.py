@@ -212,10 +212,11 @@ def answer(run, text):
     from .envcheck import auth_error_lines   # it imports spec, which imports this module
     why, more = _why(run) if text else ("", "")
     if not why:
-        return text
+        return known_values.hide(text)   # a plugin or an environment has hidden nothing yet
     _tell(run, why, more)
     ours = re.match(r"identity check failed \([^()\n]*\)(: )?", str(text))   # Auth.identity
-    return (ours[0] if ours else "") + ("\n".join(_error_words(line, why) for line in auth_error_lines(str(text))) or why)
+    lines = [line for line in str(text).splitlines() if auth_error_lines(line)][:5]   # whole: that function cuts a line, and the verdict needs the words
+    return (ours[0] if ours else "") + ("\n".join(_error_words(line, why) for line in lines) or why)
 
 
 def worker_error(run, harness, tel):
@@ -251,7 +252,7 @@ def program_version(run, text, before=None):
     """What an agent or a tool says of its version: the number stays. before: what this attempt has on record."""
     why, more = _why(run) if isinstance(text, str) and text and text != before and not text.startswith("unavailable (") else ("", "")
     if not why:
-        return text
+        return known_values.hide(text)
     if number := re.search(r"(?<![\w.-])\d{1,5}(\.\d{1,5}){1,3}(?![\w.])", text):
         return f"{number[0]} (the rest is not kept)"
     _tell(run, why, more)

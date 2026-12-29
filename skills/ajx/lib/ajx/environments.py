@@ -2208,7 +2208,7 @@ class EnvironmentRunner(Runner):
                 observed = {"name": tool["name"], "required": tool["required"], "argv": list(tool["argv"]),
                             **{k: result[k] for k in ("exit_code", "timed_out", "stdout", "stderr")}}
                 for stream in ("stdout", "stderr"):
-                    observed[stream] = _redact_env_output(observed[stream], self._worker_env(ctx))
+                    observed[stream] = known_values.hide_tail(_redact_env_output(observed[stream], self._worker_env(ctx)), 8000 if stream == "stdout" else 4000)
                 observed["argv"] = [_redact_env_output(arg, self._worker_env(ctx)) for arg in observed["argv"]]
                 observed["status"] = "observed" if result["exit_code"] == 0 and not result["timed_out"] else "unavailable"
                 report["inventory"]["tools"].append(observed)

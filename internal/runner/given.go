@@ -321,7 +321,7 @@ func (r *Run) Answer(text string) string {
 	}
 	why, more := r.whyNotKept()
 	if why == "" {
-		return text
+		return util.Hide(text) // an environment has hidden nothing yet
 	}
 	r.tellGone(why, more)
 	return ourIdentityWords.FindString(text) + withheld(text, why)
@@ -332,8 +332,10 @@ var ourIdentityWords = regexp.MustCompile(`^identity check failed \([^()\n]*\)(?
 
 func withheld(text, why string) string {
 	var out []string
-	for _, line := range util.AuthErrorLines(text) {
-		out = append(out, errorWords(line, why))
+	for _, line := range util.SplitLines(text) { // whole: AuthErrorLines cuts a line, and the verdict needs the words
+		if len(out) < 5 && len(util.AuthErrorLines(line)) > 0 {
+			out = append(out, errorWords(line, why))
+		}
 	}
 	return util.OrStr(strings.Join(out, "\n"), why)
 }
@@ -360,11 +362,11 @@ var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})
 // before: what this attempt has on record.
 func (r *Run) ProgramVersion(text string, before any) string {
 	if text == "" || text == before || strings.HasPrefix(text, noVersion) {
-		return text
+		return util.Hide(text)
 	}
 	why, more := r.whyNotKept()
 	if why == "" {
-		return text
+		return util.Hide(text)
 	}
 	if m := versionNumber.FindStringSubmatch(text); m != nil {
 		return m[1] + " (the rest is not kept)"

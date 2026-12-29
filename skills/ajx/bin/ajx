@@ -550,7 +550,7 @@ def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install, said):
     if harness.version_argv and harness.version_argv[0] == binary:  # another program says nothing about this one
         res = ask_tool([binary, *harness.version_argv[1:]], ctx["workspace"], env)
         if res["exit_code"] != 0 or res["timed_out"]:
-            text = said(_one_line(res["stderr"] or res["stdout"]))
+            text = said(_one_line(known_values.hide(res["stderr"] or res["stdout"])))
             return "", may_install, f"{path} is there and does not start in this environment ({_why(res)}: {text})"
     return path, "", ""
 

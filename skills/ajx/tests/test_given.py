@@ -275,7 +275,12 @@ auth = "k"
 
     def test_the_number_of_a_version_stays(self):
         run = mock.Mock(run_dir=self.root / "out/runs/c-r2")
+        known_values.note("SHOP_API_KEY", self.key)
+        self.addCleanup(known_values._values.discard, self.key)
+        with mock.patch.object(given, "_why", lambda run: ("", "")):   # a plugin's own version() has hidden nothing
+            self.assertEqual([give(run, f"9 {self.key} 9") for give in (given.answer, given.program_version)], ["9 <redacted> 9"] * 2)
         with mock.patch.object(given, "_why", lambda run: ("not kept: ...", "")):
+            self.assertEqual(given.answer(run, "x" * 300 + " the token has expired\nmore"), "token has expired (the rest is not kept: ...)")   # doctor's verdict needs it
             self.assertEqual(given.answer(run, "identity check failed (exit 3): oh-no"), "identity check failed (exit 3): not kept: ...")
             self.assertEqual([given.program_version(run, text) for text in ("2.1.4 (Claude Code)", "git version 2.40.1", "key Zq7.1.2", "unavailable (exit 1)")],
                              ["2.1.4 (the rest is not kept)", "2.40.1 (the rest is not kept)", "not kept: ...", "unavailable (exit 1)"])
