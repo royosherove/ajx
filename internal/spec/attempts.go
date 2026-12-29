@@ -3,11 +3,14 @@ package spec
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
 )
+
+var archives = regexp.MustCompile(`^(?:workspace(?:\..*)?|harness-config|agent-home|\.process-.*)$`) // what the archive stage moves in, and a process record in the making
 
 // AttemptsIn names the attempts in the output folder, sorted: the folders in runs/, or links to one, without those of the person
 // (notes, exp-r1, .idea). Everything that lists runs/ asks here. sp is the trial, nil: the one that the folder has on record.
@@ -45,7 +48,7 @@ func ofPerson(out string, sp M, id string) bool {
 		if name == ".gitignore" {
 			return util.IgnoreMarked(dir)
 		}
-		return name == "workspace" || begins.MatchString(name) || noNote.MatchString(name) || holdsSignIns.MatchString("/"+name) || strings.HasSuffix(name, ".process.json")
+		return archives.MatchString(name) || takesAway.MatchString(name) || begins.MatchString(name) || noNote.MatchString(name) || holdsSignIns.MatchString("/"+name) || strings.HasSuffix(name, ".process.json")
 	}) && !slices.Contains(ReportsLeft(out), id) && !slices.Contains(util.List(util.ReadMap(out + "/matrix-plan.json")["order"]), any(id)) && !InPlan(out, sp, id)
 }
 

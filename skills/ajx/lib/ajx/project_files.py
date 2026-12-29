@@ -39,9 +39,10 @@ MAX_NAMES = 100
 # what comes and goes while ajx works.
 MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml")
 MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
-PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
+PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
 BEGINS = re.compile(r"state\.json\..*tmp", re.S)   # all that the folder of an attempt holds before its state
+TAKES_AWAY = re.compile(r"\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*)", re.S)   # ajx, when an attempt ends, also another one at work
 # ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
 NO_NOTE = re.compile(r"(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|\Z)")
 MANY_MORE = 5000   # files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
@@ -206,7 +207,7 @@ def look(spec, repos=False, only=""):
     def below_attempt(path, name):
         """The files in the folder of an attempt that are not of OWN_FILES."""
         for top in listed(path, name):   # the workspace, for one
-            if top in kept_reports.OWN_FILES or kept_reports.HOLDS_SIGN_INS.fullmatch(top) or top.endswith(".process.json"):   # the last says what runs now
+            if top in kept_reports.OWN_FILES or kept_reports.HOLDS_SIGN_INS.fullmatch(top) or top.endswith(".process.json") or TAKES_AWAY.fullmatch(top):   # the third says what runs now
                 continue
             below = ((at, names) for at, _, names in os.walk(f"{path}/{top}")) if os.path.isdir(f"{path}/{top}") and not os.path.islink(f"{path}/{top}") else [(path, [top])]
             for at in (f"{at}/{one}" for at, names in below for one in names):

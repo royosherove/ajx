@@ -559,7 +559,23 @@ func (c *keptCopy) run() (err error) {
 	c.links = true
 	for _, name := range util.SortedKeys(c.look.reports) {
 		if state := c.look.reports[name]; state != noCopy && c.k.have[[2]string{name, state}] == "" {
+			said := len(c.left)
 			now, fits, err := c.put(name, false)
+			for try := 0; now == "" && fits && err == nil; try++ { // another ajx can write it anew just now
+				st, gone := os.Lstat(c.look.Folder + "/" + name)
+				if gone != nil || fileState(st) == state {
+					break
+				} else if c.left = c.left[:said]; try == 5 {
+					delete(c.look.reports, name) // that one sees to it
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+				state = fileState(st)
+				now, fits, err = c.put(name, false)
+			}
+			if c.look.reports[name] == "" {
+				continue
+			}
 			if err != nil {
 				return err
 			} else if !fits {

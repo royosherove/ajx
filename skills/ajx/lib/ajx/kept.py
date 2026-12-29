@@ -385,7 +385,23 @@ class _Copy:
             self.links = True
             for name, state in sorted(look.reports.items(), key=lambda item: os.fsencode(item[0])):
                 if state != NO_COPY and (name, state) not in have:
+                    said = len(self.left)
                     now, fits = self._put(name, False)
+                    for wait in range(6):   # another ajx can write it anew just now
+                        there = ""
+                        with suppress(OSError):
+                            there = state_of(os.lstat(f"{look.folder}/{name}"))
+                        if now or not fits or there in ("", state):
+                            break
+                        del self.left[said:]
+                        if wait == 5:
+                            del look.reports[name]   # that one sees to it
+                            break
+                        time.sleep(0.005)
+                        state = there
+                        now, fits = self._put(name, False)
+                    if name not in look.reports:
+                        continue
                     self.left += [] if fits else [(_size(state), name)]
                     if now or os.path.lexists(f"{look.folder}/{name}"):
                         look.reports[name] = now or NO_COPY

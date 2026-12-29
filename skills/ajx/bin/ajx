@@ -1873,13 +1873,13 @@ TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "u
 
 def _lost_outside(spec):
     """The error with which a run would end after its workers were paid: a folder outside the plan is an attempt without its
-    state. Of one in the plan the runner says it."""
+    state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first."""
     out = Path(spec["trial"]["output_dir"])
     for run in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
         try:
             _run_state(run, spec)
         except specmod.SpecError:
-            if not specmod.in_plan(out, spec, run.name) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # the runner says that first
+            if not specmod.in_plan(out, spec, run.name) and run.name not in kept_reports.left(out) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # the runner says that first
                 raise
 
 
