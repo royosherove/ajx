@@ -649,7 +649,7 @@ def killed_elsewhere(trial, here):
 
 def attempts_of(out):
     """The attempts in out, also those whose reports are gone and that ajx still has: [(name, folder)]."""
-    names = {path.name for place in (out, kept_reports.place(out)) for path in Path(place).glob("runs/*") if path.is_dir()}
+    names = {*kept_reports.left(out), *(path.name for path in Path(out).glob("runs/*") if path.is_dir())}
     return [(name, state_folder(out, name)) for name in sorted(names)]
 
 

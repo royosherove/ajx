@@ -252,7 +252,7 @@ func TestWordsBelowTheChecksInADigest(t *testing.T) {
 	if said := run("a-r2"); strings.Contains(said, "digest.md") {
 		t.Fatal(said)
 	}
-	k.sh("sed -i.b '/^## Reporter verification/a flaky, see ticket 7' " + digest + " && rm " + digest + ".b")
+	k.sh("sed -i.b 's/^Result: /flaky, see ticket 7: &/' " + digest + " && rm " + digest + ".b")
 	if said := run("a-r3"); strings.Count(said, "NOTE digest.md of a-r1 changed after ajx had a copy: ") != 1 {
 		t.Fatal(said)
 	}

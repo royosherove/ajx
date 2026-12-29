@@ -58,17 +58,29 @@ def _ended(out):
     return os.path.lexists(f"{place(out)}/ended")
 
 
+def _after_kill(out):
+    """And one before it was."""
+    with suppress(OSError):
+        return os.path.getsize(f"{place(out)}/ended") > 0
+    return False
+
+
+def over(out):
+    """That one ended, and nothing of what it left has to come back. Then the plan and the record in the output folder are as the person left them, too."""
+    return _ended(out) and not left(out)
+
+
 def _settled(out, name):
     """Since that end the folder of this attempt is the person's own affair. Either it still tells of the owed cleanup itself, and what is deleted or
     changed there is meant so. Or the attempt is gone, and its cleanup had run to its end: that it failed was told, and who works on a [[teardown]]
-    deletes the reports to begin anew."""
+    deletes the reports to begin anew. Not after a kill: there `ajx status` goes on naming the cleanup."""
     copy, there = f"{place(out)}/runs/{name}", f"{kept.store(out).runs()}/{name}"
     if not _ended(out):
         return False
     if os.path.lexists(f"{there}/state.json"):
         return not other_reports(there, copy)
     teardown = _record(f"{copy}/state.json").get("teardown")
-    return (nothing_began(os.listdir(there) if os.path.isdir(there) else ()) and isinstance(teardown, dict) and not teardown.get("held_back")
+    return (nothing_began(os.listdir(there) if os.path.isdir(there) else ()) and not _after_kill(out) and isinstance(teardown, dict) and not teardown.get("held_back")
             and teardown.get("status") in ("failed", "auth_errors"))
 
 
@@ -206,18 +218,20 @@ class Reports:
         self.looked = self.ended = False   # the run has seen to it, and for the last time
         self.again = False   # something came back at the last look
         self.owed = lambda name: False   # this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
+        self.killed = False  # an ajx before this one was killed, and what it owes is not done: a cleanup that fails since then is not forgotten with the folder
         self.begun = False   # this run has kept what was there before its first command
         self.first = []      # the folders in runs/ that held something then
         self.known = set()   # attempts of which this process knows each file that is their own
         self.came = set()    # the attempts of which something came back before the end
         if bring and os.path.isdir(place(out)):   # an ajx before this one was killed, or left them for what is owed
+            self.killed = not _ended(out) or _after_kill(out)
             with suppress(OSError):   # what a person wrote in a page can be in the copy alone
                 for name in os.listdir(f"{place(out)}/runs"):
                     if not _settled(out, name):
                         self.ids = sorted({*self.ids, name}, key=os.fsencode)
                     elif not os.path.lexists(f"{self.kept.runs()}/{name}/state.json"):
                         kept._drop(f"{place(out)}/runs/{name}")   # it is made anew
-            if self.ids or not _ended(out):
+            if not over(out):
                 self.back, *_ = self._bring()   # the second names stay: this run can be refused
             with suppress(OSError):
                 if not _ended(out):
@@ -490,7 +504,7 @@ class Reports:
                 self.drop()
             else:
                 with suppress(OSError):
-                    Path(f"{self.kept.dir}/reports/ended").touch(0o600)
+                    Path(f"{self.kept.dir}/reports/ended").write_text("after a kill" if self.killed else "")
                 for name in done:   # a person who deletes one of these means it
                     kept._drop(f"{runs}/{name}")
         return sorted({*back, *self.came}, key=os.fsencode), gone

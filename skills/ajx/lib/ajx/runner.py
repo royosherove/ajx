@@ -6070,6 +6070,7 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, re
     cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
     if not cut:
         return None
+    reports.killed = True   # whatever could be read of the copy
     for run in cut:
         run.ends_only, run.cleaned_by_hand, run.reports = True, cleaned_by_hand, reports   # else what comes back later says that it still runs
     try:

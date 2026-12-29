@@ -825,7 +825,7 @@ class KeptTests(unittest.TestCase):
         (at / "digest.md").write_text(fresh)   # as `ajx report` writes it
         self.reports_trial("rm @/runs/a-r1/digest.md; cp was @/runs/a-r1/digest.md", 3)
         self.assertNotIn("digest.md", run("a-r2"))
-        self.sh(f"sed -i.b '/^## Reporter verification/a flaky, see ticket 7' {at}/digest.md && rm {at}/digest.md.b")
+        self.sh(f"sed -i.b 's/^Result: /flaky, see ticket 7: &/' {at}/digest.md && rm {at}/digest.md.b")
         said = run("a-r3")
         self.assertEqual(said.count("NOTE digest.md of a-r1 changed after ajx had a copy: "), 1, said)
         self.sh(f"grep -q 'see ticket 7' {self.out}/replaced/a-r1-*/digest.md")

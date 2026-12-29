@@ -334,7 +334,7 @@ func KilledElsewhere(trial, here string) []string {
 
 // AttemptsOf are the attempts in out, also those whose reports are gone and that ajx still has.
 func AttemptsOf(out string) (ids []string) {
-	for _, path := range append(util.GlobIn(out, "runs/*/"), util.GlobIn(spec.KeptFor(out).Reports(), "runs/*/")...) {
+	for _, path := range append(util.GlobIn(out, "runs/*/"), spec.ReportsLeft(out)...) {
 		ids = append(ids, filepath.Base(path))
 	}
 	slices.Sort(ids)

@@ -29,11 +29,12 @@ type Reports struct {
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 
-	Again bool              // something came back at the last look
-	begun bool              // this run has kept what was there before its first command
-	first []string          // the folders in runs/ that held something then
-	known map[string]bool   // attempts of which this process knows each file that is their own
-	Owed  func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
+	Again  bool              // something came back at the last look
+	Killed bool              // an ajx before this one was killed, and what it owes is not done: a cleanup that fails since then is not forgotten with the folder
+	begun  bool              // this run has kept what was there before its first command
+	first  []string          // the folders in runs/ that held something then
+	known  map[string]bool   // attempts of which this process knows each file that is their own
+	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
@@ -49,6 +50,7 @@ var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "inp
 func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 	r = &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ids: ReportsLeft(out)}
 	if isDir(r.kept.Reports()) { // an ajx before this one was killed, or left them for what is owed
+		r.Killed = !r.kept.ended() || r.kept.afterKill()
 		runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
 		for _, e := range runs { // what a person wrote in a page can be in the copy alone
 			if !r.kept.settled(e.Name()) {
@@ -57,7 +59,7 @@ func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 				dropKept(r.kept.Reports() + "/runs/" + e.Name()) // it is made anew
 			}
 		}
-		if len(r.ids) > 0 || !r.kept.ended() {
+		if !r.kept.over() {
 			back, _, _ = r.bring() // the second names stay: this run can be refused
 		}
 		if data, err := os.ReadFile(r.kept.Reports() + "/first"); err == nil && !r.kept.ended() {
@@ -93,9 +95,18 @@ func ReportsLeft(out string) (ids []string) {
 // ended: the last ajx was not killed. What it left here is for a cleanup that is owed.
 func (k *Kept) ended() bool { return lexistsThere(k.Reports() + "/ended") }
 
+// afterKill: and one before it was.
+func (k *Kept) afterKill() bool {
+	data, _ := os.ReadFile(k.Reports() + "/ended")
+	return len(data) > 0
+}
+
+// over: that one ended, and nothing of what it left has to come back. Then the plan and the record in the output folder are as the person left them, too.
+func (k *Kept) over() bool { return k.ended() && len(ReportsLeft(k.out)) == 0 }
+
 // settled: since that end the folder of this attempt is the person's own affair. Either it still tells of the owed cleanup itself, and what is
 // deleted or changed there is meant so. Or the attempt is gone, and its cleanup had run to its end: that it failed was told, and who works on a
-// [[teardown]] deletes the reports to begin anew.
+// [[teardown]] deletes the reports to begin anew. Not after a kill: there `ajx status` goes on naming the cleanup.
 func (k *Kept) settled(id string) bool {
 	copied, there := k.Reports()+"/runs/"+id, k.at(id)
 	if !k.ended() {
@@ -105,7 +116,7 @@ func (k *Kept) settled(id string) bool {
 	}
 	in, _ := os.ReadDir(there)
 	how := util.MapOr(util.ReadMap(copied + "/state.json")["teardown"])
-	return NothingBegan(in) && how["held_back"] == nil && (how["status"] == "failed" || how["status"] == "auth_errors")
+	return NothingBegan(in) && !k.afterKill() && how["held_back"] == nil && (how["status"] == "failed" || how["status"] == "auth_errors")
 }
 
 // reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
@@ -646,7 +657,7 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 		if len(done) == len(runs) {
 			r.Drop()
 		} else {
-			_ = os.WriteFile(r.kept.Reports()+"/ended", nil, 0o600)
+			_ = os.WriteFile(r.kept.Reports()+"/ended", []byte(map[bool]string{true: "after a kill"}[r.Killed]), 0o600)
 			for _, e := range done { // a person who deletes one of these means it
 				dropKept(r.kept.Reports() + "/runs/" + e.Name())
 			}
