@@ -193,12 +193,18 @@ def _setup_texts(spec):
     return "".join(f"{one.get('run') or ''}\n" for one in spec["setup"])
 
 
-_AGENT_CALL = re.compile(r"\b(claude|gemini)\b[^\n;|&]*?[\s\"'](?:-p|--print|--prompt)\b", re.A)
+_AGENT_NAMED = re.compile(r"(?:^|[^\w./@-]|bin/|@anthropic-ai/|@google/)(claude|gemini)(?:[-_](?:code|cli|agent[-_]sdk))?(?:[^\w./@-]|\Z)", re.A)
+
+
+def _key_gone(name, text):
+    """The text itself takes this variable away, or gives it a value."""
+    return _has(rf"\benv -i\b|(?:-u|--unset)[ =]?{name}\b|\bunset\b[^\n;&|]*\b{name}\b|\b{name}=", text)
 
 
 def agent_call_notes(spec, plan):
-    """A command starts the cell's agent itself, and gets a key that the sign-in type keeps from the worker: that call is paid with it.
-    shortcut: one in a file that ajx does not follow (package.json, a program) is not seen; environments.md says it for all."""
+    """A command names the cell's agent, and gets a key that the sign-in type keeps from the worker: a call that it makes is paid with it. Whether
+    it starts one, no pattern can tell for sure, so the line says "if". shortcut: a name in a file that ajx does not follow (package.json, a program)
+    is not seen; environments.md says it for all."""
     root, texts, cells = os.path.realpath(spec["task"].get("fixture_dir") or "."), [], {}
     for cmd in (cmd for kind in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(kind) or ()):
         run = cmd.get("run") or ""
@@ -209,12 +215,12 @@ def agent_call_notes(spec, plan):
         auth = specmod.auth_for(spec, cell)
         env = specmod.worker_env(spec, cell, auth)
         for text in texts:
-            call = _AGENT_CALL.search(text)
-            names = [name for name in payers.for_commands_alone(auth, env, ()) if name not in text]   # else it says itself what it does with that one
-            if not call or not names or payers.agent_of(auth) != {"claude": "claude-code", "gemini": "gemini-cli"}[call[1]]:
+            names = [name for name in payers.for_commands_alone(auth, env, ()) if not _key_gone(name, text)]
+            program = {"claude-code": "claude", "gemini-cli": "gemini"}.get(payers.agent_of(auth))
+            if not names or program not in _AGENT_NAMED.findall(text):
                 continue
-            cells.setdefault(f"a command of the trial starts `{call[1]}` and gets {', '.join(names)} from your shell, which auth {auth.profile} keeps from the worker: that call can be paid with it. "
-                             f"To keep it on your sign-in, write `env -u {' -u '.join(names)}` before `{call[1]}` there", {})[cell["id"]] = True
+            cells.setdefault(f"a command of the trial names `{program}`. If it starts it, that call gets {', '.join(names)} of your shell, which auth {auth.profile} keeps from the worker, and can be paid with it. "
+                             f"To keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]
 
 

@@ -419,10 +419,17 @@ func ownSettings(sp M, plan []PlanItem) []string {
 	return nil
 }
 
-var agentCall = regexp.MustCompile(`\b(claude|gemini)\b[^\n;|&]*?[\s"'](?:-p|--print|--prompt)\b`)
+var (
+	agentNamed = regexp.MustCompile("(?:^|[^\\w./@-]|bin/|@anthropic-ai/|@google/)(claude|gemini)(?:[-_](?:code|cli|agent[-_]sdk))?(?:[^\\w./@-]|$)")
+	// keyGone: the text itself takes this variable away, or gives it a value.
+	keyGone = func(name string) *regexp.Regexp {
+		return regexp.MustCompile(`\benv -i\b|(?:-u|--unset)[ =]?` + name + `\b|\bunset\b[^\n;&|]*\b` + name + `\b|\b` + name + `=`)
+	}
+)
 
-// AgentCallNotes: a command starts the cell's agent itself, and gets a key that the sign-in type keeps from the worker: that call is paid with it.
-// shortcut: one in a file that ajx does not follow (package.json, a program) is not seen; environments.md says it for all.
+// AgentCallNotes: a command names the cell's agent, and gets a key that the sign-in type keeps from the worker: a call that it makes is paid
+// with it. Whether it starts one, no pattern can tell for sure, so the line says "if".
+// shortcut: a name in a file that ajx does not follow (package.json, a program) is not seen; environments.md says it for all.
 func AgentCallNotes(sp M, plan []PlanItem) (out []string) {
 	cells, order, texts := map[string][]string{}, []string{}, []string{}
 	for _, kind := range []string{"setup", "preflight", "verify", "teardown"} {
@@ -442,13 +449,13 @@ func AgentCallNotes(sp M, plan []PlanItem) (out []string) {
 		}
 		env := WorkerEnv(sp, item.Cell, auth)
 		for _, text := range texts {
-			m := agentCall.FindStringSubmatch(text)
-			names := slices.DeleteFunc(plugin.ForCommandsAlone(auth, env, nil), func(name string) bool { return strings.Contains(text, name) }) // it says itself what it does with that one
-			if m == nil || len(names) == 0 || plugin.AgentOf(auth) != map[string]string{"claude": "claude-code", "gemini": "gemini-cli"}[m[1]] {
+			names := slices.DeleteFunc(plugin.ForCommandsAlone(auth, env, nil), func(name string) bool { return keyGone(name).MatchString(text) })
+			program := map[string]string{"claude-code": "claude", "gemini-cli": "gemini"}[plugin.AgentOf(auth)]
+			if len(names) == 0 || !slices.ContainsFunc(agentNamed.FindAllStringSubmatch(text, -1), func(m []string) bool { return m[1] == program }) {
 				continue
 			}
-			said := fmt.Sprintf("a command of the trial starts `%s` and gets %s from your shell, which auth %s keeps from the worker: that call can be paid with it. "+
-				"To keep it on your sign-in, write `env -u %s` before `%s` there", m[1], strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "), m[1])
+			said := fmt.Sprintf("a command of the trial names `%s`. If it starts it, that call gets %s of your shell, which auth %s keeps from the worker, and can be paid with it. "+
+				"To keep it on your sign-in, write `env -u %s` before it", program, strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "))
 			if cells[said] == nil {
 				order = append(order, said)
 			}

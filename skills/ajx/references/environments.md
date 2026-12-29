@@ -363,8 +363,8 @@ without. Setup, preflight, checks and cleanup still get it, so a product that ca
 | `auth` with `cursor-login` or `github-login` | `CURSOR_API_KEY`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` |
 
 - **A command of yours that starts the agent itself**, such as a check with `claude -p`, gets the key too, and then that call is paid with it and not with
-  the sign-in of the trial. Write `env -u ANTHROPIC_API_KEY claude -p ...` there to keep it on your plan. `validate`, `doctor` and `run` say so when they
-  see `claude -p` or `gemini -p` in a command or in a script that it runs; in `package.json` or a program they do not see it.
+  the sign-in of the trial. Write `env -u ANTHROPIC_API_KEY claude -p ...` there to keep it on your plan. `validate`, `doctor` and `run` say so when
+  a command, or a script that it runs, names the agent's program; in `package.json` or a program they do not see it.
 - **To keep one from the commands too**, write it under `unset` in the `[auth.*]` table: `unset = ["ANTHROPIC_API_KEY"]`.
 - **An `[environments.*]` profile** gives nothing of your shell to the commands: hand the key over under another name, as `TASK_ANTHROPIC_API_KEY` below.
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or

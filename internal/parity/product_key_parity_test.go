@@ -136,7 +136,7 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 				if code != 0 || string(ran) != "preflight\nsetup\nverify\nteardown\n" || strings.Contains(out, "when this attempt began") {
 					t.Errorf("run: exit %d, ran %q\n%s", code, ran, out)
 				}
-				if strings.Contains(out, "a command of the trial starts") {
+				if strings.Contains(out, "a command of the trial names") {
 					t.Errorf("a note for no agent call\n%s", out)
 				}
 				lines, _ := os.ReadFile(at("rec"))
@@ -176,8 +176,8 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 
 // TestParityACommandThatStartsTheAgentIsNamed: a check that asks the agent itself is paid with that key from now on, which is said before anything starts.
 func TestParityACommandThatStartsTheAgentIsNamed(t *testing.T) {
-	const says = "NOTE cell c: a command of the trial starts `claude` and gets ANTHROPIC_API_KEY from your shell, which auth claude-subscription keeps from the worker: that call can be paid with it. " +
-		"To keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before `claude` there\n"
+	const says = "NOTE cell c: a command of the trial names `claude`. If it starts it, that call gets ANTHROPIC_API_KEY of your shell, which auth claude-subscription keeps from the worker, and can be paid with it. " +
+		"To keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it\n"
 	for _, c := range []struct {
 		check, script, auth string
 		said                bool
@@ -185,7 +185,15 @@ func TestParityACommandThatStartsTheAgentIsNamed(t *testing.T) {
 		{check: "claude -p 'is it good?' | grep -q yes", said: true},
 		{check: "timeout 60 claude --model x --print hi", said: true},
 		{check: "sh judge.sh", script: "#!/bin/sh\n# asks\nclaude -p hi\n", said: true},
+		{check: "sh judge.sh", script: "claude \\\n  --model x \\\n  -p 'judge it'\n", said: true},
+		{check: "gemini -p draw > a.txt; claude -p 'judge a'", said: true},
+		{check: "C=claude; $C -p x", said: true},
+		{check: "test -n $ANTHROPIC_API_KEY && ~/.local/bin/claude -p x", said: true},
+		{check: "npx @anthropic-ai/claude-code -p x", said: true},
+		{check: "python3 judge.py", script: "from claude_agent_sdk import query\n", said: true},
 		{check: "env -u ANTHROPIC_API_KEY claude -p hi"},
+		{check: "ANTHROPIC_API_KEY= claude -p hi"},
+		{check: "ssh claude@host -p 22 true; test -f .claude/x -o -f claude.md"},
 		{check: "sh judge.sh", script: "unset ANTHROPIC_API_KEY\nclaude -p hi\n"},
 		{check: "sh judge.sh", script: "# claude -p hi\ntrue\n"},
 		{check: "test -d docs/claude && mkdir -p x"},
@@ -204,6 +212,7 @@ func TestParityACommandThatStartsTheAgentIsNamed(t *testing.T) {
 			auth = "claude-subscription"
 		}
 		write("p/judge.sh", c.script)
+		write("p/judge.py", c.script)
 		write("task-prompt.md", "x\n")
 		write("bin/claude", "#!/bin/sh\necho 9.9.9\n")
 		write("trial.toml", "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \""+dir+"/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\nfixture_dir = \"p\"\n[[verify]]\nname = \"v\"\nrun = \"\"\""+c.check+"\"\"\"\n"+
@@ -213,7 +222,7 @@ func TestParityACommandThatStartsTheAgentIsNamed(t *testing.T) {
 				cmd := exec.Command(argv[0], append(append(argv[1:], args[0], filepath.Join(dir, "trial.toml")), args[1:]...)...)
 				cmd.Env = append(env(), "HOME="+dir+"/home", "PATH="+dir+"/bin:"+os.Getenv("PATH"), "ANTHROPIC_API_KEY=made-up-value")
 				out, _ := cmd.CombinedOutput()
-				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "a command of the trial starts") {
+				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "a command of the trial names") {
 					t.Errorf("%s %v %q: said %d times\n%s", argv[0], args, c.check, n, out)
 				}
 			}

@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402  (no test starts a real agent program)
-from ajx import other_shell, runner  # noqa: E402
+from ajx import other_shell, payers, runner  # noqa: E402
 from ajx.builtin.gemini_cli import GeminiLogin  # noqa: E402
 
 DESK = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "PATH": _guard.system_path(), "USER": "me", "LANG": "C", "TERM": "xterm", "EDITOR": "vi", "DISPLAY": ":0", "http_proxy": "http://proxy:3128"}
@@ -135,6 +135,13 @@ class OtherShellTest(unittest.TestCase):
         self.assertEqual(asks({}, {"GOOGLE_API_KEY": "1"}), {"GOOGLE_API_KEY": "is set, and was not when this attempt began"})
         self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "1"}, older=True), {})   # an older ajx kept no mark of it: nothing untrue is asked
         self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}, unset=["GOOGLE_*"]), {})   # no command gets it
+
+        class Lets(GeminiLogin):   # a plugin's own, which lets the agent have it
+            def unset(self):
+                return [name for name in super().unset() if name != "GOOGLE_API_KEY"]
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "1", "GEMINI_API_KEY": "1"}, clear=True):
+            self.assertEqual(payers.for_commands_alone(GeminiLogin({}), {}, ()), ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+            self.assertEqual(payers.for_commands_alone(Lets({}), {}, ()), ["GEMINI_API_KEY"])
 
     def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
         run = self.attempt({}, (), "make reset")
