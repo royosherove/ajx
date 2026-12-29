@@ -1945,7 +1945,7 @@ def _special(path):
 def left_out_notes(spec):
     """One line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to, and
     outside_links.hook_notes. First util.taken_by_git."""
-    found, shared, taken = [], {}, [line for line in (taken_by_git(spec["trial"]["output_dir"]),) if line]
+    found, shared, taken = [], {}, [line for line in (taken_by_git(spec["trial"]["output_dir"], [f"runs/{cell['id']}-r999" for cell in spec["cells"]]),) if line]
     try:
         fixture_filter(spec, special=found, shared=shared)
     except SpecError:

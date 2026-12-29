@@ -1617,9 +1617,10 @@ _IGNORE_LOCK = threading.Lock()
 
 def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     """Make a folder of ajx's own, and have git leave it out. A folder that was there already stays as it is, unless
-    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, one that git tracks
-    comes back as it was, and where a person chose that git takes the attempts there is none (taken_by_git). `top`: the output
-    folder it lies in; the choice made for that one counts. `siblings`: it is an output folder, with a choice of its own. Returns what a person should hear, or ""."""
+    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, that of an output
+    folder comes back from git as it was, and where a person chose that git takes the attempts there is none (taken_by_git).
+    `top`: the output folder it lies in; the choice made for that one counts. `siblings`: it is an output folder, with a
+    choice of its own. Returns what a person should hear, or ""."""
     folder, made = Path(folder), False
     folder.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1628,24 +1629,24 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     except FileExistsError:
         if not folder.is_dir():
             raise
-    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _closed(top):
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _closed(top) and not _in_git(top):
         return ""
-    if (top or siblings) and taken_by_git(top or folder):
+    own = IGNORE_ALL.encode("ascii")
+    text = _in_git(folder) if siblings and not top else None   # somebody deleted the folder
+    if text is None and (top or siblings) and taken_by_git(top or folder, [os.path.relpath(folder, top)] if top else ["runs/new"]):
         return ""   # said before a start
-    theirs = _git(folder, "show", ":./.gitignore") if in_repository(folder) else None   # somebody deleted the folder
-    text = theirs.stdout if theirs and theirs.returncode == 0 else IGNORE_ALL.encode("ascii")
     try:
         fh = open(folder / ".gitignore", "xb")
     except FileExistsError:   # another ajx was faster
         return ""
     try:
         with fh:
-            fh.write(text)
+            fh.write(own if text is None else text)
     except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
         (folder / ".gitignore").unlink()
         raise
     return (f"git leaves {folder} out, as reports can hold secrets. To commit them, see the .gitignore in it"
-            if theirs and text == IGNORE_ALL.encode("ascii") else "")
+            if text in (None, own) and in_repository(folder) else "")
 
 
 def own_output(out):
@@ -1655,27 +1656,34 @@ def own_output(out):
     return own_folder(out, ours=place.name == "ajx-reports" and not os.path.lexists(place / ".git"), siblings=True)
 
 
-def taken_by_git(out):
-    """One line when `git add` takes the attempts that a run would now make in this output folder, or ""."""
+def taken_by_git(out, folders):
+    """One line when `git add` takes something of these folders, which a run would now make in this output folder, or ""."""
     top = Path(os.path.realpath(out))
     if _closed(top) or not in_repository(top):
         return ""
     if ignore_marked(top):
         why = "the .gitignore in it lets them in"
+    elif not os.path.lexists(top / ".gitignore") and (theirs := _in_git(top)):   # it comes back, with its rules
+        if not theirs.startswith(_IGNORE_MARK.encode()) or any(line.strip() and not line.startswith(b"#") for line in theirs.splitlines()):
+            return ""
+        why = "the .gitignore that git has for it lets them in"
     elif _tracked_by_git(top):
         why = "earlier ones in it or beside it are committed"
     else:
         return ""   # own_folder closes each of them, and so where a rule leaves all of it out: that rule can go
     there = _nearest(top)
-    asked = _git(there, "check-ignore", "--no-index", "--", *(str(top / "runs" / "new" / name) for name in _KEPT))
-    if asked and asked.returncode == 0 and len(asked.stdout.splitlines()) == len(_KEPT):   # no answer: the choice stands
+    paths = [str(top / folder / name) for folder in folders for name in _KEPT]
+    asked = _git(there, "check-ignore", "--no-index", "--", *paths)
+    if asked and asked.returncode == 0 and len(asked.stdout.splitlines()) == len(paths):   # no answer: the choice stands
         return ""
     make = "" if there == top else f"mkdir -p {shlex.quote(str(out))} && "
     return (f"`git add` takes the reports of new attempts in {out}, as {why}. They can hold secrets, such as what the agent printed. To keep new ones "
             f"out of git, type: {make}printf '\\n/runs/\\n/synthesis/\\n/share/\\n' >> {shlex.quote(f'{out}/.gitignore')}")
 
 
-_KEPT = ("execute.raw.jsonl", "execute.stderr.txt", "final-message.txt", "state.json", "digest.md", "report.html")   # of an attempt: one kind can be ignored
+# Files of an attempt and beside it: a rule can leave out some kinds of them.
+_KEPT = tuple("""execute.raw.jsonl execute.stderr.txt final-message.txt state.json run.json verify.json telemetry.execute.json asks.json
+    asks.md digest.md journey.md report.html pretty-journey.html clusters.json""".split())
 
 
 def _closed(folder):
@@ -1684,6 +1692,16 @@ def _closed(folder):
         return (Path(folder) / ".gitignore").read_bytes() == IGNORE_ALL.encode("ascii")
     except OSError:
         return False
+
+
+def _in_git(folder):
+    """What git has as the .gitignore of the folder, there or not; None: nothing."""
+    top = Path(os.path.realpath(folder))
+    if not in_repository(top.parent):
+        return None
+    there = _nearest(top)
+    shown = _git(there, "show", f":./{(top / '.gitignore').relative_to(there)}")
+    return shown.stdout if shown and shown.returncode == 0 else None
 
 
 def agent_folders(root, folders):

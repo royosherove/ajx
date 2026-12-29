@@ -26,6 +26,7 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 	secret := "made-up" + "-value-" + "0001"
 	// An attempt of an ajx that wrote no .gitignore, committed, and one more to come.
 	committed := "($AJX run trial.toml --no-synthesis || true) && find ajx-reports -name .gitignore -delete && sed -i.old 's/^repetitions = 1/repetitions = 2/' trial.toml && rm trial.toml.old && git add -A && $COMMIT"
+	opened := "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old"
 	closed := `eval "$($AJX validate trial.toml 2>&1 | sed -n 's/^.*out of git, type: //p')" && grep -q runs ajx-reports/p/t/.gitignore`
 	for _, c := range []struct {
 		name, slow string
@@ -33,9 +34,10 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		before     string // what a person did before the run
 		workspace  string
 		more       []string
-		open       bool // the person chose to have git take the reports
-		ours       bool // ajx made the output folder
-		pages      bool // git tracks pages of ajx in it, and the first attempt
+		open       bool   // the person chose to have git take the reports
+		takes      string // when only that file of each attempt
+		ours       bool   // ajx made the output folder
+		pages      bool   // git tracks pages of ajx in it, and the first attempt
 	}{
 		{name: "a run"},
 		{name: "a stop", slow: "stop"},
@@ -54,11 +56,14 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		{name: "tracked attempts", open: true, before: committed},
 		{name: "tracked attempts and a rule for the raw output", open: true, before: committed + " && echo '*.jsonl' >> .git/info/exclude"},
 		{name: "tracked attempts without the plan", open: true, before: committed + " && git rm -q --cached ajx-reports/p/t/matrix-plan.json && $COMMIT"},
-		{name: "opened and deleted", open: true, before: "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old && git add -A && $COMMIT && rm -r ajx-reports"},
+		{name: "opened and deleted", open: true, before: opened + " && git add -A && $COMMIT && rm -r ajx-reports"},
+		{name: "opened for one file of each", open: true, takes: "run.json", before: opened + ` && printf '/runs/*/*\n!/runs/*/run.json\n' >> ajx-reports/p/t/.gitignore`},
+		{name: "opened for one cell", open: true, before: opened + ` && printf '/runs/*\n!/runs/c-*\n' >> ajx-reports/p/t/.gitignore`},
+		{name: "opened and closed again by hand", before: opened + " && git add -A && $COMMIT && echo '*' >> ajx-reports/p/t/.gitignore", pages: true},
 		{name: "tracked attempts beside it", open: true, before: "mkdir -p ajx-reports/p/t0/runs/c-r1 && echo {} | tee ajx-reports/p/t0/matrix-plan.json ajx-reports/p/t0/runs/c-r1/run.json > ajx-reports/p/t0/runs/c-r1/state.json && git add . && $COMMIT"},
 		{name: "tracked attempts that were deleted", open: true, before: committed + " && rm -r ajx-reports"},
 		{name: "tracked attempts that were deleted and closed as ajx says", pages: true, before: committed + " && rm -r ajx-reports && " + closed},
-		{name: "opened as artifacts.md says", open: true, before: "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old"},
+		{name: "opened as artifacts.md says", open: true, before: opened},
 		{name: "tracked attempts and closed as ajx says", pages: true, before: committed + " && " + closed},
 	} {
 		for _, which := range []string{"py", "go"} {
@@ -206,12 +211,12 @@ environment = "dev"
 					t.Errorf("git takes the attempts: %v. ajx said before the start:\n%s", c.open, said.String())
 				}
 				if c.pages { // what the person typed can be gone again, and is in no commit
-					shell("git clean -fdq")
+					shell("git clean -fdq && git checkout -q .")
 				}
 				shell("git add .")
 				staged := shell("git diff --cached --name-only")
 				if c.open {
-					if !strings.Contains(staged, "ajx-reports/p/t/index.html") || !strings.Contains(staged, "/state.json") {
+					if !strings.Contains(staged, "ajx-reports/p/t/index.html") || !strings.Contains(staged, "/"+util.OrStr(c.takes, "state.json")) || c.takes != "" && strings.Contains(staged, "/state.json") {
 						t.Errorf("a person who commits the reports finds them left out:\n%s\n%s", staged, said.String())
 					}
 					return

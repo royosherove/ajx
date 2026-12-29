@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,8 @@ type OwnFolder struct {
 }
 
 // Make makes folder and has git leave it out. A folder that was there already
-// stays as it is, unless Ours. A .gitignore that is there is never changed, one
-// that git tracks comes back as it was, and where a person chose that git takes
+// stays as it is, unless Ours. A .gitignore that is there is never changed, that
+// of an output folder comes back from git as it was, and where a person chose that git takes
 // the attempts there is none (TakenByGit). It returns what a person should hear,
 // or "".
 func (o OwnFolder) Make(folder string) (string, error) {
@@ -54,19 +55,26 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		}
 	}
 	file := filepath.Join(folder, ".gitignore")
-	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && closed(o.Top) {
+	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && closed(o.Top) && inGit(o.Top) == nil {
 		return "", nil
 	}
-	if (o.Top != "" || o.Siblings) && TakenByGit(OrStr(o.Top, folder)) != "" {
-		return "", nil // said before a start
+	text, said := []byte(nil), ""
+	if o.Top == "" && o.Siblings {
+		text = inGit(folder) // somebody deleted the folder
 	}
-	text, said := []byte(IgnoreAll), ""
-	if InRepository(folder) {
-		if theirs, err := askGit(folder, "show", ":./.gitignore"); err == nil { // somebody deleted the folder
-			text = theirs
-		} else if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.Exited() { // git gave an answer
-			said = fmt.Sprintf("git leaves %s out, as reports can hold secrets. To commit them, see the .gitignore in it", folder)
+	if text == nil {
+		text = []byte(IgnoreAll)
+		top, name := folder, "runs/new"
+		if o.Top != "" {
+			top = o.Top
+			name, _ = filepath.Rel(top, folder)
 		}
+		if (o.Top != "" || o.Siblings) && TakenByGit(top, []string{name}) != "" {
+			return "", nil // said before a start
+		}
+	}
+	if string(text) == IgnoreAll && InRepository(folder) {
+		said = fmt.Sprintf("git leaves %s out, as reports can hold secrets. To commit them, see the .gitignore in it", folder)
 	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) { // another ajx was faster
@@ -92,8 +100,24 @@ func closed(folder string) bool {
 	return err == nil && string(data) == IgnoreAll
 }
 
-// kept are files of an attempt: git can ignore one kind of them.
-var kept = []string{"execute.raw.jsonl", "execute.stderr.txt", "final-message.txt", "state.json", "digest.md", "report.html"}
+// kept are files of an attempt and beside it: a rule can leave out some kinds of them.
+var kept = strings.Fields(`execute.raw.jsonl execute.stderr.txt final-message.txt state.json run.json verify.json telemetry.execute.json asks.json
+	asks.md digest.md journey.md report.html pretty-journey.html clusters.json`)
+
+// inGit is what git has as the .gitignore of the folder, there or not; nil: nothing.
+func inGit(folder string) []byte {
+	top := RealPath(folder)
+	if !InRepository(filepath.Dir(top)) {
+		return nil
+	}
+	there := thereIs(top)
+	name, _ := filepath.Rel(there, filepath.Join(top, ".gitignore"))
+	text, err := askGit(there, "show", ":./"+name)
+	if err != nil {
+		return nil
+	}
+	return append([]byte{}, text...) // an empty one is one
+}
 
 // OwnOutput is Make for an output folder: each command that makes one asks
 // this. A folder that was there already is the person's, unless it is in the
@@ -104,25 +128,39 @@ func OwnOutput(output string) (string, error) {
 	return OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && err != nil, Siblings: true}.Make(output)
 }
 
-// TakenByGit is one line when `git add` takes the attempts that a run would now
-// make in this output folder, or "".
-func TakenByGit(output string) string {
+// TakenByGit is one line when `git add` takes something of these folders, which
+// a run would now make in this output folder, or "".
+func TakenByGit(output string, folders []string) string {
 	top, why := RealPath(output), "the .gitignore in it lets them in"
 	if closed(top) || !InRepository(top) {
 		return ""
 	}
-	if !IgnoreMarked(top) {
-		if !trackedByGit(top) {
-			return "" // Make closes each of them, and so where a rule leaves all of it out: that rule can go
+	var theirs []byte
+	if !exists(filepath.Join(top, ".gitignore")) {
+		theirs = inGit(top)
+	}
+	switch {
+	case IgnoreMarked(top):
+	case len(theirs) > 0: // it comes back, with its rules
+		if !strings.HasPrefix(string(theirs), ignoreMark) || slices.ContainsFunc(strings.Split(string(theirs), "\n"), func(line string) bool {
+			return strings.TrimSpace(line) != "" && line[0] != '#'
+		}) {
+			return ""
 		}
+		why = "the .gitignore that git has for it lets them in"
+	case trackedByGit(top):
 		why = "earlier ones in it or beside it are committed"
+	default:
+		return "" // Make closes each of them, and so where a rule leaves all of it out: that rule can go
 	}
 	there := thereIs(top)
 	ask := []string{"check-ignore", "--no-index", "--"}
-	for _, name := range kept {
-		ask = append(ask, filepath.Join(top, "runs", "new", name))
+	for _, folder := range folders {
+		for _, name := range kept {
+			ask = append(ask, filepath.Join(top, folder, name))
+		}
 	}
-	if ignored, err := askGit(there, ask...); err == nil && bytes.Count(ignored, []byte("\n")) == len(kept) { // no answer: the choice stands
+	if ignored, err := askGit(there, ask...); err == nil && bytes.Count(ignored, []byte("\n")) == len(folders)*len(kept) { // no answer: the choice stands
 		return ""
 	}
 	mkdir := ""
@@ -212,18 +250,18 @@ func trackedByGit(folder string) bool {
 	if parent != there {
 		way = strings.TrimPrefix(strings.TrimPrefix(parent, there), "/") + "/"
 	}
-	plans, attempts := map[string]bool{name: true}, map[[2]string]int{}
+	plans, attempts := map[string]bool{name: true}, map[[2]string]string{}
 	for _, path := range bytes.Split(listed, []byte{0}) {
 		rest, below := strings.CutPrefix(string(path), way)
 		n := strings.Split(rest, "/")
 		if below && len(n) == 2 && n[1] == "matrix-plan.json" {
 			plans[n[0]] = true
 		} else if below && len(n) == 4 && n[1] == "runs" && (n[3] == "state.json" || n[3] == "run.json") {
-			attempts[[2]string{n[0], n[2]}]++
+			attempts[[2]string{n[0], n[2]}] += n[3]
 		}
 	}
-	for at, files := range attempts {
-		if files == 2 && plans[at[0]] { // an own folder in runs/ can have one of them
+	for at, files := range attempts { // in a merge conflict git lists a file more than once
+		if plans[at[0]] && strings.Contains(files, "state.json") && strings.Contains(files, "run.json") { // an own folder in runs/ can have one of them
 			return true
 		}
 	}

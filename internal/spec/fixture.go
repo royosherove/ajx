@@ -391,7 +391,11 @@ func special(path string) string {
 // LeftOutNotes is one line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to,
 // and hookNotes. First util.TakenByGit.
 func LeftOutNotes(sp M) (notes []string) {
-	if taken := util.TakenByGit(util.S(util.Get(sp, "trial", "output_dir"))); taken != "" {
+	var attempts []string
+	for _, cell := range util.Maps(sp["cells"]) {
+		attempts = append(attempts, "runs/"+util.S(cell["id"])+"-r999")
+	}
+	if taken := util.TakenByGit(util.S(util.Get(sp, "trial", "output_dir")), attempts); taken != "" {
 		notes = append(notes, taken)
 	}
 	var found, own []string
