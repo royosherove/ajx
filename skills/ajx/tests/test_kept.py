@@ -633,13 +633,13 @@ class KeptTests(unittest.TestCase):
 
     def test_a_linked_folder_of_attempts(self):
         # what lies there is ajx's own by either way, and comes back through a link that was there before
-        self.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine")
+        self.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine; mkdir p/data/exp-r1; echo 1 > p/data/exp-r1/mine")
         self.trial("[ -e n ] && rm -rf p/data/a-r1; touch n", 2, 'output_dir = "../p/out"')
         self.run_reports()
         for name in ("a-r1", "a-r2"):
             record = self.states()[name]["project_folder"]
             self.assertEqual((record["count"], kept.words([record])), (0, ""))
-        self.sh("grep -q succeeded p/data/a-r1/verify.json && ! ls p/data/a-r2/workspace/data/a-r1 && test -e p/data/a-r2/workspace/data/mine && test ! -e state/ajx/kept/*/reports")
+        self.sh("grep -q succeeded p/data/a-r1/verify.json && ! ls p/data/a-r2/workspace/data/a-r1 && test -e p/data/a-r2/workspace/data/mine && test -e p/data/a-r2/workspace/data/exp-r1/mine && test ! -e state/ajx/kept/*/reports")
 
     def test_a_note_in_a_kept_attempt_is_named(self):
         # of an attempt that is not archived ajx keeps only what it wrote itself
