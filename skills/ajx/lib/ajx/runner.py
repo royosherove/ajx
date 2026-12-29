@@ -6396,12 +6396,14 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
                 try:   # a person can delete a failed attempt's folder before the next run
-                    write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
+                    meta["met"] = met(spec)
+                    write_json(out / "matrix-plan.json", meta)
                 except OSError:
                     pass
             elif meta:   # a cleanup can have been given another key
+                meta["met"] = {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}
                 with suppress(OSError):
-                    write_json(out / "matrix-plan.json", {**meta, "met": {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}})
+                    write_json(out / "matrix-plan.json", meta)
             reports.hold()
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
