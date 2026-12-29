@@ -426,6 +426,9 @@ func (r *Run) save() error {
 		r.unsaved = err
 		return err
 	}
+	if r.reports != nil {
+		r.reports.Own(r.RunID) // before it is written over
+	}
 	r.unsaved = util.WriteRecord(r.StatePath, r.State)
 	if r.unsaved == nil && r.reports != nil && !r.done("archive") {
 		r.reports.KeepOutput(r.RunID, true) // before the next command: an old state would do a stage again
@@ -1579,6 +1582,7 @@ func (r *Run) stageExecute() error {
 				break
 			} else if f, err := os.OpenFile(filepath.Join(r.RunDir, name), os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
 				_ = f.Close()
+				util.Wrote(filepath.Join(r.RunDir, name), true)
 			}
 		}
 		r.keepOutput(true)
