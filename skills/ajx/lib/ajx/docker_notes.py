@@ -50,7 +50,7 @@ def write(run, over=False):
             return
         with contextlib.suppress(OSError):
             for each in folder.iterdir():
-                if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (1 if each.name.startswith(_GUARD) else _DAYS) * 86400:
+                if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (7 if each.name.startswith(_GUARD) else _DAYS) * 86400:
                     remove(each)
     with contextlib.suppress(OSError):
         util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,

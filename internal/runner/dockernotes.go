@@ -63,7 +63,7 @@ func (r *Run) noteDocker(over bool) {
 		for _, e := range entries {
 			days := noteDays
 			if strings.HasPrefix(e.Name(), guardPrefix) {
-				days = 1
+				days = 7
 			} else if e.Name() == ".gitignore" {
 				continue
 			}
