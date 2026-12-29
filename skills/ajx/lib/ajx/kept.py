@@ -26,7 +26,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .util import stop_requested, write_json, wrote
+from .util import marked_page, stop_requested, write_json, wrote
 
 FEW = 200 << 20   # bytes of commits, for a disk without links to them
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
@@ -606,6 +606,7 @@ class _Lost:
     def __init__(self, store, before, found, attempt):
         self.store, self.before, self.found, self.attempt = store, before, found, attempt
         self.missing, self.items, self.no_repo = [], {}, set()   # no_repo: repositories without a copy
+        self.pages = set()   # of reports, in which the person wrote
         self.refs = []   # (repository, ref, its commit, the text of a stash) that nothing leads to any more
         self.in_repos = {name: state for files in before.repos.values() for name, state in files.items()}
         self.repos = {name: state for name, state in self.in_repos.items() if state != NO_COPY}
@@ -788,8 +789,9 @@ class _Lost:
         from .kept_reports import edited_since   # it imports this module
         for name, state in self.before.reports.items():
             copy = self.store.have.get((name, state), "")
-            if copy and self.there(name) and edited_since(copy, "/".join(self.place(name))):
+            if copy and self.there(name) and edited_since(copy, "/".join(self.place(name))) and marked_page(Path(copy).read_bytes()):
                 self.file(name, state)
+                self.pages.add(name)
                 self.found.beside[name] = "changed"
                 continue
             if self.there(name) or "." in unread or any(name.startswith(f"{folder}/") for folder in unread):
@@ -914,7 +916,7 @@ class _Lost:
                 mark = copy_mark(target)
                 if kind == "f" and name in self.base_of and not holds_nothing(name):
                     mark = f"b{mark[1:]}"   # its database is not whole without it
-                if kind == "f" and name in self.before.reports:
+                if kind == "f" and name in self.before.reports and name not in self.pages:
                     mark = f"k{mark[1:]}"   # ajx itself can write it anew
                 copied.append((target[len(tmp) + 1:], mark))
             for repo, ref, ident, text in self.refs:
@@ -1180,6 +1182,8 @@ def _bring(source, target):
         os.mkdir(target, 0o700)
         for name in os.listdir(source):
             _bring(f"{source}/{name}", f"{target}/{name}")
+    elif not stat.S_ISREG(info.st_mode):   # a pipe would wait for ever
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), source)
     else:
         fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC)
         try:

@@ -48,6 +48,10 @@ var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "inp
 func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 	r = &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ids: ReportsLeft(out)}
 	if r.Killed = isDir(r.kept.Reports()); r.Killed {
+		runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
+		for _, e := range runs { // what a person wrote in a page can be in the copy alone
+			r.ids = util.Uniq(append(r.ids, e.Name()))
+		}
 		back, _, _ = r.bring() // the second names stay: this run can be refused
 	}
 	for _, id := range back {
@@ -410,7 +414,7 @@ func DropReports(out string) {
 	}
 	needed := slices.ContainsFunc(ids, func(id string) bool { // by the next run
 		at := k.runs() + "/" + id
-		return !archived(at) || lexistsThere(at+"/project-files")
+		return !archived(at) || lexistsThere(at+"/project-files") || len(editedIn(at, k.Reports()+"/runs/"+id)) > 0
 	})
 	if KeptHome() != "" && !needed && len(ReportsLeft(out)) == 0 && isDir(k.Reports()) {
 		dropKept(k.Reports())
@@ -465,7 +469,14 @@ func (r *Reports) keep(id string, copies bool) {
 		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
 		whole, before := r.kept.Reports()+"/whole", r.kept.Reports()+"/before"
 		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
-		if _, err := r.second(from, whole); err == nil {
+		room := r.room
+		_, err := r.second(from, whole)
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) { // no room for both, and the reports are there
+			_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(place)
+			r.room = room
+			_, err = r.second(from, whole)
+		}
+		if err == nil {
 			for _, name := range ownFiles {
 				if !lexistsThere(whole + "/" + name) {
 					_ = os.Link(place+"/"+name, whole+"/"+name)
@@ -604,8 +615,8 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 func (r *Reports) edited(id, there, copied string) {
 	var names []string
 	aside := r.aside(id)
-	for _, name := range ownFiles {
-		if is, err := os.Lstat(there + "/" + name); err == nil && !util.WroteIt(is) && editedSince(copied+"/"+name, there+"/"+name) && r.moves(copied+"/"+name, aside+"/"+name) == nil {
+	for _, name := range editedIn(there, copied) {
+		if r.moves(copied+"/"+name, aside+"/"+name) == nil {
 			names = append(names, name)
 		}
 	}
@@ -614,10 +625,28 @@ func (r *Reports) edited(id, there, copied string) {
 	}
 }
 
+// editedIn: these pages of an attempt, and files of the person beside them.
+func editedIn(there, copied string) (names []string) {
+	entries, _ := os.ReadDir(copied)
+	for _, e := range entries {
+		name := e.Name()
+		is, err := os.Lstat(there + "/" + name)
+		if err == nil && e.Type().IsRegular() && !util.WroteIt(is) && (editedSince(copied+"/"+name, there+"/"+name) || !slices.Contains(ownFiles, name) && !sameBytes(copied+"/"+name, there+"/"+name)) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // editedSince: the copy is a page that the person changed after ajx wrote it, and something else is there now.
 func editedSince(copied, there string) bool {
 	if ext := filepath.Ext(copied); ext != ".md" && ext != ".html" || sameBytes(copied, there) {
 		return false
+	}
+	for _, name := range util.KeptPages(filepath.Dir(there)) { // ajx wrote it anew, and kept that one beside it
+		if sameBytes(copied, filepath.Dir(there)+"/"+util.S(name)) {
+			return false
+		}
 	}
 	is, _ := util.EditedPage(copied)
 	return is

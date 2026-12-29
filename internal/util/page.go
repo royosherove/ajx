@@ -57,6 +57,12 @@ func EditedPage(path string) (bool, []byte) {
 	return at < 0 || string(data) != MarkPage(string(data[:at])), data
 }
 
+// MarkedPage: ajx wrote it once, whatever a person did with it since.
+func MarkedPage(path string) bool {
+	data, _ := os.ReadFile(path)
+	return pageMark.Match(data)
+}
+
 // PageNote tells the person about a page that was kept; tests replace it.
 // Standard output is a path or a JSON document, so it goes to standard error.
 var PageNote = func(line string) { fmt.Fprintln(Stderr, line) }

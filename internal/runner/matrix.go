@@ -1092,9 +1092,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
 	opts := render.MatrixOpts{Synthesize: o.Synthesize && !recovery, KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx, ChangedSince: since.Since()}
 	err = render.MatrixReport(sp, opts)
-	if look(true); err == nil && reports.Again {
-		opts.KeptOnly = true // no model call
-		err = render.MatrixReport(sp, opts)
+	if look(true); reports.Again { // no model call, and after Ctrl-C too
+		opts.KeptOnly, opts.Ctx = true, context.Background()
+		err = cmp.Or(err, render.MatrixReport(sp, opts))
 	}
 	if err != nil {
 		stoppedSays(sp, runs, log)

@@ -134,7 +134,7 @@ func resultsDoc(path string) (int, util.M, error) {
 	for _, s := range util.Maps(status["runs"]) {
 		dir := util.S(s["dir"])
 		state, problems := runState(s)
-		seen := filepath.Dir(runner.StateOf(out, filepath.Base(dir)))
+		seen := lastWord(dir)
 		saved, runErr := util.ReadMapStrict(filepath.Join(seen, "run.json"))
 		run := util.M{"run_id": cut(s["run_id"], resultsTitleMax), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
 			"cleanup_confirmed": s["cleanup_confirmed"] == true, "review_status": field(saved["review_status"]),

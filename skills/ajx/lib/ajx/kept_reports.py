@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import edited_page, file_id, own_folder, read_json, write_json, wrote, wrote_it
+from .util import edited_page, file_id, kept_pages, own_folder, read_json, write_json, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -117,7 +117,7 @@ def drop(out):
         runs, there = f"{place(out)}/runs", kept.store(out).runs()
         plan = read_json(Path(f"{os.path.realpath(out)}/matrix-plan.json"), {})
         ids = [*((plan.get("order") if isinstance(plan, dict) else None) or []), *(os.listdir(runs) if os.path.isdir(runs) else ())]
-        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") for name in ids):
+        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}") for name in ids):
             return   # the next run needs them
         kept._drop(place(out))
         with suppress(OSError):
@@ -136,6 +136,8 @@ class Reports:
         self.known = set()   # attempts of which this process knows each file that is their own
         self.came = set()    # the attempts of which something came back before the end
         if bring and os.path.isdir(place(out)):
+            with suppress(OSError):   # what a person wrote in a page can be in the copy alone
+                self.ids = sorted({*self.ids, *os.listdir(f"{place(out)}/runs")}, key=os.fsencode)
             self.back, *_ = self._bring()   # the second names stay: this run can be refused
         for name in self.back:
             path = f"{self.kept.runs()}/{name}/state.json"
@@ -333,7 +335,15 @@ class Reports:
                 for one in (whole, before):
                     if os.path.lexists(one):
                         kept._drop(one)
-                self._second(source, whole)
+                room = self.room
+                try:
+                    self._second(source, whole)
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOSPC, errno.EDQUOT) or not os.path.lexists(at):
+                        raise
+                    kept._drop(at)   # no room for both, and the reports are there
+                    self.room = room
+                    self._second(source, whole)
                 for file in OWN_FILES:
                     if not os.path.lexists(f"{whole}/{file}") and os.path.lexists(f"{at}/{file}"):
                         os.link(f"{at}/{file}", f"{whole}/{file}")
@@ -431,11 +441,10 @@ class Reports:
     def _edited(self, name, there, copy):
         """A page in which the person wrote is theirs. When another version stands there now, the one from before is not dropped."""
         files, aside = [], self._aside(name)
-        for file in OWN_FILES:
-            if (info := _info(f"{there}/{file}")) and not wrote_it(info) and edited_since(f"{copy}/{file}", f"{there}/{file}"):
-                with suppress(OSError):
-                    self._moves(f"{copy}/{file}", f"{aside}/{file}")
-                    files.append(file)
+        for file in edited_in(there, copy):
+            with suppress(OSError):
+                self._moves(f"{copy}/{file}", f"{aside}/{file}")
+                files.append(file)
         if files:
             self.say(f"NOTE {inputfiles.listing(files)} of {name} changed while ajx was at work: you did it, or a command such as `git checkout`. "
                      f"The version from before, with what you wrote in it, lies in `{aside}`.")
@@ -486,9 +495,18 @@ class Reports:
                 kept._bring(path, at)
 
 
+def edited_in(there, copy):
+    """These pages of an attempt, and files of the person beside them."""
+    return [file for file in (sorted(os.listdir(copy), key=os.fsencode) if os.path.isdir(copy) else ())
+            if (info := _info(f"{there}/{file}")) and stat.S_ISREG(os.lstat(f"{copy}/{file}").st_mode) and not wrote_it(info)
+            and (edited_since(f"{copy}/{file}", f"{there}/{file}") or file not in OWN_FILES and not _same(f"{copy}/{file}", f"{there}/{file}"))]
+
+
 def edited_since(copy, there):
     """The copy is a page that the person changed after ajx wrote it, and something else is there now."""
-    return copy.endswith((".md", ".html")) and not _same(copy, there) and edited_page(copy)[0]
+    folder = os.path.dirname(there)
+    return (copy.endswith((".md", ".html")) and not _same(copy, there) and edited_page(copy)[0]
+            and not any(_same(copy, f"{folder}/{name}") for name in kept_pages(folder)))   # ajx wrote it anew, and kept that one beside it
 
 
 def _ignore_stays(aside, folder):

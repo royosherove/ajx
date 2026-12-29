@@ -302,6 +302,11 @@ def edited_page(path):
         return True, data
 
 
+def marked_page(data):
+    """ajx wrote it once, whatever a person did with it since."""
+    return bool(_PAGE_MARK.search(data.decode("utf-8", "replace")))
+
+
 def write_page(path, text):
     """Write a report page with its mark. A page a person changed is first moved to <name>.earlier<ext> beside it,
     and that is said on standard error (standard output is a path or a JSON document)."""
@@ -317,7 +322,7 @@ def write_page(path, text):
         except OSError as exc:
             raise OSError(f"{path} was changed after ajx wrote it. It was not replaced, because the changed version "
                           f"could not be kept: {exc}") from exc
-        why = ("was changed after ajx wrote it" if _PAGE_MARK.search(old.decode("utf-8", "replace"))
+        why = ("was changed after ajx wrote it" if marked_page(old)
                else "was changed, or an older ajx wrote it")
         try:
             print(f"{path} {why}. That version is kept as {kept.name}", file=sys.stderr or io.StringIO())

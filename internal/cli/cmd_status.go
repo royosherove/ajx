@@ -224,13 +224,21 @@ func damagedRun(path string) error {
 		"Keep this folder as evidence and use a new output folder for another attempt", path)
 }
 
+// lastWord is the run folder d, or where ajx still has what it wrote last of that run while older reports stand in d.
+func lastWord(d string) string {
+	out, id := filepath.Dir(filepath.Dir(d)), filepath.Base(d)
+	if at := filepath.Dir(runner.StateOf(out, id)); at != filepath.Join(out, "runs", id) {
+		return at
+	}
+	return d
+}
+
 // runStateOf reads the state of one run folder. Runners make every planned
 // run folder before the first run starts, so an empty folder is a run that
 // has not started. A folder that holds anything but no usable state.json did
 // start and lost its state: that is damaged evidence, as it is for `ajx run`.
 func runStateOf(d string) (util.M, error) {
 	path := filepath.Join(d, "state.json")
-	out, id := filepath.Dir(filepath.Dir(d)), filepath.Base(d)
 	for try := 0; ; try++ {
 		// List first, read second: a runner saves the state before any other
 		// file, so a folder listed with other files had its state by then.
@@ -239,8 +247,8 @@ func runStateOf(d string) (util.M, error) {
 			return nil, spec.Errorf("cannot read the run folder %s: %v", d, dirErr)
 		}
 		st, err := util.ReadJSON(path, nil)
-		if now := runner.StateOf(out, id); st != nil && now != path {
-			st, err = util.ReadJSON(now, nil)
+		if now := lastWord(d); st != nil && now != d {
+			st, err = util.ReadJSON(filepath.Join(now, "state.json"), nil)
 		}
 		if state := util.Map(st); err == nil && state != nil && util.Map(state["stages"]) != nil {
 			return state, nil
@@ -505,7 +513,7 @@ func readRun(d string) (runRow, []string, error) {
 			}
 		}
 	}
-	seen := filepath.Dir(runner.StateOf(out, filepath.Base(d))) // where ajx still has what it wrote last
+	seen := lastWord(d)
 	verify := util.ReadMap(filepath.Join(seen, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {

@@ -6384,10 +6384,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         try:
             how = {"synthesize": synthesize and not recovery, "log": log, "changed_since": since.since()}
-            render.matrix_report(spec, kept_only=kept_only, **how)
-            look(True)
-            if reports.again:
-                render.matrix_report(spec, kept_only=True, **how)   # no model call
+            try:
+                render.matrix_report(spec, kept_only=kept_only, **how)
+            finally:
+                look(True)
+                if reports.again:
+                    render.matrix_report(spec, kept_only=True, **how)   # no model call, and after Ctrl-C too
         except BaseException:
             project_files.stopped_says(spec, runs, log)
             raise
