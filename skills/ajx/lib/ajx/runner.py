@@ -56,7 +56,7 @@ from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
-                   write_record, write_text)
+                   write_record, write_text, wrote_it)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -4315,19 +4315,23 @@ class Run(held_sign_in.Holder):
             json.dumps({k: v for k, v in ev.items() if k != "input_raw"}, ensure_ascii=False) + "\n" for ev in tel["events"]))
         verify = read_json(self.run_dir / "verify.json", {})
         environment = read_json(self.run_dir / "environment.json", {})
-        write_text(self.run_dir / "digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
-        write_text(self.run_dir / "digest.narrator.md",
-                   build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
-        self._wrote_pages("digest.md", "digest.narrator.md")
+        self._write_plain("digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
+        self._write_plain("digest.narrator.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
 
-    def _wrote_pages(self, *names):
-        """Notes in the state how ajx wrote these pages: they have no mark, and the person can write in them later."""
-        self.state.setdefault("pages", {}).update({name: kept_reports.page_sums(self.run_dir / name) for name in names})
+    def _write_plain(self, name, text):
+        """Writes a page without a mark. What a person wrote in the one of before is kept beside it."""
+        kept_reports.write_plain(self.run_dir / name, text, self.state.get("pages"))
+        self._wrote_page(name)
+
+    def _wrote_page(self, name):
+        """Notes in the state how ajx wrote this page: the person can write in it later."""
+        with suppress(OSError):
+            if wrote_it(os.lstat(self.run_dir / name)):
+                self.state.setdefault("pages", {})[name] = kept_reports.page_sums(self.run_dir / name)
 
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
-        write_text(self.run_dir / "journey.md", header + text.strip() + "\n")
-        self._wrote_pages("journey.md")
+        self._write_plain("journey.md", header + text.strip() + "\n")
         self.state["journey_provenance"], self.retold = provenance, True
         self.save()
 
@@ -4361,8 +4365,8 @@ class Run(held_sign_in.Holder):
         narrator_digest = self.run_dir / "digest.narrator.md"
         digest = (narrator_digest if narrator_digest.exists() else self.run_dir / "digest.md").read_text(encoding="utf-8")
         prompt = reporter.narrate_prompt(self.spec, self.cell, self.run_id, digest)
-        write_text(self.run_dir / "narrate.prompt.md", prompt)
-        self._wrote_pages("narrate.prompt.md")
+        self._write_plain("narrate.prompt.md", prompt)
+        self.save()   # a kill can come in the call
         proc, text, ntel = None, "", {}
         self.state.pop("narration_failure", None)
         failure = {"category": "resume_unsupported", "message": "the harness does not support session resumption"}
@@ -4429,14 +4433,20 @@ class Run(held_sign_in.Holder):
         missing = [n for n in ("journey.md", "digest.md") if not (self.run_dir / n).is_file()]
         if missing:
             return reporter.skip_asks(self.run_dir, f"{' and '.join(missing)} missing (narration did not finish)")
+        told = not kept_reports.why_kept(str(self.run_dir / "journey.md"), self.state.get("pages"))
+
+        def wrote():
+            self._wrote_page("extract.prompt.md")
+            self.save()   # a kill can come in the call
         try:
-            result = reporter.extract(self.spec, self.run_dir)
+            result = reporter.extract(self.spec, self.run_dir, wrote)
         except KeyboardInterrupt:
             if read_json(self.run_dir / "asks.json", {}).get("later_extraction"):
                 self.log(f"[{self.run_id}] the extraction was stopped; the asks of the earlier one are kept")
             raise
         finally:
-            self._wrote_pages("extract.prompt.md")
+            if told:   # it can have corrections now
+                self._wrote_page("journey.md")
         self.state["extract"] = result["proc"]
         self.save()
         if result.get("failed"):
