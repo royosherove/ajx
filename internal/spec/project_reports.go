@@ -155,10 +155,18 @@ func (p *ProjectFiles) below(path, name string, take func(at, name string)) {
 	}
 }
 
-// wentOn: an ajx worked on the attempt that this file lay in since the first look, and takes files away itself.
+// wentOn: an ajx worked on the attempt that this file lay in since the first look, and takes files away itself, or moved it to replaced/.
 func (l *lostFiles) wentOn(name string) bool {
 	at := l.place(name)
 	for up := filepath.Dir(at[0] + "/" + at[1]); len(up) > len(at[0]); up = filepath.Dir(up) {
+		if filepath.Dir(up) == l.k.out+"/runs" {
+			moved, _ := os.ReadDir(l.k.out + "/replaced")
+			if slices.ContainsFunc(moved, func(e os.DirEntry) bool {
+				return strings.HasPrefix(e.Name(), filepath.Base(up)+"-") && lexistsThere(l.k.out+"/replaced/"+e.Name()+(at[0] + "/" + at[1])[len(up):])
+			}) {
+				return true
+			}
+		}
 		if attemptIn(up) != nil {
 			return lastTime(up) > `"`+l.before.At
 		}

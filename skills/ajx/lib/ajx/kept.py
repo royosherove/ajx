@@ -594,10 +594,14 @@ class _Lost:
         return os.path.lexists("/".join(self.place(name)))
 
     def went_on(self, name):
-        """An ajx worked on the attempt that this file lay in since the first look, and takes files away itself."""
+        """An ajx worked on the attempt that this file lay in since the first look, and takes files away itself, or moved it to replaced/."""
         from .kept_reports import attempt_in, last_time   # it imports this module
         root, rel = self.place(name)
+        path = f"{root}/{rel}"
         while rel := os.path.dirname(rel):
+            if os.path.dirname(f"{root}/{rel}") == f"{self.store.out}/runs" and any(
+                    os.path.lexists(f"{moved}{path[len(root) + 1 + len(rel):]}") for moved in Path(f"{self.store.out}/replaced").glob("*") if moved.name.startswith(os.path.basename(rel) + "-")):
+                return True
             if attempt_in(f"{root}/{rel}") is not None:
                 return last_time(f"{root}/{rel}") > f'"{self.before.at}'
         return False

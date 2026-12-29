@@ -624,6 +624,10 @@ class KeptTests(unittest.TestCase):
         runner.run_matrix(self.spec, stages=stages, only_runs=["a-r2"], log=self.said.append)
         record = self.states()["a-r2"]["project_folder"]
         self.assertEqual((kept.words([record]), record["files"]), ("ajx has no earlier copy of out/runs/a-r1/own/note.", ["out/runs/a-r1/own (gone)"]))
+        self.trial(f"mkdir -p {out}/replaced; mv {out}/runs/a-r1 {out}/replaced/a-r1-0a1b2c3d", 3, 'output_dir = "../p/out"')
+        self.sh(f"echo 1 > {out}/runs/a-r1/note")
+        runner.run_matrix(self.spec, stages=stages, only_runs=["a-r3"], log=self.said.append)
+        self.assertEqual(kept.words([self.states()["a-r3"]["project_folder"]]), "")   # it is in replaced/
 
     def test_reports_that_a_later_attempt_deletes_come_back(self):
         self.reports_trial('[ -e n ] || { mkdir -p "$OLDPWD/s"; echo a > "$OLDPWD/s/a"; ln -s a "$OLDPWD/s/l"; chmod 555 "$OLDPWD/s"; }; '

@@ -240,6 +240,12 @@ func TestANoteInAKeptAttemptIsNamed(t *testing.T) {
 	if said := spec.KeptWords(record); said != "ajx has no earlier copy of out/runs/a-r1/own/note." || fmt.Sprint(record["files"]) != "[out/runs/a-r1/own (gone)]" {
 		t.Error(said, record)
 	}
+	k.trial("mkdir -p "+out+"/replaced; mv "+out+"/runs/a-r1 "+out+"/replaced/a-r1-0a1b2c3d", 3)
+	k.sh("sed 's|^repetitions|output_dir = \"../p/out\"\\n&|' trial/trial.toml > new; cat new > trial/trial.toml; echo 1 > " + out + "/runs/a-r1/note")
+	one("a-r3")
+	if record := util.Map(util.ReadMap(out + "/runs/a-r3/state.json")["project_folder"]); spec.KeptWords(record) != "" {
+		t.Error("it is in replaced/", record)
+	}
 }
 
 // One CLI is killed while an attempt runs, the other one finishes it.
