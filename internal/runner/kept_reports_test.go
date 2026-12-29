@@ -298,6 +298,22 @@ func TestReportsThatCannotComeBackStayInTheStore(t *testing.T) {
 	}
 }
 
+// Another attempt's command deletes the reports in the moment in which ajx renews its copy of them.
+func TestTheOldCopyStaysUntilTheNewOneIsWhole(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("true", 2), false, "prepare", "execute", "verify", "teardown")
+	r, _ := spec.ReportsOf(out, func(string) {})
+	r.Begin()
+	k.sh("rm -rf " + out + "/runs/a-r1 " + out + "/runs/a-r2/verify.json")
+	r.Keep("a-r1")
+	r.Keep("a-r2")
+	if back, gone := r.End(); fmt.Sprint(back, gone) != "[a-r1 a-r2] map[]" {
+		t.Fatal(back, gone)
+	}
+	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && ls state/ajx/kept/*/reports/whole state/ajx/kept/*/reports/before 2>&1 | grep -c 'No such' | grep -qx 2")
+}
+
 func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"

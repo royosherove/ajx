@@ -323,31 +323,30 @@ class Reports:
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             if not copies or not kept.home():
                 return
-            at = f"{self.kept.dir}/reports/{_at(name)}"
+            at, whole, before = (f"{self.kept.dir}/reports/{one}" for one in (_at(name), "whole", "before"))
             try:
                 self.kept._begin(self.say)
                 source = self.kept.at(name)
                 if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or older(source, at) or _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
-                whole = f"{self.kept.dir}/reports/whole"   # what ajx had stays until all is there: something can delete the reports right now
-                if os.path.lexists(whole):
-                    kept._drop(whole)
+                # What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
+                for one in (whole, before):
+                    if os.path.lexists(one):
+                        kept._drop(one)
                 self._second(source, whole)
                 for file in OWN_FILES:
                     if not os.path.lexists(f"{whole}/{file}") and os.path.lexists(f"{at}/{file}"):
-                        os.replace(f"{at}/{file}", f"{whole}/{file}")
-                before = f"{self.kept.dir}/reports/before"   # a kill leaves the old one or the new one
-                if os.path.lexists(before):
-                    kept._drop(before)
+                        os.link(f"{at}/{file}", f"{whole}/{file}")
                 os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
                 if os.path.lexists(at):
                     os.rename(at, before)
                 os.rename(whole, at)
-                if os.path.lexists(before):
-                    kept._drop(before)
             except (OSError, ValueError):
+                pass
+            for one in (whole, before):
                 with suppress(OSError):
-                    kept._drop(f"{self.kept.dir}/reports/whole")
+                    if os.path.lexists(one):
+                        kept._drop(one)
 
     def look(self):
         """Brings back what is gone of the reports, and all second names stay: ajx is still at work. It gives what end gives."""
@@ -550,7 +549,7 @@ def _info(path):
 
 def _made_here(folder):
     """The state says which folder the attempt was made in, by its inode; not of a copy of one that was made elsewhere."""
-    with suppress(ValueError, AttributeError, TypeError, RecursionError):
+    with suppress(ValueError, AttributeError, TypeError, KeyError, RecursionError):   # an older ajx wrote no place
         state = read_json(f"{folder}/state.json")
         if state["place"]["run_dir"] == folder:
             state["place"]["dev"], state["place"]["ino"] = file_id(folder)

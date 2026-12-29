@@ -993,6 +993,18 @@ class KeptTests(unittest.TestCase):
         self.sh(f"grep -c x starts | grep -x 1 && test -e {self.out}/runs/a-r1/execute.raw.jsonl")
         self.assertEqual(self.gone(), "")
 
+    def test_the_old_copy_stays_until_the_new_one_is_whole(self):
+        # another attempt's command deletes the reports in the moment in which ajx renews its copy of them
+        self.reports_trial("true", 2)
+        self.run_all(["prepare", "execute", "verify", "teardown"])
+        reports = kept_reports.Reports(self.out, self.said.append)
+        reports.begin()
+        self.sh(f"rm -rf {self.out}/runs/a-r1 {self.out}/runs/a-r2/verify.json")
+        reports.keep("a-r1")
+        reports.keep("a-r2")
+        self.assertEqual(reports.end(), (["a-r1", "a-r2"], {}))
+        self.sh(f"test -s {self.out}/runs/a-r1/verify.json && test -s {self.out}/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports/whole && test ! -e state/ajx/kept/*/reports/before")
+
     def test_a_finished_attempt_keeps_its_first_copy(self):
         self.reports_trial("true", 2)
         self.run_reports()
