@@ -587,14 +587,14 @@ def warnings(report, auth, view):
     return out
 
 
-def default_identity_warning(report):
-    """Warn when an aws command without the task's --profile would act as someone else."""
+def default_identity_warning(report, said=str):
+    """Warn when an aws command without the task's --profile would act as someone else. said: the words for what aws printed (given.answer)."""
     default, task = report.get("default_aws_identity"), report.get("task_identity")
     if not default or not default["ok"] or (task and task["ok"] and task["output"] == default["output"]):
         return None
     whose = " (the model's account)" if default["output"] == (report.get("auth_identity") or "").strip() else ""
     text = (f"an aws command or SDK call in the agent's tool shell that omits the task's --profile acts as "
-            f"{default['output']}{whose}, not as the task identity; teardown does not look there")
+            f"{said(default['output'])}{whose}, not as the task identity; teardown does not look there")
     if report.get("aws_profile_source"):
         text += f". {report['aws_profile_source']} sets the AWS profile for that shell; {SKIP_HINT}"
     for source in report.get("aws_settings_sources") or []:
