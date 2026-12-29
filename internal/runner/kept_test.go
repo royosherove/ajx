@@ -517,18 +517,64 @@ func TestADeletedBranchComesBackWithThePrintedCommand(t *testing.T) {
 	}
 }
 
-func TestANameIsNoOptionAndAPopIsNoLoss(t *testing.T) {
+func TestANameIsNoOption(t *testing.T) {
 	k := newKeptTrial(t)
 	const git = "git -c user.name=a -c user.email=a@example.com"
 	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; " + git + " commit -qm own --allow-empty; git update-ref refs/heads/-M HEAD; git reset -q --hard HEAD~1; echo b > a; echo n > n; " + git + " stash -qu; git symbolic-ref HEAD > ../was")
 	k.run(k.trial("cd p; git update-ref -d refs/heads/-M; git stash pop -q; echo more >> a; git reflog expire --expire=now --all", 1), false, allStages...)
 	said := strings.Join(ProjectLines(nil, []string{"a-r1"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json")}, false), "\n")
 	typed := regexp.MustCompile("over nothing, type `(.*?)`\\.").FindStringSubmatch(said)
-	if typed == nil || strings.Contains(said, "the stash") {
+	if typed == nil || !strings.Contains(said, "the stash") {
 		t.Fatal(said)
 	}
 	k.sh(typed[1])
 	k.sh("cd p; git symbolic-ref HEAD | cmp - ../was; git rev-parse refs/heads/-M")
+}
+
+func TestAPoppedStashIsNamedWhileACopyCouldTakeItOut(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; for i in 1 2 3 4; do echo $i > s; " + git + " stash -qu; done; echo mine >> a; echo n > n; " + git + " stash -qu; git log -g --format=%H refs/stash > ../ids")
+	record := k.run(k.trial("cd p; git stash pop -q; git stash clear", 1), false, allStages...)
+	bringBack := func() {
+		t.Helper()
+		said := spec.KeptWords(record)
+		typed := regexp.MustCompile("over nothing, type `(.*?)`\\.").FindStringSubmatch(said)
+		if typed == nil || !strings.Contains(said, "the stash") {
+			t.Fatal(said)
+		}
+		k.sh(typed[1] + "; git -C p log -g --format=%H refs/stash | cmp - ids") // in their order
+	}
+	k.sh("echo more >> p/a; git -C p gc -q --prune=now") // also when git cleaned it up since
+	bringBack()
+	k.sh("git -C p stash clear; cp " + util.Strings(record["kept"])[0] + "/0/a p/a; rm p/n") // copied back first
+	bringBack()
+	if said := spec.KeptWords(record); said != "" {
+		t.Error(said)
+	}
+	k.sh("git -C p stash pop -q") // the line on a is there again, so this one is too
+	if said := spec.KeptWords(record); !strings.Contains(said, "the stash") || !strings.Contains(said, "decide: a.") {
+		t.Error(said)
+	}
+}
+
+func TestAStashIsNamedWithTheCopyOfAnotherAttempt(t *testing.T) {
+	for _, at := range []string{"", "w/"} { // w: a worktree in the project
+		t.Run(at, func(t *testing.T) { stashOfAnotherAttempt(t, at) })
+	}
+}
+
+func stashOfAnotherAttempt(t *testing.T, at string) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; git worktree add -q -b w w; cd ./" + at + "; echo mine >> a; " + git + " stash -q")
+	k.run(k.trial("cd p/"+at+"; echo x >> '"+k.root+"/n'; case $(wc -l < '"+k.root+"/n' | tr -d ' ') in 1) rm a;; 2) git stash pop -q;; 3) echo more >> a;; esac", 3), false, allStages...)
+	for _, attempt := range []string{"a-r1", "a-r3"} { // the file is gone in the first, the stash in the second
+		record := util.Map(util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/" + attempt + "/state.json")["project_folder"])
+		if said := spec.KeptWords(record); !regexp.MustCompile("the stash .*you copy an earlier .*decide: " + at + "a\\.").MatchString(said) {
+			t.Error(attempt, said)
+		}
+	}
 }
 
 func TestOnlyFilesAndFoldersAreCopied(t *testing.T) {

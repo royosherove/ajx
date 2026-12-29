@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -97,13 +96,7 @@ func (l *lostFiles) staged(repo, place string, files map[string]string, was map[
 	if repo[0] != '/' && (files["/index"] == "" || untouched(place+"/index", index)) {
 		return nil
 	} else if repo[0] != '/' {
-		top, head := filepath.Dir(place), strings.TrimSpace(smallText(files["/HEAD"]))
-		if gitdir := place + "/gitdir"; lexistsThere(gitdir) {
-			top = filepath.Dir(worktreeOf(gitdir, place))
-		} else if filepath.Base(place) != ".git" {
-			said, _ := askNow(place, "--git-dir=.", "rev-parse", "--show-toplevel")
-			top = strings.TrimSpace(said)
-		}
+		top, head := topOf(place), strings.TrimSpace(smallText(files["/HEAD"]))
 		if ref, is := strings.CutPrefix(head, "ref: "); is && strings.HasSuffix(ref, "/.invalid") { // they are in tables
 			head = ""
 		} else if is {
