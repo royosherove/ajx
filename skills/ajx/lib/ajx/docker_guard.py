@@ -15,7 +15,7 @@ import time
 import types
 from pathlib import Path
 
-from . import compose_left, compose_name, environments, inputfiles, other_shell, unrun_setup, util
+from . import compose_left, compose_name, environments, inputfiles, other_shell, payers, unrun_setup, util
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
 _NAME, _WAITS, _QUICK = "docker-guard", 5, 2
@@ -139,7 +139,7 @@ def _here(run, ctx):
             ways.reverse()
         path = os.pathsep.join(filter(None, (*ways, environments._PATH)))
         return shutil.which("docker", path=path), {"PATH": path, "HOME": "/nonexistent"}, path
-    env = util.child_env(given, ctx.get("unset_env") or ())
+    env = util.child_env(given, payers.commands_unset(ctx))
     path = env.setdefault("PATH", util.SHELL_PATH)
     return path and shutil.which("docker", path=path), env, path
 

@@ -324,7 +324,7 @@ func versionOutside(ctx context.Context, sp, cell M) (shown, line string, err er
 		if pctx, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp); err != nil {
 			return "", "", nil
 		}
-		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: docker.Guarded(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)), Raw: true})
+		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: docker.Guarded(managed.ChildEnv(pctx.CheckEnv, pctx.CommandsUnset())), Raw: true})
 	} else {
 		pctx.Go, pctx.Raw, pctx.DockerGuard = ctx, true, docker.Guard
 		res = plugin.ContextShell(cmd, pctx, 60, "host")

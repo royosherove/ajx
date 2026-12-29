@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -416,6 +417,50 @@ func ownSettings(sp M, plan []PlanItem) []string {
 		return []string{line}
 	}
 	return nil
+}
+
+var agentCall = regexp.MustCompile(`\b(claude|gemini)\b[^\n;|&]*?[\s"'](?:-p|--print|--prompt)\b`)
+
+// AgentCallNotes: a command starts the cell's agent itself, and gets a key that the sign-in type keeps from the worker: that call is paid with it.
+// shortcut: one in a file that ajx does not follow (package.json, a program) is not seen; environments.md says it for all.
+func AgentCallNotes(sp M, plan []PlanItem) (out []string) {
+	cells, order, texts := map[string][]string{}, []string{}, []string{}
+	for _, kind := range []string{"setup", "preflight", "verify", "teardown"} {
+		for _, cmd := range util.Maps(sp[kind]) {
+			run := util.S(cmd["run"])
+			text := run
+			for _, file := range filesRun(Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), run) {
+				text += "\n" + lineComment.ReplaceAllString(smallText(file), "$1")
+			}
+			texts = append(texts, text)
+		}
+	}
+	for _, item := range plan {
+		auth, err := AuthFor(sp, item.Cell, "")
+		if err != nil || EnvironmentFor(sp, item.Cell) != nil {
+			continue
+		}
+		env := WorkerEnv(sp, item.Cell, auth)
+		for _, text := range texts {
+			m := agentCall.FindStringSubmatch(text)
+			names := slices.DeleteFunc(plugin.ForCommandsAlone(auth, env, nil), func(name string) bool { return strings.Contains(text, name) }) // it says itself what it does with that one
+			if m == nil || len(names) == 0 || plugin.AgentOf(auth) != map[string]string{"claude": "claude-code", "gemini": "gemini-cli"}[m[1]] {
+				continue
+			}
+			said := fmt.Sprintf("a command of the trial starts `%s` and gets %s from your shell, which auth %s keeps from the worker: that call can be paid with it. "+
+				"To keep it on your sign-in, write `env -u %s` before `%s` there", m[1], strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "), m[1])
+			if cells[said] == nil {
+				order = append(order, said)
+			}
+			if id := util.S(item.Cell["id"]); !slices.Contains(cells[said], id) {
+				cells[said] = append(cells[said], id)
+			}
+		}
+	}
+	for _, said := range order {
+		out = append(out, namedCells(cells[said])+": "+said)
+	}
+	return out
 }
 
 const runToken = "AJX_RUN_TOKEN"

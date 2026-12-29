@@ -355,13 +355,13 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 	switch {
 	case managed && isChecked:
 		var err error
-		if env, err = checked.HostEnvChecked(ctx, extra, ctx.UnsetEnv); err != nil {
+		if env, err = checked.HostEnvChecked(ctx, extra, ctx.CommandsUnset()); err != nil {
 			return nil, err
 		}
 	case managed && isManaged:
-		env = mr.HostEnv(ctx, extra, ctx.UnsetEnv)
+		env = mr.HostEnv(ctx, extra, ctx.CommandsUnset())
 	default:
-		env = util.ChildEnv(extra, ctx.UnsetEnv)
+		env = util.ChildEnv(extra, ctx.CommandsUnset())
 	}
 	if ctx.Git != nil {
 		var err error

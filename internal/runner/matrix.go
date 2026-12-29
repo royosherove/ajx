@@ -942,7 +942,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 	}
 	if !o.DryRun {
-		for _, n := range spec.OwnNotes(namedNow(sp, plan, runs, o.Stages)) {
+		due, items := namedNow(sp, plan, runs, o.Stages)
+		for _, n := range append(spec.OwnNotes(due, items), spec.AgentCallNotes(due, items)...) {
 			log("NOTE " + n)
 		}
 		if slices.ContainsFunc(runs, func(r *Run) bool { return r.canStart(o.Stages) && !r.done("prepare") }) {

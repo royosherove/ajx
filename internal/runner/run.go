@@ -632,10 +632,10 @@ func (r *Run) needManaged() (plugin.ManagedRunner, error) {
 func (r *Run) shellEnv(ctx *plugin.Ctx) map[string]string {
 	if r.EnvironmentProfile != nil {
 		if mr := r.managed(); mr != nil {
-			return mr.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+			return mr.ChildEnv(ctx.CheckEnv, ctx.CommandsUnset())
 		}
 	}
-	return envcheck.CommandEnv(ctx.Env, ctx.UnsetEnv, ctx.RunToken, ctx.Spec)
+	return envcheck.CommandEnv(ctx.Env, ctx.CommandsUnset(), ctx.RunToken, ctx.Spec)
 }
 
 // interrupted reports whether the run's context was cancelled.
@@ -1803,7 +1803,7 @@ func (r *Run) stageVerify() (err error) {
 	defer r.guardDocker(ctx, "verify")()
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
-		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
+		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.CommandsUnset()), ctx.Workspace,
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)

@@ -374,7 +374,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), append(append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...), append(spec.OwnServerWarnings(sp, plan), spec.CargoWarnings(sp, plan)...)...)...) {
 			r.line("    WARNING %s", w)
 		}
-		for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.OwnNotes(sp, plan)) {
+		for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.OwnNotes(sp, plan), spec.AgentCallNotes(sp, plan)) {
 			r.line("    NOTE %s", n)
 		}
 		tmp := ""
@@ -1276,7 +1276,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		if profile != nil && util.S(profile["backend"]) != "local" {
 			// Nothing here can stand in for the container: its files, programs and network answer.
-			env := managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)
+			env := managed.ChildEnv(pctx.CheckEnv, pctx.CommandsUnset())
 			if offline {
 				r.skip(id, "sign_in", "model sign-in and credentials", nil)
 				r.skip(id, "model_identity", "model identity", nil)
@@ -1366,6 +1366,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		r.line("    auth=%s (%s) env=%s unset=%s isolates_config=%s", ab.Profile, auth.Name(),
 			spec.ReprList(util.SortedKeys(auth.Env())), spec.ReprList(auth.Unset()), pyBool(ab.IsolatesConfig))
+		if names := plugin.ForCommandsAlone(auth, pctx.Env, plugin.WithheldFrom(pctx, pctx.Env)); len(names) > 0 && profile == nil {
+			r.line("    the agent does not get %s of your shell; setup, checks and cleanup do", strings.Join(names, ", "))
+		}
 		r.line("    configuration: %s", util.Str(util.Get(checks, "configuration", "note")))
 		r.line("    shell startup: %s", util.Str(util.Get(checks, "shell_startup", "note")))
 		for _, s := range util.Maps(checks["harness_settings"]) {
@@ -1560,12 +1563,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		ti, _ := checks["task_identity"].(util.M)
 		if profile != nil {
-			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned, false)
+			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.CommandsUnset()), cell, ti, pctx, false, unsigned, false)
 		} else {
 			env := spec.WorkerEnv(sp, cell, auth)
 			spec.OwnCompose(sp, cell, env, envcheck.DoctorProject(tmp))
 			spec.OwnEnv(sp, ws, env, true, auth.Unset())
-			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false, elsewhere)
+			addGroup(envcheck.CommandEnv(env, plugin.ForCommands(auth, auth.Unset()), "doctor", sp), cell, ti, nil, false, false, elsewhere)
 		}
 
 		cellDoc["auth"] = util.M{"profile": ab.Profile, "type": auth.Name(), "env_names": strs(util.SortedKeys(auth.Env())),

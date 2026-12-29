@@ -50,7 +50,7 @@ def _set_here(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name not in payers.table_names(run.auth) | payers.agents_own(run.spec)[1] and (
-        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
+        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, payers.for_commands(run.auth, run.auth.unset())))
 
 
 def _terminal_sets(name, names):
@@ -97,7 +97,7 @@ def yes_file(run, name):
 def record(run):
     """Before the first command of an attempt."""
     key = _key(run, True)   # without one a mark would give a short value away
-    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True, "ajx_names": True,
+    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True, "ajx_names": True, "type_names": True,
                                  "values": {name: _mark(key, name, os.environ[name]) if key else "unknown" for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -122,6 +122,8 @@ def others(run, cleans, checks):
             continue
         if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
+        if not was and "type_names" not in saved and env_name_matches(name, run.auth.unset()):
+            continue   # nor of what the sign-in type keeps from the agent, and it gave that to no command
         agents = name in payers.AGENT_KEYS or name in keys
         if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and not leads(name, now)):
             continue   # a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
@@ -208,7 +210,7 @@ def accept(run):
 def keys_missing(run, ctx, check):
     """The agent's own keys that the attempt began with and this shell does not have, for a check that failed: the product can need the same one.
     They hold no cleanup. Not for a check that only reads, nor when the check never gets the key, or the workspace has its own."""
-    names = [name for name in given.gone(run) if name in payers.AGENT_KEYS and not os.environ.get(name, "").strip() and not env_name_matches(name, ctx.get("unset_env") or ())]
+    names = [name for name in given.gone(run) if name in payers.AGENT_KEYS and not os.environ.get(name, "").strip() and not env_name_matches(name, payers.commands_unset(ctx))]
     workspace = str(ctx["workspace"])
     if not names or not any(name in check.get("run", "") for name in names) and not unrun_setup.check_reaches(run.spec, run.cell, workspace, check):
         return []

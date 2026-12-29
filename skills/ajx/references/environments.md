@@ -347,7 +347,8 @@ required_env = ["KIRO_API_KEY"]
 
 Each agent takes its credentials in an order of its own, and a variable of your shell can stand before the one that your trial names. AJX
 keeps such a variable from every call of that agent: the worker, its own account and the report calls, with an environment profile or
-without. Setup, checks and cleanup still get it, and `ajx doctor` says that it is not used.
+without. Setup, preflight, checks and cleanup still get it, so a product that calls Claude or Gemini itself can be tested beside any sign-in.
+`ajx doctor` says it in one line: "the agent does not get ANTHROPIC_API_KEY of your shell; setup, checks and cleanup do".
 
 | The trial names | AJX keeps from the agent, when only your shell has it |
 |---|---|
@@ -361,6 +362,11 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
 | `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS` (`gemini-vertex`) | `GOOGLE_GENAI_USE_GCA`; that and `GOOGLE_API_KEY` |
 | `auth` with `cursor-login` or `github-login` | `CURSOR_API_KEY`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` |
 
+- **A command of yours that starts the agent itself**, such as a check with `claude -p`, gets the key too, and then that call is paid with it and not with
+  the sign-in of the trial. Write `env -u ANTHROPIC_API_KEY claude -p ...` there to keep it on your plan. `validate`, `doctor` and `run` say so when they
+  see `claude -p` or `gemini -p` in a command or in a script that it runs; in `package.json` or a program they do not see it.
+- **To keep one from the commands too**, write it under `unset` in the `[auth.*]` table: `unset = ["ANTHROPIC_API_KEY"]`.
+- **An `[environments.*]` profile** gives nothing of your shell to the commands: hand the key over under another name, as `TASK_ANTHROPIC_API_KEY` below.
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
   the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
 - **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` or `gemini-vertex` without an account.

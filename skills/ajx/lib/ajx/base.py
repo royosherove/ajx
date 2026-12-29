@@ -521,9 +521,11 @@ class Auth:
         """Harness CLI args this profile needs (e.g. codex -c model_provider=...)."""
         return [resolve(a) for a in (self.conf.get("args") or [])]
 
+    kept_from_agent = ()  # what the type itself unsets: for the agent, not for the trial's commands (payers.for_commands)
+
     def unset(self):
         """Env vars to remove so a different provider in the caller's env does not leak in."""
-        return list(self.conf.get("unset") or [])
+        return [*self.kept_from_agent, *(self.conf.get("unset") or ())]
 
     def prepare(self, ctx):
         """Hook to copy credentials into an isolated config dir, etc. Never log secret values."""

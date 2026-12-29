@@ -273,6 +273,25 @@ def kept(auth, names):
     return [name for name in names if _is_on(os.environ.get(name)) and not env_name_matches(name, unset)]
 
 
+def for_commands(auth, unset):
+    """unset, what the agent does not get, for a setup, check or cleanup command: that one gets what the sign-in type keeps from the
+    agent alone. What the trial itself wrote under unset stays away from both."""
+    keeps, conf = getattr(auth, "kept_from_agent", ()), getattr(auth, "conf", None)   # a plugin's own Auth may have neither
+    own = (conf.get("unset") if isinstance(conf, dict) else None) or ()
+    return [name for name in unset if name not in keeps or name in own]
+
+
+def commands_unset(ctx):
+    """The caller's variables that no setup, check or cleanup command gets. ctx["unset_env"] is for the agent."""
+    return for_commands(ctx.get("auth"), ctx.get("unset_env") or ())
+
+
+def for_commands_alone(auth, env, withheld):
+    """The variables of the shell that the commands get and the agent does not. env: what the trial gives both."""
+    unset = for_commands(auth, auth.unset())
+    return [name for name in sorted({*getattr(auth, "kept_from_agent", ()), *withheld}) if name not in env and _is_on(os.environ.get(name)) and not env_name_matches(name, unset)]
+
+
 def not_used(names):
     return f"{', '.join(names)} in your shell {'is' if len(names) == 1 else 'are'} not used"
 

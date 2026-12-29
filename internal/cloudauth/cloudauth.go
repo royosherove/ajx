@@ -97,6 +97,9 @@ func (c *CloudAuth) Unset() []string {
 	return append(out, c.AuthBase.Unset()...)
 }
 
+// KeptFromAgent is what the subtype unsets: for the agent, not for the trial's commands (plugin.ForCommands).
+func (c *CloudAuth) KeptFromAgent() []string { return c.BaseUnset }
+
 // ModelVars adds a mirrored alias: it is the model's variable too, so
 // envcheck can tell it from a task variable.
 func (c *CloudAuth) ModelVars(env map[string]string) []string {

@@ -64,7 +64,7 @@ func (r *Run) keptOut(auth plugin.Auth, name string) bool {
 	_, keys := plugin.AgentsOwn(r.Spec)
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
 	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) ||
-		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
+		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, plugin.ForCommands(auth, auth.Unset()))))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
@@ -97,7 +97,7 @@ func (r *Run) recordShell() {
 			}
 		}
 	}
-	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "type_names": true, "values": values}
 }
 
 // noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
@@ -161,6 +161,8 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.keptOut(auth, name) && (!slices.Contains(addressNames(checks), name) || then == "" && saved["addresses"] == nil) { // an older ajx kept no mark of the last ones
 			continue
+		} else if then == "" && saved["type_names"] == nil && auth != nil && cloudauth.Matches(name, auth.Unset()) {
+			continue // an older ajx kept no mark of what the sign-in type keeps from the agent, and gave it to no command
 		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !leads(name, set)) {
 			continue // a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
 		} else if itsOwn := terminalSets(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
@@ -310,7 +312,7 @@ func (r *Run) tellShell(cleans bool, checks []M, names []string, known bool) str
 // keysMissing: the agent's own keys that the attempt began with and this shell lacks, for a failed check that can use one. They hold no cleanup.
 func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	names := slices.DeleteFunc(r.goneValues(), func(name string) bool {
-		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.UnsetEnv)
+		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.CommandsUnset())
 	})
 	if len(names) == 0 || !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(util.S(check["run"]), name) }) && !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil
