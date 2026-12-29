@@ -41,6 +41,7 @@
  },
  "does_not_ask": {
   "If one of them starts an agent itself, that call can be paid with it": "about who pays for a call that a command of the trial makes: nothing of the person's is touched",
+  "takes the reports of new attempts in": "about what a later `git add` of the person takes: ajx changes nothing of theirs",
   "ajx could not write .ajx-console/settings.key beside the trial file when another attempt began": "said at the commands of a later attempt: what they print can show a value",
   "can miss its files there and refuse commits, so right work can read failed": "about the verdict: a commit in the workspace is refused, nothing of the person's changes",
   "the workspace gets only those of your files that git tracked": "about what the workspace lacks: nothing of the person's is touched",

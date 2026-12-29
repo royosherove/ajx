@@ -36,13 +36,6 @@ type MatrixLock struct {
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
 var lockStep = func(string) {}
 
-// OwnOutput makes the output folder and has git leave it out. A folder that was
-// there already is the person's, unless it is in the place ajx names itself.
-func OwnOutput(output string) (string, error) {
-	place := filepath.Dir(filepath.Dir(output)) // ajx-reports/<product>/<id>, unless it is a repository of that name
-	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
-}
-
 // AcquireMatrixLock locks an output folder. named is spec.OutputName: a link on
 // the path as written can be removed or changed during the run, and a start of the
 // same trial that finds another folder there must still be refused.
@@ -53,7 +46,7 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 	if record := besideRecord(names); util.S(record["output"]) != "" && record["output"] != output {
 		return nil, besideHeld(output, record)
 	}
-	note, err := OwnOutput(output)
+	note, err := util.OwnOutput(output)
 	if err != nil {
 		return nil, err
 	}
