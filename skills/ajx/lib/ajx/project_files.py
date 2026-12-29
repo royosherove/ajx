@@ -42,8 +42,8 @@ MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
 PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
 BEGINS = re.compile(r"state\.json\..*tmp", re.S)   # all that the folder of an attempt holds before its state
-# ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
 TAKES_AWAY = re.compile(r"\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*)", re.S)   # ajx, when an attempt ends, also another one at work
+# ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
 NO_NOTE = re.compile(r"(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|\Z)")
 MANY_MORE = 5000   # files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
 
