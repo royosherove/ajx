@@ -63,8 +63,8 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 			t.Errorf("%s: left out %v, want %v", one.path, got, one.want)
 		}
 	}
-	want := "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md. " +
-		"If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it"
+	want := "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md, reports/runs/b-r1/. " +
+		"If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it" + onlyTracked
 	if got := LeftOutNotes(sp); len(got) != 1 || got[0] != want {
 		t.Errorf("%q", got)
 	}

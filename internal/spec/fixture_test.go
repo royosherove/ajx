@@ -50,7 +50,8 @@ func TestFixtureFilterLeavesOutOnlyWhatAjxWrites(t *testing.T) {
 
 // Other trials of the same repo, and earlier `ajx ci --output` folders, write
 // inside the fixture too. Their output is known by its plan file; a console's
-// state folder by its name. An output folder kept as data is the person's.
+// state folder by its name. An output folder kept as data is the person's when
+// git tracks it, and nothing here is in git (whose_reports_test.go).
 func TestFixtureFilterLeavesOutOtherTrialsOfTheSameRepo(t *testing.T) {
 	repo, sp := fixtureTrial(t)
 	plan := func(dir, trial string) {
@@ -99,8 +100,9 @@ func TestFixtureFilterLeavesOutOtherTrialsOfTheSameRepo(t *testing.T) {
 	for path, want := range map[string]bool{
 		"trials/other/ajx-reports/p/other": true, "ci-out/build-1": true, "trials/other/.ajx-console": true,
 		"links/runs": true, "links/key.json": true, "links/ci-runs": true,
-		"trials/other": false, "trials/other/ajx-reports": false, "ci-out": false, "links": false, "links/example-runs": false,
-		"docs/example-report": false, "docs/example-report/runs": false, "docs/broken-report": false, "docs/empty": false,
+		"links/example-runs": true, "docs/example-report": true,
+		"trials/other": false, "trials/other/ajx-reports": false, "ci-out": false, "links": false,
+		"docs/broken-report": false, "docs/empty": false,
 		"docs/relative-report": false, "pipes": false,
 	} {
 		if got := leaveOut(filepath.Join(repo, path)); got != want {

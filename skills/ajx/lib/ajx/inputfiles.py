@@ -1022,6 +1022,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         starting = bool(fixture) and specmod._inside(path, fixture)
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
+        if (not there or not then and _changed_at(info) < (times.recorded or 0)) and specmod.now_left_out(path, root):
+            continue   # an older ajx took other reports for starting files
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
         if beside and (new or waited or answer) and _doctor_said(real, info):

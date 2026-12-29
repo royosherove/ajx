@@ -1172,6 +1172,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 	}
 	said := util.Strings(c.Record["doctor_said"])
+	recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
 	if c.differ == nil {
 		c.differ = M{}
 	}
@@ -1247,6 +1248,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
+			continue
+		case (!there || !then && recorded.After(changedAt(f.info))) && nowLeftOut(path, r.path): // an older ajx took other reports for starting files
 			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue

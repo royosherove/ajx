@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,9 +23,10 @@ import (
 // ajx's own folders are: this trial's output folder, workspace root and temp
 // folder; the ajx-reports folder beside trial.toml; any folder named
 // .ajx-console (a console's state, with its page key) or .ajx-workspaces (the
-// workspaces of a console demo); and any output folder
-// of a trial that is itself inside the fixture (another trial of the same
-// repo, an earlier `ajx ci --output`), known by its matrix-plan.json. Folders
+// workspaces of a console demo); and any other reports of ajx (of another trial
+// of the same repo, an earlier `ajx ci --output`, an attempt that was put aside),
+// known by what is in the folder: after `mv` or `cp -a` of the project the path in
+// a matrix-plan.json is an old one, and `git clean` takes the plan alone. Folders
 // named __pycache__ are left out too: Python rebuilds them, and it writes them
 // beside a trial's plugins and checks while a run is going. Only what git tracks
 // in them is brought afterwards (trackedCaches), and does not count in the plan id.
@@ -59,37 +61,65 @@ const demoWorkspaces = ".ajx-workspaces"
 // pythonCache is the name of the folders Python keeps compiled files in.
 const pythonCache = "__pycache__"
 
-// outputOfTrialIn reports whether dir is the output folder of a trial whose
-// trial.toml is inside the fixture: ajx's own reports, not the person's files.
-// An output folder kept as data (its trial is elsewhere) is the person's.
-func outputOfTrialIn(dir, fixture string) bool {
+// ajxReports reports whether dir holds reports of ajx: it is an attempt, or an output folder, with or without its plan. No path that
+// is written there counts.
+func ajxReports(dir string) bool {
+	if plannedTrial(dir) != "" || isAttempt(dir) {
+		return true
+	}
+	runs, _ := os.ReadDir(dir + "/runs")
+	return slices.ContainsFunc(runs, func(e os.DirEntry) bool { return isAttempt(dir + "/runs/" + e.Name()) })
+}
+
+// isAttempt: what is in dir tells it, also where no output folder is around it. A folder of the person can have a file or two with
+// such a name. Most folders are asked for two files only.
+func isAttempt(dir string) bool {
+	if !isFile(dir+"/state.json") && !isFile(dir+"/execute.raw.jsonl") {
+		return false
+	}
+	return len(util.MapOr(attemptIn(dir)["stages"])) > 0 || ownLeft(dir) > 2
+}
+
+// plannedTrial is the trial file that the plan in dir names, "" when ajx wrote no plan there.
+func plannedTrial(dir string) string {
 	path := filepath.Join(dir, "matrix-plan.json")
 	// ajx writes a small regular file; a pipe or a huge file of that name is not one of its plans.
 	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() > maxPlanBytes {
-		return false
+		return ""
 	}
 	plan, err := util.ReadJSON(path, nil)
-	if err != nil {
-		return false
+	if trial := util.S(util.Get(util.Map(plan), "trial_file")); err == nil && filepath.IsAbs(trial) { // ajx records the full path
+		return trial
 	}
-	trial := util.S(util.Get(util.Map(plan), "trial_file"))
-	return filepath.IsAbs(trial) && inside(Resolve(trial), fixture) // ajx records the full path
+	return ""
 }
 
 const maxPlanBytes = 16 << 20
 
 // ownAbove reports whether a link's target is inside a console's state folder,
-// a demo's workspaces or inside the output folder of a trial in the fixture. The walk itself never
+// a demo's workspaces or inside reports of ajx (outside the fixture: in an attempt, or in the output of a trial in the fixture). The walk itself never
 // enters those; only a link can lead into the middle of one. The folders that
 // hold the fixture do not count: a fixture inside such a folder is the
 // person's choice. Nor does what is brought from such a folder.
 func ownAbove(real, fixture string, brought func(root, real string) bool) bool {
 	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
-		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces || outputOfTrialIn(dir, fixture) && !brought(dir, real) {
+		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces {
+			return true
+		} else if ajxs := isAttempt(dir) || inside(dir, fixture) && ajxReports(dir) || ofTrialIn(dir, fixture); ajxs && !brought(dir, real) {
 			return true
 		}
 	}
 	return false
+}
+
+func ofTrialIn(dir, fixture string) bool {
+	trial := plannedTrial(dir)
+	return trial != "" && inside(Resolve(trial), fixture)
+}
+
+// nowLeftOut: ajx leaves path, a file below root, out for the reports around it.
+func nowLeftOut(path, root string) bool {
+	return lexistsThere(path) && ownAbove(Resolve(path), root, func(string, string) bool { return false })
 }
 
 // FixtureProblem names the setting to change when task.fixture_dir is itself
@@ -167,11 +197,15 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 	}
 	shared = map[string]map[string]bool{}
 	brought := func(root, real string) bool {
+		if out := filepath.Dir(filepath.Dir(root)); root == out+"/runs/"+filepath.Base(root) && !inside(fixture, out) { // an attempt in its output folder
+			root = out
+		}
 		if _, met := shared[root]; !met {
 			shared[root] = broughtFrom(sp, root)
 		}
 		return shared[root][real]
 	}
+	chosen := !inside(Resolve(util.S(sp["path"])), fixture) && ajxReports(fixture) // the task is about these reports
 	inOwn := func(real string) bool {
 		for _, dir := range own {
 			if inside(real, dir) && !((dir == output || dir == reports || dir == workspaces) && brought(dir, real)) {
@@ -191,7 +225,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 		}
 		name := filepath.Base(real)
 		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
-			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || outputOfTrialIn(real, fixture) && !brought(real, real)
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || !chosen && ajxReports(real) && !brought(real, real)
 	}
 	dir, realDir := "", "" // of the last path: a folder is asked about file by file
 	return leftOut, func(path string) bool {
@@ -222,7 +256,8 @@ func broughtFrom(sp M, root string) map[string]bool {
 	if fixture == "" || !inside(root, Resolve(fixture)) || defaultFolder(sp, root) { // else no workspace has it, and the trial folder is as before
 		return nil
 	}
-	files, moved, theirs, first := map[string]bool{}, movedReports(sp, root), notByAjx(sp, root), map[string]bool{}
+	files, moved, first := map[string]bool{}, movedReports(sp, root), map[string]bool{}
+	theirs, _ := notByAjx(sp, root)
 	if !moved && len(theirs) == 0 { // the usual output folder
 		return nil
 	}
@@ -257,6 +292,17 @@ func broughtFrom(sp M, root string) map[string]bool {
 
 var repeatName = regexp.MustCompile(`-r[0-9]+(?:-[0-9a-f]{8})?$`) // the second: in replaced/, where one file of an attempt can lie alone
 
+// ownLeft is ownIn without a state.json of another tool.
+func ownLeft(dir string) int {
+	own := ownIn(dir)
+	if own > 0 && attemptIn(dir) == nil && isFile(dir+"/state.json") {
+		if state, err := util.ReadJSON(dir+"/state.json", nil); err == nil && util.Truthy(state) { // whole
+			own--
+		}
+	}
+	return own
+}
+
 // ownIn counts the files in dir that have a name of ownFiles; a person has a .gitignore, too.
 func ownIn(dir string) (own int) {
 	for _, file := range ownFiles[1:] {
@@ -273,15 +319,22 @@ func looksLikeAttempt(dir string, own int) bool {
 }
 
 // notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among). An attempt that was put
-// aside there (runs-first/a-r1), or committed in part, is known by the files in it.
-func notByAjx(sp M, root string) map[string]bool {
-	files, attempts := map[string]bool{}, map[string]bool{".": false}
+// aside there (runs-first/a-r1), or committed in part, is known by the files in it. unsure are the folders that hold only a file or two
+// of an attempt, and that no plan names: they can be the person's.
+func notByAjx(sp M, root string) (files, unsure map[string]bool) {
+	files, unsure = map[string]bool{}, map[string]bool{}
+	attempts, order := map[string]bool{".": false}, util.List(util.ReadMap(root + "/matrix-plan.json")["order"])
 	var ofAttempt func(dir string) bool
 	ofAttempt = func(dir string) bool {
 		is, known := attempts[dir]
 		if !known {
-			is = looksLikeAttempt(root+"/"+dir, ownIn(root+"/"+dir)) || ofAttempt(filepath.Dir(dir))
+			own := ownLeft(root + "/" + dir)
+			is = looksLikeAttempt(root+"/"+dir, own) || ofAttempt(filepath.Dir(dir))
 			attempts[dir] = is
+			stateless := own < ownIn(root+"/"+dir) || !isFile(root+"/"+dir+"/state.json")
+			if is && own > 0 && own < 3 && stateless && !ofAttempt(filepath.Dir(dir)) && filepath.Base(filepath.Dir(dir)) != "replaced" && !slices.Contains(order, any(filepath.Base(dir))) {
+				unsure[dir] = true
+			}
 		}
 		return is
 	}
@@ -295,7 +348,7 @@ func notByAjx(sp M, root string) map[string]bool {
 			files[name[1:]] = true
 		}
 	})
-	return files
+	return files, unsure
 }
 
 // defaultFolder: root is the ajx-reports folder beside a trial file, or in it. A trial folder can have another name by now.
@@ -310,18 +363,35 @@ func defaultFolder(sp M, root string) bool {
 	return false
 }
 
-// movedReports: root holds reports of a trial that no trial writes to there any more.
+// movedReports: root holds reports of ajx that no trial writes to there any more, as far as that is known.
 func movedReports(sp M, root string) bool {
 	plan := util.ReadMap(root + "/matrix-plan.json")
 	output, _, _, _, _ := ownFolders(sp)
 	made, trial := util.S(plan["output_dir"]), util.S(plan["trial_file"])
-	if made == "" || root == output || Resolve(made) == root {
+	if root == output {
 		return false
 	}
-	settings := M{} // the folder has another name now, and the trial names it
-	_, _ = util.DecodeTOMLFile(trial, &settings)
-	return Resolve(filepath.Join(filepath.Dir(trial), util.S(util.Get(settings, "trial", "output_dir")))) != root &&
-		Resolve(util.S(util.Get(settings, "trial", "output_dir"))) != root
+	if made == "" && trial == "" { // no plan: an attempt knows where it was made
+		for _, path := range util.GlobIn(root, "runs/*/state.json") {
+			if at := util.S(util.Get(util.ReadMap(path), "place", "run_dir")); at != "" {
+				made = filepath.Dir(filepath.Dir(at))
+			}
+		}
+		return ajxReports(root) && (made == "" || Resolve(made) != root)
+	}
+	if made == "" || Resolve(made) == root {
+		return false
+	}
+	// The folder has another name now and the trial names it, or the whole project has: then the trial lies where it lay, seen from here.
+	way, _ := filepath.Rel(made, trial)
+	for _, trial := range []string{trial, filepath.Join(root, way)} {
+		settings := M{}
+		_, _ = util.DecodeTOMLFile(trial, &settings)
+		if out := util.S(util.Get(settings, "trial", "output_dir")); out != "" && (Resolve(filepath.Join(filepath.Dir(trial), out)) == root || Resolve(out) == root) {
+			return false
+		}
+	}
+	return true
 }
 
 // millOutput: Mill builds the project beside dir in it. One that git tracks stays.
@@ -397,10 +467,13 @@ func special(path string) string {
 	return "a device"
 }
 
+const onlyTracked = ". Whole reports of ajx come in only when git tracks them, whatever folder of the project they are in"
+
 // LeftOutNotes is one line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to,
 // and hookNotes.
 func LeftOutNotes(sp M) (notes []string) {
-	var found, own []string
+	var found, own, old []string
+	aside := ""
 	_, shared, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) })
 	if err != nil {
 		return nil // said elsewhere, and nothing is copied
@@ -411,15 +484,26 @@ func LeftOutNotes(sp M) (notes []string) {
 	fixture := Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
 	_, _, _, workspaces, _ := ownFolders(sp)
 	for root, brought := range shared {
-		if root == workspaces || defaultFolder(sp, root) || !inside(root, fixture) {
+		if root == workspaces || defaultFolder(sp, root) {
+			continue
+		} else if !inside(root, fixture) { // a link leads there
+			if ajxReports(root) && !ofTrialIn(root, fixture) {
+				own, aside = append(own, root+"/"), onlyTracked
+			}
 			continue
 		} else if movedReports(sp, root) {
 			if len(brought) == 0 {
-				own = append(own, root[len(fixture)+1:]+"/")
+				own, aside = append(own, root[len(fixture)+1:]+"/"), onlyTracked
+			} else if plannedTrial(root) == "" && slices.ContainsFunc(slices.Collect(maps.Keys(brought)), isAttempt) {
+				old = append(old, root[len(fixture)+1:]+"/")
 			}
 			continue
 		}
-		for name := range notByAjx(sp, root) {
+		files, unsure := notByAjx(sp, root)
+		for name := range unsure {
+			own = append(own, root[len(fixture)+1:]+"/"+name+"/")
+		}
+		for name := range files {
 			rel, _ := filepath.Rel(fixture, root+"/"+name)
 			if !brought[root+"/"+name] && !neverInput(filepath.Base(name)) && !logFile(filepath.Base(name)) && !quietFiles.MatchString(rel) {
 				own = append(own, rel)
@@ -429,7 +513,12 @@ func LeftOutNotes(sp M) (notes []string) {
 	if len(own) > 0 {
 		slices.Sort(own)
 		notes = append(notes, "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "+InputList(slices.Compact(own))+
-			". If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
+			". If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it"+aside)
+	}
+	if len(old) > 0 {
+		slices.Sort(old)
+		notes = append(notes, "git tracks these reports of earlier attempts, so the workspace gets them and the worker can read them: "+InputList(old)+
+			". If it must not, move them out of "+fixture)
 	}
 	return append(notes, hookNotes(sp)...)
 }

@@ -28,13 +28,7 @@ func ofPerson(out string, sp M, id string) bool {
 	if attemptIn(dir) != nil {
 		return false
 	}
-	own := ownIn(dir)
-	if isFile(dir + "/state.json") {
-		if state, err := util.ReadJSON(dir+"/state.json", nil); err == nil && util.Truthy(state) { // whole, and of another tool
-			own--
-		}
-	}
-	if looksLikeAttempt(dir, own) {
+	if looksLikeAttempt(dir, ownLeft(dir)) {
 		return false
 	} else if !repeatName.MatchString(id) {
 		return true
