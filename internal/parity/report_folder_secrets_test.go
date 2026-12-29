@@ -57,6 +57,7 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		{name: "tracked attempts and a rule for the raw output", open: true, before: committed + " && echo '*.jsonl' >> .git/info/exclude"},
 		{name: "tracked attempts without the plan", open: true, before: committed + " && git rm -q --cached ajx-reports/p/t/matrix-plan.json && $COMMIT"},
 		{name: "opened and deleted", open: true, before: opened + " && git add -A && $COMMIT && rm -r ajx-reports"},
+		{name: "opened with an own rule and deleted then closed as ajx says", before: opened + " && echo '/mine.txt' >> ajx-reports/p/t/.gitignore && git add -A && $COMMIT && rm -r ajx-reports && " + closed + " && grep -q mine ajx-reports/p/t/.gitignore && git add -A && $COMMIT", pages: true},
 		{name: "opened for one file of each", open: true, takes: "run.json", before: opened + ` && printf '/runs/*/*\n!/runs/*/run.json\n' >> ajx-reports/p/t/.gitignore`},
 		{name: "opened for one cell", open: true, before: opened + ` && printf '/runs/*\n!/runs/c-*\n' >> ajx-reports/p/t/.gitignore`},
 		{name: "opened and closed again by hand", before: opened + " && git add -A && $COMMIT && echo '*' >> ajx-reports/p/t/.gitignore", pages: true},

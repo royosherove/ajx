@@ -139,21 +139,26 @@ func TakenByGit(output string, folders []string) string {
 	if !exists(filepath.Join(top, ".gitignore")) {
 		theirs = inGit(top)
 	}
+	there, before := thereIs(top), ""
+	if there != top {
+		before = "mkdir -p " + ShellQuote(output) + " && "
+	}
 	switch {
 	case IgnoreMarked(top):
 	case len(theirs) > 0: // it comes back, with its rules
 		if !strings.HasPrefix(string(theirs), ignoreMark) || slices.ContainsFunc(strings.Split(string(theirs), "\n"), func(line string) bool {
-			return strings.TrimSpace(line) != "" && line[0] != '#'
+			return slices.Contains([]string{"*", "/*", "/runs/", "runs/", "/runs", "runs"}, strings.TrimSpace(line))
 		}) {
 			return ""
 		}
 		why = "the .gitignore that git has for it lets them in"
+		name, _ := filepath.Rel(there, filepath.Join(top, ".gitignore"))
+		before = "git -C " + ShellQuote(there) + " checkout -- " + ShellQuote(name) + " && " // with the person's own rules
 	case trackedByGit(top):
 		why = "earlier ones in it or beside it are committed"
 	default:
 		return "" // Make closes each of them, and so where a rule leaves all of it out: that rule can go
 	}
-	there := thereIs(top)
 	ask := []string{"check-ignore", "--no-index", "--"}
 	for _, folder := range folders {
 		for _, name := range kept {
@@ -163,12 +168,8 @@ func TakenByGit(output string, folders []string) string {
 	if ignored, err := askGit(there, ask...); err == nil && bytes.Count(ignored, []byte("\n")) == len(folders)*len(kept) { // no answer: the choice stands
 		return ""
 	}
-	mkdir := ""
-	if there != top {
-		mkdir = "mkdir -p " + ShellQuote(output) + " && "
-	}
 	return fmt.Sprintf("`git add` takes the reports of new attempts in %s, as %s. They can hold secrets, such as what the agent printed. To keep new ones "+
-		`out of git, type: %sprintf '\n/runs/\n/synthesis/\n/share/\n' >> %s`, output, why, mkdir, ShellQuote(output+"/.gitignore"))
+		`out of git, type: %sprintf '\n/runs/\n/synthesis/\n/share/\n' >> %s`, output, why, before, ShellQuote(output+"/.gitignore"))
 }
 
 var ignoreLock sync.Mutex

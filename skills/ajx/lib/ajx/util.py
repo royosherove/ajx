@@ -1661,22 +1661,23 @@ def taken_by_git(out, folders):
     top = Path(os.path.realpath(out))
     if _closed(top) or not in_repository(top):
         return ""
+    there = _nearest(top)
+    make = "" if there == top else f"mkdir -p {shlex.quote(str(out))} && "
     if ignore_marked(top):
         why = "the .gitignore in it lets them in"
     elif not os.path.lexists(top / ".gitignore") and (theirs := _in_git(top)):   # it comes back, with its rules
-        if not theirs.startswith(_IGNORE_MARK.encode()) or any(line.strip() and not line.startswith(b"#") for line in theirs.splitlines()):
+        if not theirs.startswith(_IGNORE_MARK.encode()) or {b"*", b"/*", b"/runs/", b"runs/", b"/runs", b"runs"} & {line.strip() for line in theirs.splitlines()}:
             return ""
         why = "the .gitignore that git has for it lets them in"
+        make = f"git -C {shlex.quote(str(there))} checkout -- {shlex.quote(str((top / '.gitignore').relative_to(there)))} && "   # with the person's own rules
     elif _tracked_by_git(top):
         why = "earlier ones in it or beside it are committed"
     else:
         return ""   # own_folder closes each of them, and so where a rule leaves all of it out: that rule can go
-    there = _nearest(top)
     paths = [str(top / folder / name) for folder in folders for name in _KEPT]
     asked = _git(there, "check-ignore", "--no-index", "--", *paths)
     if asked and asked.returncode == 0 and len(asked.stdout.splitlines()) == len(paths):   # no answer: the choice stands
         return ""
-    make = "" if there == top else f"mkdir -p {shlex.quote(str(out))} && "
     return (f"`git add` takes the reports of new attempts in {out}, as {why}. They can hold secrets, such as what the agent printed. To keep new ones "
             f"out of git, type: {make}printf '\\n/runs/\\n/synthesis/\\n/share/\\n' >> {shlex.quote(f'{out}/.gitignore')}")
 
