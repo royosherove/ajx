@@ -1633,7 +1633,10 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
         return ""
     own = IGNORE_ALL.encode("ascii")
     text = _in_git(folder) if siblings and not top else None   # somebody deleted the folder
-    if text is None and (top or siblings) and taken_by_git(top or folder, [os.path.relpath(folder, top)] if top else ["runs/new"]):
+    name = os.path.relpath(folder, top) if top else ""
+    if not name or name.startswith("replaced/"):   # attempts lie there too: the choice for those in runs/ counts
+        name = "runs/new"
+    if text is None and (top or siblings) and taken_by_git(top or folder, [name]):
         return ""   # said before a start
     try:
         fh = open(folder / ".gitignore", "xb")

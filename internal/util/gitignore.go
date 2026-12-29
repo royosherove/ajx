@@ -67,7 +67,9 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		top, name := folder, "runs/new"
 		if o.Top != "" {
 			top = o.Top
-			name, _ = filepath.Rel(top, folder)
+			if rel, _ := filepath.Rel(top, folder); !strings.HasPrefix(rel, "replaced/") { // attempts lie there too: the choice for those in runs/ counts
+				name = rel
+			}
 		}
 		if (o.Top != "" || o.Siblings) && TakenByGit(top, []string{name}) != "" {
 			return "", nil // said before a start
