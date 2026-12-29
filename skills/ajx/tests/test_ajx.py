@@ -1377,9 +1377,8 @@ class ReviewRegressionTest(unittest.TestCase):
         import contextlib, io
         from ajx import plugins
         cli = _cli()
-        self.assertEqual([n for n in plugins.names("harness") if n != "console-demo"
-                          and getattr(plugins.get("harness", n), "enforces_budget", False)],
-                         ["claude-code"])  # a plugin harness that says nothing does not enforce it; the demo spends nothing
+        self.assertEqual([n for n in plugins.names("harness") if getattr(plugins.get("harness", n), "enforces_budget", False)],
+                         ["claude-code"])  # a plugin harness that says nothing does not enforce it
         mark = "max_budget_usd is not enforced by "
         tail = ": timeout_seconds is what limits a run there\n"
 
@@ -1430,13 +1429,16 @@ class ReviewRegressionTest(unittest.TestCase):
             shutil.copytree(Path(__file__).resolve().parent.parent / "examples" / "console-demo", demo,
                             ignore=shutil.ignore_patterns("__pycache__"))
             trial = demo / "trial.toml"
-            text = trial.read_text()
-            self.assertIn("timeout_seconds = 300\n", text)
-            trial.write_text(text.replace("timeout_seconds = 300\n", "timeout_seconds = 300\nmax_budget_usd = 5\n", 1))
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                self.assertEqual(cli.main(["validate", str(trial)]), 0)
-            self.assertNotIn("max_budget_usd", output.getvalue())
+            capped = trial.read_text().replace("[trial]\n", "[trial]\nmax_budget_usd = 5\n", 1)
+            self.assertIn("max_budget_usd = 5", capped)
+            declared = capped.replace('[reporter]\nharness = "console-demo"\n',
+                                      '[adapters.console-demo]\nexecute = ["/bin/sh", "-c", "true"]\n', 1)
+            for text, count in ((capped, 0), (declared, 1)):  # a declared adapter under its name is not the demo
+                trial.write_text(text)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["validate", str(trial)]), 0)
+                self.assertEqual(output.getvalue().count("max_budget_usd"), count, output.getvalue())
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming

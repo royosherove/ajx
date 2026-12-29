@@ -70,6 +70,7 @@ func NeverFailsWarning(cmd string) string {
 // own word (BaseHarness.EnforcesBudget). For a harness ajx does not ship (one
 // declared in the trial, or a plugin) that word may be missing though the
 // harness has a cap of its own, so the warning only says ajx cannot tell.
+// The bundled demo gets no warning: it calls no model and spends nothing.
 func BudgetWarnings(sp util.M, plan []PlanItem) []string {
 	if !util.Truthy(util.Get(sp, "trial", "max_budget_usd")) {
 		return nil
@@ -86,6 +87,9 @@ func BudgetWarnings(sp util.M, plan []PlanItem) []string {
 			continue
 		}
 		if h, err := HarnessFor(sp, name); err != nil || h.Base().EnforcesBudget {
+			continue
+		}
+		if _, declared := util.MapOr(sp["adapters"])[name]; name == "console-demo" && !declared {
 			continue
 		}
 		if cells[name] == nil {

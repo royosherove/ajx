@@ -353,18 +353,22 @@ func TestSpendCapOnTheDemoWarnsOfNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Replace(string(file), "timeout_seconds = 300\n", "timeout_seconds = 300\nmax_budget_usd = 5\n", 1)
-	if err := os.WriteFile(trial, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errText := run(t, "validate", trial)
-	if code != 0 || strings.Contains(out, "max_budget_usd") {
-		t.Fatalf("validate: %d\n%s%s", code, out, errText)
+	capped := strings.Replace(string(file), "[trial]\n", "[trial]\nmax_budget_usd = 5\n", 1)
+	// A declared adapter under its name is not the demo.
+	declared := strings.Replace(capped, "[reporter]\nharness = \"console-demo\"\n",
+		"[adapters.console-demo]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n", 1)
+	for text, want := range map[string]int{capped: 0, declared: 1} {
+		if err := os.WriteFile(trial, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errText := run(t, "validate", trial)
+		if code != 0 || !strings.Contains(text, "max_budget_usd = 5") || strings.Count(out, "max_budget_usd") != want {
+			t.Fatalf("validate: %d, want %d warnings\n%s%s", code, want, out, errText)
+		}
 	}
 }
 
-// "Can enforce" is the harness's own word, not a list of names here. The demo,
-// which another test may have registered, spends nothing.
+// "Can enforce" is the harness's own word, not a list of names here.
 func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
 	plugin.Load("")
 	for _, name := range plugin.Names("harness") {
@@ -372,7 +376,7 @@ func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if h.Base().EnforcesBudget != (name == "claude-code" || name == "console-demo") {
+		if h.Base().EnforcesBudget != (name == "claude-code") {
 			t.Errorf("%s: EnforcesBudget = %v", name, h.Base().EnforcesBudget)
 		}
 	}

@@ -1183,13 +1183,16 @@ def budget_warnings(spec, plan):
     """A spend cap that the harness of a planned cell does not enforce: the cap is read and then ignored there.
     One warning for each such harness, naming its cells. Whether a harness enforces the cap is its own word
     (Harness.enforces_budget). For a harness ajx does not ship (one declared in the trial, or a plugin) that word
-    may be missing though the harness has a cap of its own, so the warning only says ajx cannot tell."""
+    may be missing though the harness has a cap of its own, so the warning only says ajx cannot tell.
+    The bundled demo gets no warning: it calls no model and spends nothing."""
     if not spec["trial"].get("max_budget_usd"):
         return []
     planned = {c["id"] for c, _ in plan}
     cells, shipped = {}, {}
     for c in spec["cells"]:
         harness = harness_for(spec, c["harness"])
+        if c["harness"] == "console-demo" and c["harness"] not in (spec.get("adapters") or {}):
+            continue
         if c["id"] in planned and not getattr(harness, "enforces_budget", False):
             cells.setdefault(c["harness"], []).append(c["id"])
             shipped[c["harness"]] = (c["harness"] not in (spec.get("adapters") or {})
