@@ -854,8 +854,43 @@ class KeptTests(unittest.TestCase):
         kept_reports.Reports(out, self.said.append)
         ends("done")   # it ran to its end and failed: who deletes it now begins anew
         self.sh(f"rm -r {path.parent}")
-        self.assertEqual((kept_reports.left(out), kept_reports.Reports(out, self.said.append).back), ([], []))
+        reports = kept_reports.Reports(out, self.said.append)
+        self.assertEqual((kept_reports.left(out), reports.back), ([], []))
+        reports.begin()
         self.sh(f"test ! -e {path.parent} && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+
+    def test_what_a_person_did_since_is_meant_so(self):
+        # between two runs, whatever ajx still has: after a kill, and while a cleanup is owed
+        for how in ("killed", "owed"):
+            with self.subTest(how):
+                self.begin()
+                self.reports_trial("echo river1234", 2)
+                self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "render", "archive"])
+                out, at = self.out, self.out / "runs/a-r1"
+                state = json.loads((at / "state.json").read_text())
+                state["teardown"] = {"status": "failed"}
+                (at / "state.json").write_text(json.dumps(state))
+                self.sh(f"cp -r {at} old && sed -i.b 's/exit=0/exit=9/; s/river1234/y/' old/digest.md && rm old/*.b")
+
+                def following():
+                    reports = kept_reports.Reports(out, self.said.append)
+                    reports.owed = lambda name: name == "a-r1"
+                    reports.begin()
+                    return reports
+                reports = following()
+                if how == "owed":
+                    reports.end()
+                    self.sh(f"rm {at}/execute.raw.jsonl")   # because of what is in it
+                self.sh(f"for f in $(grep -rl river1234 {at}); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> {at}/digest.md; echo mine > {at}/mine.txt")
+                self.said.clear()
+                reports = following()
+                self.sh(f"rm {at}/mine.txt {at}/digest.md; cp old/digest.md {at}/; ! grep -rl river1234 {at} || exit 1")
+                reports.end()
+                self.sh(f"grep -q 'my words' {out}/replaced/a-r1-*/digest.md && grep -q mine {at}/mine.txt && rm -r {at}")
+                back = kept_reports.Reports(out, lambda line: None).back
+                self.assertTrue(how == "killed" or back == [], back)   # its cleanup had run to its end
+                self.sh(f"! grep -rl river1234 {out} | grep -v /a-r2")
+                self.assertEqual("\n".join(self.said).count("NOTE "), 1, self.said)
 
     def test_an_attempt_that_comes_in_while_others_work_does_not_count(self):
         # Fault SC16-5: `git checkout .` in a run of some attempts put an old one of another cell there, and it counted as made from today's files
@@ -870,15 +905,13 @@ class KeptTests(unittest.TestCase):
         self.sh(f"test -e {out}/runs/a-r1/state.json && test -e {out}/runs/a-r2/state.json && test ! -e {out}/runs/a-r3 && ls {out}/replaced/a-r3-*/state.json")
         self.assertEqual((said.count("NOTE a-r3 came into the output folder while ajx worked"), said.count("NOTE other")), (1, 0), said)
         kept_reports.Reports(out, self.said.append).begin()   # an ajx that is killed now
-        self.sh(f"cp -r old/a-r4 {out}/runs/")   # the next one knows it, too
-        reports = kept_reports.Reports(out, self.said.append)
-        self.sh(f"test -e {out}/runs/a-r2/state.json && test ! -e {out}/runs/a-r4")
-        reports.end()
-        self.sh(f"cp -r old/a-r4 {out}/runs/")   # ajx has ended: that is the person's own act
+        self.sh(f"cp -r old/a-r4 {out}/runs/")   # it can have been finished elsewhere, and is paid for
         reports = kept_reports.Reports(out, self.said.append)
         reports.begin()
+        self.sh(f"cp -r old/a-r3 {out}/runs/a-r3-mine")   # a copy that the person makes is not in the plan
         reports.end()
-        self.sh(f"test -e {out}/runs/a-r4/state.json")
+        self.sh(f"test -e {out}/runs/a-r4/state.json && test -e {out}/runs/a-r3-mine")
+        self.assertEqual("\n".join(self.said).count("NOTE a-r4 came into the output folder after an ajx began there that was killed"), 1)
 
     def test_a_gitignore_alone_is_no_attempt_that_began(self):
         # fault H976: it counted as one that began and lost its state

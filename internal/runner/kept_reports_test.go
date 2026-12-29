@@ -289,10 +289,49 @@ func TestAnOwedCleanupIsKnownAfterAStopAndGit(t *testing.T) {
 	_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
 	ends()
 	k.sh("rm -r " + out + "/runs/a-r1")
-	if _, back := spec.ReportsOf(out, func(string) {}); len(back)+len(spec.ReportsLeft(out)) != 0 {
+	r, back := spec.ReportsOf(out, func(string) {})
+	if len(back)+len(spec.ReportsLeft(out)) != 0 {
 		t.Fatal(back)
 	}
+	r.Begin()
 	k.sh("test ! -e " + out + "/runs/a-r1 && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+}
+
+// What a person does in the reports between two runs is meant so, whatever ajx still has: after a kill, and while a cleanup is owed.
+func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
+	for _, how := range []string{"killed", "owed"} {
+		k := newKeptTrial(t)
+		out := k.root + "/trial/ajx-reports/p/t"
+		k.run(k.trial("echo river1234", 2), false, "prepare", "execute", "verify", "teardown", "normalize", "render", "archive")
+		at := out + "/runs/a-r1"
+		state := util.ReadMap(at + "/state.json")
+		state["teardown"] = M{"status": "failed"}
+		_ = util.WriteJSON(at+"/state.json", state)
+		k.sh("cp -r " + at + " old && sed -i.b 's/exit=0/exit=9/; s/river1234/y/' old/digest.md && rm old/*.b")
+		next := func() *spec.Reports {
+			r, _ := spec.ReportsOf(out, func(line string) { k.said = append(k.said, line) })
+			r.Owed = func(id string) bool { return id == "a-r1" }
+			r.Begin()
+			return r
+		}
+		if r := next(); how == "owed" {
+			r.End()
+			k.sh("rm " + at + "/execute.raw.jsonl") // because of what is in it
+		}
+		k.sh("for f in $(grep -rl river1234 " + at + "); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> " + at + "/digest.md; echo mine > " + at + "/mine.txt")
+		k.said = nil
+		r := next()
+		k.sh("rm " + at + "/mine.txt " + at + "/digest.md; cp old/digest.md " + at + "/; ! grep -rl river1234 " + at + " || exit 1")
+		r.End()
+		k.sh("grep -q 'my words' " + out + "/replaced/a-r1-*/digest.md && grep -q mine " + at + "/mine.txt && rm -r " + at)
+		if _, back := spec.ReportsOf(out, func(string) {}); how == "owed" && len(back) != 0 { // its cleanup had run to its end
+			t.Fatal(back)
+		}
+		k.sh("! grep -rl river1234 " + out + " | grep -v /a-r2")
+		if n := strings.Count(strings.Join(k.said, "\n"), "NOTE "); n != 1 {
+			t.Fatal(how, k.said)
+		}
+	}
 }
 
 // Fault SC16-5: `git checkout .` in a run of some attempts put an old one of another cell there, and it counted as made from today's files.
@@ -314,15 +353,15 @@ func TestAnAttemptThatComesInWhileOthersWorkDoesNotCount(t *testing.T) {
 	}
 	r, _ := spec.ReportsOf(out, log)
 	r.Begin()                                // an ajx that is killed now
-	k.sh("cp -r old/a-r4 " + out + "/runs/") // the next one knows it, too
-	r, _ = spec.ReportsOf(out, log)
-	k.sh("test -e " + out + "/runs/a-r2/state.json && test ! -e " + out + "/runs/a-r4")
-	r.End()
-	k.sh("cp -r old/a-r4 " + out + "/runs/") // ajx has ended: that is the person's own act
+	k.sh("cp -r old/a-r4 " + out + "/runs/") // it can have been finished elsewhere, and is paid for
 	r, _ = spec.ReportsOf(out, log)
 	r.Begin()
+	k.sh("cp -r old/a-r3 " + out + "/runs/a-r3-mine") // a copy that the person makes is not in the plan
 	r.End()
-	k.sh("test -e " + out + "/runs/a-r4/state.json")
+	k.sh("test -e " + out + "/runs/a-r4/state.json && test -e " + out + "/runs/a-r3-mine")
+	if strings.Count(said, "NOTE a-r4 came into the output folder after an ajx began there that was killed") != 1 {
+		t.Fatal(said)
+	}
 }
 
 // Fault H976: a .gitignore alone in the folder of an attempt counted as one that began and lost its state.

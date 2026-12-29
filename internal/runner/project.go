@@ -446,13 +446,17 @@ func GoneReports(out string) (parts []M) {
 	}
 	kept := keptReports(out, LockError(out) == nil)
 	for _, id := range util.SortedKeys(kept) {
-		text := "reports of it are gone from `" + out + "`. ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
+		how, end := "reports of it are gone from `"+out+"`", " you deleted them yourself, delete that folder too."
+		if at := filepath.Join(out, "runs", id); spec.OtherReports(at, kept[id]) {
+			how, end = "other reports stand in the place of its own in `"+at+"`", " the others are right, delete that folder."
+		}
+		text := how + ". ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
 		if owed := cleanupOwed(util.S(util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")["trial_file"]), out, id); owed != "" {
 			text += "I" + owed[1:] + " After that: if"
 		} else {
 			text += "If"
 		}
-		tell(id, text+" you deleted them yourself, delete that folder too.")
+		tell(id, text+end)
 	}
 	return parts
 }

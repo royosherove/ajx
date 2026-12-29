@@ -382,7 +382,7 @@ there that it did not write itself, and keeps it like any other file of your pro
 A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
 `run`, `status`, `results`, the reports and the console leave your folders in `runs/` out. An attempt that lost its `state.json` is no folder of
 yours: when the trial plans it, or when a file or folder in `NAME-r1` has a name that ajx gives (`report.html`, `workspace`), ajx says so and starts no worker.
-A folder that is empty or has only a `.gitignore`, as after `rm -rf runs/NAME-r1/*`, is an attempt that has not started: the next `ajx run` makes it.
+A folder that is empty or has only a `.gitignore`, as after `rm -rf runs/NAME-r1/*`, is an attempt that has not started: the next `ajx run` makes it, but not after a kill, or when its cleanup was cut: then what ajx still has of it comes back.
 Of one that the trial does not plan it says which folder to move out of `runs/`; the finished attempts stay as they are.
 What another `ajx run` at work takes away or writes anew itself is not named.
 What the workspace gets of them is in the skill, under "What the fixture copy leaves out".
@@ -414,8 +414,8 @@ of the finished attempts has a second name in the store.
   by the times and the outcome in `verify.json`, by the times in `run.json` and by the task window in `report.html`. After a kill, or when they cannot be moved, the next `ajx run` does it; `ajx report` and `ajx export` do it then too.
   When only other files are changed, such as `asks.json` or `telemetry.execute.json`, ajx does not see it.
 - An attempt that was not there when the run began, and that comes in while ajx works on others (`--cells`, `--runs`), does not count: ajx cannot tell from which files it was made. It goes to `replaced/<attempt>-<random>`, ajx says so, and
-  the next `ajx run` makes that attempt. The attempts that lay there before the run stay.
-- **After `ajx run` or `ajx ci` has ended, git is your own act:** `git checkout .` or `git pull` then puts other reports there, and ajx takes them as they are. Commit or copy your own first.
+  the next `ajx run` makes that attempt. The attempts that lay there before the run stay. When such an attempt came after an ajx was killed there, for example because you went on on another machine, it counts, and the next `ajx run` names it.
+- **After `ajx run` or `ajx ci` has ended, git is your own act:** `git checkout .` or `git pull` then puts other reports there, and ajx takes them as they are. Commit or copy your own first. One exception: an attempt whose cleanup is owed comes back with the next `ajx run`, so that the cleanup is not forgotten.
 - The same holds while an attempt is at work, in each stage: ajx knows each file that it wrote for it. Another one in the place of its checks, its costs or what its worker
   printed goes to `replaced/` too, and ajx's own comes back. When an old folder of an attempt comes back before that attempt began, all of it goes there, and the attempt
   starts as planned. Until ajx looks again, at the end of a command or a stage, `ajx status`, `ajx results` and the console show what ajx wrote last, not the old ones (but `index.html` and `matrix.md` are written at the end only); of an attempt that has not begun they show the old ones until its turn comes. What a paid call prints is not told apart when something writes into that very file, as `cp -r` of
@@ -430,7 +430,7 @@ of the finished attempts has a second name in the store.
 - An older `matrix-plan.json`, `input-files.json` or `task-prompt.md` in the output folder goes to `replaced/<random>` in the same way. ajx does not see an older `input-files.json` above 8 MB, some 50,000 files.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
   or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill, a stop and a run that ended they also stay while a cleanup is owed, for example because its command failed, or because a run asked first or was stopped:
-  ajx names it, also in a new output folder and after `git checkout .` or `git clean`, until it is done or you close it with `--cleaned-by-hand`. When the cleanup had run to its end and failed, and you delete the attempt, it is made anew and not named any more. When the output folder is gone, they go after 90 days.
+  ajx names it, also in a new output folder and after `git checkout .` or `git clean`, until it is done or you close it with `--cleaned-by-hand`. When the cleanup had run to its end and failed, and you delete the attempt, it is made anew and not named any more. What you change or delete in its folder while it still has its `state.json` is meant so, and does not come back. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
 - Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,

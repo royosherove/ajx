@@ -566,8 +566,11 @@ def gone_reports(out):
         with suppress(OSError, ValueError, RecursionError):
             plan = read_json(Path(f"{kept_reports.place(out)}/matrix-plan.json"), {})
         owed = cleanup_owed(str(plan.get("trial_file") or "") if isinstance(plan, dict) else "", out, name, state_folder(out, name))
-        tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
-             + (f"I{owed[1:]} After that: if" if owed else "If") + " you deleted them yourself, delete that folder too.")
+        how, end = f"reports of it are gone from `{out}`", " you deleted them yourself, delete that folder too."
+        if kept_reports.other_reports(f"{out}/runs/{name}", found[name]):
+            how, end = f"other reports stand in the place of its own in `{out}/runs/{name}`", " the others are right, delete that folder."
+        tell(name, f"{how}. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
+             + (f"I{owed[1:]} After that: if" if owed else "If") + end)
     return said
 
 

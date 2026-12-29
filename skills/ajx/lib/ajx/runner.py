@@ -5749,7 +5749,8 @@ class _Crowd:
 def _reports_of(out, log):
     reports = kept_reports.Reports(out, log)
     if reports.back:
-        log(f"NOTE reports of {inputfiles.listing(reports.back)} were gone, and an ajx before this one was killed or could not put them back. "
+        why = "a cleanup is still owed there, so ajx has to put them back" if any(project_files.owes(out, name) for name in reports.back) else "an ajx before this one was killed or could not put them back"
+        log(f"NOTE reports of {inputfiles.listing(reports.back)} were gone, and {why}. "
             "ajx did it now. For new attempts, use a new output_dir.")
     from . import left_worker
     for one in left_worker.look(out):   # its launch record came after the last second name: with it the worker can be ended
@@ -5762,7 +5763,7 @@ def _reports_of(out, log):
 
 def others_aside(out, log):
     """For a command that writes or hands out reports: after a kill others can stand in the place of those that ajx wrote last."""
-    if any(os.path.lexists(f"{out}/runs/{name}/state.json") for name in kept_reports.left(out)):
+    if any(kept_reports.other_reports(f"{out}/runs/{name}", f"{kept_reports.place(out)}/runs/{name}") for name in kept_reports.left(out)):
         with suppress(LockedError, specmod.SpecError, OSError):   # an ajx at work does it itself
             bring_reports(out, log)
 
