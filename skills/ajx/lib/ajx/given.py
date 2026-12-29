@@ -165,7 +165,9 @@ def _look_plan(run, known):
             found = []
             for kept in filter(None, (_unseen(kept, seen) for kept in _kept(plan))):
                 folder = runs / kept.get("attempt", "-")
-                if _holds_files(folder) or _readable(kept):   # else it is told once (marks_lost)
+                if not _holds_files(folder):
+                    kept = _readable(kept)[0]   # the others are told once (marks_lost)
+                if kept:
                     found.append(_look(kept, {*known, *_in_settings}, folder))
             _elsewhere[at] = stamp, ({name for names, *_ in found for name in names}, any(unread for _, unread, _ in found), any(keyless for *_, keyless in found)), []
 
@@ -177,9 +179,14 @@ def _holds_files(folder):
 
 
 def _readable(record):
-    """A settings.key is there with which one of its marks can be read, or it has none. keys has today's."""
-    given, before = _table(record.get("given")), _table(record.get("given_before"))
-    return any(sign in keys or sign.startswith(_NO_KEY) for sign in given) or bool(before) and _readable(before) or not given
+    """(the record of a deleted attempt without the marks whose settings.key is gone, None when none is left; there were such). keys has
+    today's."""
+    given = {sign: marks for sign, marks in _table(record.get("given")).items() if sign in keys or sign.startswith(_NO_KEY)}
+    before, lost = _readable(_table(record["given_before"])) if _table(record.get("given_before")) else (None, False)
+    lost = lost or len(given) < len(_table(record.get("given")))
+    if not given and not before:
+        return None, lost
+    return {"run_token": record.get("run_token") or "", "given": given, **({"given_before": before} if before else {})}, lost
 
 
 def _keys_now(spec):
@@ -215,8 +222,10 @@ def marks_to_keep(spec, out):
         name = marks.get("attempt")
         there = isinstance(name, str) and _holds_files(runs / name) and (name not in tries or (marks.get("run_token") or "") in tries[name])
         marks = _unseen(marks, seen)
-        if marks and (there or _readable(marks)):
-            kept.append(marks if there else {key: value for key, value in marks.items() if key != "attempt"})
+        if marks and not there:
+            marks = _readable(marks)[0]
+        if marks:
+            kept.append(marks)
     return kept
 
 
@@ -230,7 +239,7 @@ def marks_lost(spec):
         state = _state(folder / "state.json") or _state(Path(kept_reports.place(out)) / "runs" / folder.name / "state.json")
         if _holds_files(folder) and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and not any(marks.get("attempt") == folder.name for marks in kept):
             lost.append(folder.name)
-    if not lost and any(not _readable(marks) and not _holds_files(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
+    if not lost and any(_readable(marks)[1] and not _holds_files(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
         lost, why = ["an earlier attempt"], "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
     if not lost:
         return ""

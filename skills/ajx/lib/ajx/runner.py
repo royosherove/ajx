@@ -6288,6 +6288,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {why}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
+            here = met(spec)
+            if dry_run:   # it says nothing of marks that it would drop
+                here["given"] = inputfiles._dict(meta.get("met")).get("given") or []
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))
             contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
@@ -6300,7 +6303,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
-                "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
+                "met": here, "cells_contract": contract, "task_inputs": task_inputs(spec),
                 "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
@@ -6389,7 +6392,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
                 except OSError:
                     pass
-            else:   # a cleanup can have been given another key
+            elif meta:   # a cleanup can have been given another key
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", {**meta, "met": {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}})
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.

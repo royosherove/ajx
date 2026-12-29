@@ -237,7 +237,10 @@ func (r *Run) lookPlan(runs string, known map[string]bool) {
 	maps.Copy(known, givenElsewhere.sets)
 	for _, kept := range keptMarks(plan) {
 		folder := filepath.Join(runs, util.OrStr(util.S(kept["attempt"]), "-"))
-		if kept = unseen(kept, seen); kept == nil || !holdsFiles(folder) && !readable(kept, givenElsewhere.keys) { // the last is told once (MarksLost)
+		if kept = unseen(kept, seen); kept != nil && !holdsFiles(folder) {
+			kept, _ = readable(kept, givenElsewhere.keys) // the others are told once (MarksLost)
+		}
+		if kept == nil {
 			continue
 		}
 		found := lookGiven(kept, known, folder)
@@ -246,16 +249,30 @@ func (r *Run) lookPlan(runs string, known map[string]bool) {
 	givenElsewhere.runs[at] = all
 }
 
-// readable: a settings.key is there with which one of its marks can be read, or it has none.
-func readable(record M, keys map[string]string) bool {
-	given := util.MapOr(record["given"])
-	for sign := range given {
+// readable is the record of a deleted attempt without the marks whose settings.key is gone, nil when none is left. lost: there were such.
+func readable(record M, keys map[string]string) (left M, lost bool) {
+	left = util.Copy(record)
+	given := M{}
+	for sign, marks := range util.MapOr(record["given"]) {
 		if keys[sign] != "" || strings.HasPrefix(sign, keyless) {
-			return true
+			given[sign] = marks
+		} else {
+			lost = true
 		}
 	}
-	before := util.MapOr(record["given_before"])
-	return len(before) > 0 && readable(before, keys) || len(given) == 0
+	left["given"] = given
+	delete(left, "given_before")
+	delete(left, "attempt")
+	if before := util.MapOr(record["given_before"]); len(before) > 0 {
+		before, gone := readable(before, keys)
+		if lost = lost || gone; before != nil {
+			left["given_before"] = before
+		}
+	}
+	if len(given) == 0 && left["given_before"] == nil {
+		return nil, lost
+	}
+	return left, lost
 }
 
 // keysNow is givenElsewhere.keys with today's in it.
@@ -289,10 +306,10 @@ func marksToKeep(sp M, out string) []any {
 	for _, marks := range keptMarks(filepath.Join(out, "matrix-plan.json")) {
 		id := util.S(marks["attempt"])
 		there := id != "" && holdsFiles(filepath.Join(out, "runs", id)) && (tries[id] == nil || slices.Contains(tries[id], util.S(marks["run_token"])))
-		if marks = unseen(marks, seen); marks != nil && (there || readable(marks, keys)) {
-			if !there {
-				delete(marks, "attempt")
-			}
+		if marks = unseen(marks, seen); marks != nil && !there {
+			marks, _ = readable(marks, keys)
+		}
+		if marks != nil {
 			kept = append(kept, marks)
 		}
 	}
@@ -317,7 +334,8 @@ func MarksLost(sp M) string {
 	if len(lost) == 0 {
 		why = "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
 		if slices.ContainsFunc(kept, func(marks M) bool {
-			return !readable(marks, keys) && !holdsFiles(filepath.Join(out, "runs", util.OrStr(util.S(marks["attempt"]), "-")))
+			_, gone := readable(marks, keys)
+			return gone && !holdsFiles(filepath.Join(out, "runs", util.OrStr(util.S(marks["attempt"]), "-")))
 		}) {
 			lost = append(lost, "an earlier attempt")
 		}
