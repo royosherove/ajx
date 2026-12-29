@@ -290,7 +290,15 @@ class Reports:
                 for one in (whole, before):
                     if os.path.lexists(one):
                         kept._drop(one)
-                self._second(source, whole)
+                room = self.room
+                try:
+                    self._second(source, whole)
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOSPC, errno.EDQUOT) or not os.path.lexists(at):
+                        raise
+                    kept._drop(at)   # no room for both, and the reports are there
+                    self.room = room
+                    self._second(source, whole)
                 for file in OWN_FILES:
                     if not os.path.lexists(f"{whole}/{file}") and os.path.lexists(f"{at}/{file}"):
                         os.link(f"{at}/{file}", f"{whole}/{file}")

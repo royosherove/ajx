@@ -367,7 +367,14 @@ func (r *Reports) keep(id string, copies bool) {
 		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
 		whole, before := r.kept.Reports()+"/whole", r.kept.Reports()+"/before"
 		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
-		if _, err := r.second(from, whole); err == nil {
+		room := r.room
+		_, err := r.second(from, whole)
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) { // no room for both, and the reports are there
+			_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(place)
+			r.room = room
+			_, err = r.second(from, whole)
+		}
+		if err == nil {
 			for _, name := range ownFiles {
 				if !lexistsThere(whole + "/" + name) {
 					_ = os.Link(place+"/"+name, whole+"/"+name)
