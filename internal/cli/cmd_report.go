@@ -39,9 +39,10 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
+	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
+	runner.OthersAside(out, log)
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
-	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
 	runner.EndLostComparison(sp, log)
 	defer runner.NoteLaunches(out, util.S(sp["_output_name"]))()
 	unlock, err := render.LockReport(ctx, out, log)
@@ -148,6 +149,7 @@ func cmdExport(ns *Namespace) (int, error) {
 			return failJ(fmt.Sprintf("export: --ask takes an ask id such as ASK-001, not %s", spec.Repr(ask)))
 		}
 	}
+	runner.OthersAside(out, func(m string) { fmt.Fprintln(Stderr, m) })
 	runsDir := filepath.Join(out, "runs")
 	runDir := filepath.Join(runsDir, id)
 	if !isDir(runDir) {

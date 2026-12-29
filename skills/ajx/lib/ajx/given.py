@@ -165,16 +165,18 @@ def _look_plan(run, known):
             found = []
             for kept in filter(None, (_unseen(kept, seen) for kept in _kept(plan))):
                 folder = runs / kept.get("attempt", "-")
-                if not _holds_files(folder):
+                if not _holds_attempt(folder):
                     kept = _readable(kept)[0]   # the others are told once (marks_lost)
                 if kept:
                     found.append(_look(kept, {*known, *_in_settings}, folder))
             _elsewhere[at] = stamp, ({name for names, *_ in found for name in names}, any(unread for _, unread, _ in found), any(keyless for *_, keyless in found)), []
 
 
-def _holds_files(folder):
+def _holds_attempt(folder):
+    """Something of a started attempt is in the folder."""
+    from .kept_reports import nothing_began   # it imports this module
     with contextlib.suppress(OSError):
-        return bool(os.listdir(folder))   # a run makes the folders first
+        return not nothing_began(os.listdir(folder))
     return False
 
 
@@ -220,7 +222,7 @@ def marks_to_keep(spec, out):
             seen += tries[name]
     for marks in _kept(Path(out) / "matrix-plan.json"):
         name = marks.get("attempt")
-        there = isinstance(name, str) and _holds_files(runs / name) and (name not in tries or (marks.get("run_token") or "") in tries[name])
+        there = isinstance(name, str) and _holds_attempt(runs / name) and (name not in tries or (marks.get("run_token") or "") in tries[name])
         marks = _unseen(marks, seen)
         if marks and not there:
             marks = _readable(marks)[0]
@@ -237,9 +239,9 @@ def marks_lost(spec):
     kept, lost, why = _kept(out / "matrix-plan.json"), [], "its state.json is gone or damaged"
     for folder in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
         state = _state(folder / "state.json") or _state(Path(kept_reports.place(out)) / "runs" / folder.name / "state.json")
-        if _holds_files(folder) and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and not any(marks.get("attempt") == folder.name for marks in kept):
+        if _holds_attempt(folder) and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and not any(marks.get("attempt") == folder.name for marks in kept):
             lost.append(folder.name)
-    if not lost and any(_readable(marks)[1] and not _holds_files(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
+    if not lost and any(_readable(marks)[1] and not _holds_attempt(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
         lost, why = ["an earlier attempt"], "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
     if not lost:
         return ""

@@ -237,7 +237,7 @@ func (r *Run) lookPlan(runs string, known map[string]bool) {
 	maps.Copy(known, givenElsewhere.sets)
 	for _, kept := range keptMarks(plan) {
 		folder := filepath.Join(runs, util.OrStr(util.S(kept["attempt"]), "-"))
-		if kept = unseen(kept, seen); kept != nil && !holdsFiles(folder) {
+		if kept = unseen(kept, seen); kept != nil && !holdsAttempt(folder) {
 			kept, _ = readable(kept, givenElsewhere.keys) // the others are told once (MarksLost)
 		}
 		if kept == nil {
@@ -287,6 +287,12 @@ func keptMarks(plan string) []M {
 	return util.Maps(util.Get(util.ReadMap(plan), "met", "given"))
 }
 
+// holdsAttempt: something of a started attempt is in the folder, or it cannot be read.
+func holdsAttempt(at string) bool {
+	in, err := os.ReadDir(at)
+	return isDir(at) && (err != nil || !spec.NothingBegan(in))
+}
+
 // marksToKeep are the marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run.
 // One without a folder has no name there any more: another attempt can get it. Marks that nobody can read are told before (MarksLost).
 func marksToKeep(sp M, out string) []any {
@@ -305,7 +311,7 @@ func marksToKeep(sp M, out string) []any {
 	}
 	for _, marks := range keptMarks(filepath.Join(out, "matrix-plan.json")) {
 		id := util.S(marks["attempt"])
-		there := id != "" && holdsFiles(filepath.Join(out, "runs", id)) && (tries[id] == nil || slices.Contains(tries[id], util.S(marks["run_token"])))
+		there := id != "" && holdsAttempt(filepath.Join(out, "runs", id)) && (tries[id] == nil || slices.Contains(tries[id], util.S(marks["run_token"])))
 		if marks = unseen(marks, seen); marks != nil && !there {
 			marks, _ = readable(marks, keys)
 		}
@@ -326,7 +332,7 @@ func MarksLost(sp M) string {
 		if len(state) == 0 {
 			state = util.ReadMap(filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"))
 		}
-		if holdsFiles(filepath.Join(out, "runs", id)) && util.Map(state["given"]) == nil && util.Map(state["stages"]) == nil &&
+		if holdsAttempt(filepath.Join(out, "runs", id)) && util.Map(state["given"]) == nil && util.Map(state["stages"]) == nil &&
 			!slices.ContainsFunc(kept, func(marks M) bool { return marks["attempt"] == id }) {
 			lost = append(lost, id)
 		}
@@ -335,7 +341,7 @@ func MarksLost(sp M) string {
 		why = "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
 		if slices.ContainsFunc(kept, func(marks M) bool {
 			_, gone := readable(marks, keys)
-			return gone && !holdsFiles(filepath.Join(out, "runs", util.OrStr(util.S(marks["attempt"]), "-")))
+			return gone && !holdsAttempt(filepath.Join(out, "runs", util.OrStr(util.S(marks["attempt"]), "-")))
 		}) {
 			lost = append(lost, "an earlier attempt")
 		}

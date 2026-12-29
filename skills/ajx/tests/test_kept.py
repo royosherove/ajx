@@ -677,7 +677,7 @@ class KeptTests(unittest.TestCase):
         self.reports_trial("[ -e n ] && { cp -r @/runs/a-r1 old; sed -i.b s/succeeded/failed/ old/verify.json; sed -i.b s/20[2-9][0-9]-/2009-/g old/state.json; rm -rf @/runs/a-r1; mv old @/runs/a-r1; }; touch n", 2)
         self.run_reports()
         self.run_reports()
-        self.assertEqual("\n".join(self.said).count("NOTE older reports stood in the place of those of a-r1: "), 1)
+        self.assertEqual("\n".join(self.said).count("NOTE other reports stood in the place of those of a-r1: "), 1)
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && ! grep -q succeeded {self.out}/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
 
     def test_what_ajx_wrote_last_holds_until_the_end(self):
@@ -702,7 +702,7 @@ class KeptTests(unittest.TestCase):
         said = run(comes)
         good = f"grep -q succeeded {out}/runs/a-r1/verify.json && grep -q succeeded {out}/runs/a-r2/verify.json && ! grep -q '\"2009-' {out}/input-files.json"
         self.sh(f"{good} {out}/matrix-plan.json && grep -q '\"2009-' {out}/replaced/*/input-files.json")
-        self.assertIn("NOTE older files stood in the output folder: matrix-plan.json, input-files.json. ", said)
+        self.assertIn("NOTE other files stood in the output folder: matrix-plan.json, input-files.json. ", said)
         self.sh(f"rm -rf {out}")
         run(f"rm -rf {out}/runs")
         self.sh(f"{good} && grep -A3 '\"archive\"' {out}/runs/a-r2/state.json | grep -q done")
@@ -741,6 +741,82 @@ class KeptTests(unittest.TestCase):
         said = "\n".join(self.said)
         self.assertEqual(said.count("NOTE asks.md of a-r1 changed after ajx had a copy"), 1, said)
         self.sh(f"grep -q 'my note' {self.out}/replaced/a-r1-*/asks.md")
+
+    def test_a_secret_taken_out_of_a_report_stays_out(self):
+        # Fault S16-1: a person takes it out while a later attempt works, or after a kill. What ajx wrote itself was laid beside the reports.
+        stages = ["prepare", "execute", "verify", "teardown", "normalize", "render", "archive"]
+        for how in ("at work", "older ajx", "killed"):
+            with self.subTest(how):
+                self.begin()
+                self.reports_trial("[ -e n ] || echo river1234; touch n", 2)
+                out = self.out
+                clean = f"for f in $(grep -rl river1234 '{out}/runs/a-r1'); do sed -i.b s/river1234/x/ $f && rm $f.b; done"
+                runner.run_matrix(self.spec, stages=stages, only_runs=["a-r1"], log=self.said.append)
+                self.sh(f"grep -q river1234 {out}/runs/a-r1/digest.md && echo my note >> {out}/runs/a-r1/digest.narrator.md")
+                if how == "older ajx":
+                    state = json.loads((out / "runs/a-r1/state.json").read_text())
+                    del state["pages"]
+                    (out / "runs/a-r1/state.json").write_text(json.dumps(state))
+                if how == "killed":
+                    kept_reports.Reports(out, self.said.append).begin()   # an ajx that is killed now
+                    self.assertNotIn("still has a copy", self.gone())
+                    self.sh(clean)
+                    self.assertEqual(self.gone().count("a-r1: ajx was stopped before its end and still has a copy of these reports in `"), 1, self.gone())
+                else:
+                    self.reports_trial(clean, 2)
+                self.said.clear()
+                runner.run_matrix(self.spec, stages=stages, only_runs=["a-r2"], log=self.said.append)
+                said = "\n".join(self.said)
+                self.sh(f"grep -rl river1234 {out} state | grep -v /digest.narrator.md$ > left; ! grep . left")
+                if how == "older ajx":
+                    self.assertEqual(said.count("NOTE digest.md, digest.narrator.md of a-r1 changed after ajx had a copy. An older ajx made that attempt"), 1, said)
+                else:
+                    self.sh(f"grep -q 'my note' {out}/replaced/a-r1-*/digest.narrator.md")
+                    self.assertEqual(said.count("NOTE digest.narrator.md of a-r1 changed after ajx had a copy: "), 1, said)
+
+    def test_another_verdict_in_the_place_of_a_finished_attempt(self):
+        # Fault CA16-1: while ajx still ran, git put another verdict in the place of a finished attempt's, and it was believed
+        stages = ["prepare", "execute", "verify", "teardown", "normalize", "measure", "render", "archive"]
+        for how in ("verify.json", "report.html", "copied verify.json", "all, newer"):
+            with self.subTest(how):
+                self.begin()
+                self.reports_trial("true", 2)
+                path, out = self.root / "trial/trial.toml", self.out
+                path.write_text(path.read_text().replace('run = "true"', f"run = \"[ -e '{self.root}/good' ]\"", 1))
+                self.spec = specmod.load(str(path))
+
+                def work(name, does="true"):
+                    (self.root / "work.sh").write_text(f"{does}\n")
+                    self.said.clear()
+                    runner.run_matrix(self.spec, stages=stages, only_runs=[name], log=self.said.append)
+                    return "\n".join(self.said)
+                self.sh("touch good")
+                work("a-r1")
+                self.sh(f"mv {out} old && rm good")
+                work("a-r1")
+                file, old = how.removeprefix("copied "), f"{self.root}/old"
+                comes = f"rm {out}/runs/a-r1/{file}; cp {old}/runs/a-r1/{file} {out}/runs/a-r1/{file}"
+                if file != how:
+                    comes = f"cp {old}/runs/a-r1/{file} {out}/runs/a-r1/{file}"   # into the file that is there
+                elif how == "all, newer":   # as `git pull` brings those of somebody else
+                    self.sh("""sed -i.b 's/"20[2-9][0-9]-/"2098-/g' old/runs/a-r1/state.json old/*.json; sed -i.b 's#"output_dir": "#&/else#' old/matrix-plan.json; rm old/*.b old/runs/*/*.b""")
+                    comes = f"rm -r {out}/runs/a-r1; cp -r {old}/runs/a-r1 {out}/runs/; for f in matrix-plan.json input-files.json; do rm {out}/$f; cp {old}/$f {out}; done"
+                said = work("a-r2", comes)
+                self.assertEqual(json.loads((out / "runs/a-r1/verify.json").read_text())["outcome"], "failed")
+                self.assertEqual(said.count("NOTE other reports stood in the place of those of a-r1: "), 1, said)
+                self.sh(f"! grep -q 'Verified success' {out}/runs/a-r1/report.html && ls {out}/replaced/a-r1-*/{'state.json' if how == 'all, newer' else file} && ! grep -q '\"2098-' {out}/*.json && test ! -e state/ajx/kept/*/reports")
+
+    def test_a_gitignore_alone_is_no_attempt_that_began(self):
+        # fault H976: it counted as one that began and lost its state
+        self.reports_trial("echo x >> n", 2)
+        self.run_reports()
+        self.sh(f"rm -rf {self.out}/runs/a-r2/*; echo '*' > {self.out}/runs/a-r2/.gitignore")
+        self.assertEqual(runner.given.marks_lost(self.spec), "")
+        self.run_reports()
+        self.sh(f"test $(grep -c x n) = 3 && test -e {self.out}/runs/a-r2/verify.json && rm {self.out}/runs/a-r2/state.json")
+        with self.assertRaisesRegex(specmod.SpecError, "a-r2: state.json is missing"):
+            self.run_reports()
+        self.sh("test $(grep -c x n) = 3")
 
     def test_other_reports_in_the_place_of_an_attempt_at_work(self):
         # The same in each stage: what it reads and what stays is its own

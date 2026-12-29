@@ -785,6 +785,13 @@ func BringReports(out string, log func(string)) error {
 	return err
 }
 
+// OthersAside is for a command that writes or hands out reports: after a kill others can stand in the place of those that ajx wrote last.
+func OthersAside(out string, log func(string)) {
+	if slices.ContainsFunc(spec.ReportsLeft(out), func(id string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) }) {
+		_ = BringReports(out, log) // an ajx at work does it itself
+	}
+}
+
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -12,6 +12,12 @@ import (
 
 var archives = regexp.MustCompile(`^(?:workspace(?:\..*)?|harness-config|agent-home|\.process-.*)$`) // what the archive stage moves in, and a process record in the making
 
+// NothingBegan: the folder of an attempt holds nothing that only a started one has. ajx makes the folders of all attempts first, and its .gitignore can
+// stand in one before the first stage, or alone after `rm -rf runs/a-r1/*`.
+func NothingBegan(entries []os.DirEntry) bool {
+	return !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() != ".gitignore" })
+}
+
 // AttemptsIn names the attempts in the output folder, sorted: the folders in runs/, or links to one, without those of the person
 // (notes, exp-r1, .idea). Everything that lists runs/ asks here. sp is the trial, nil: the one that the folder has on record.
 func AttemptsIn(out string, sp M) ([]string, error) {

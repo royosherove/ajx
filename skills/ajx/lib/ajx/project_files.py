@@ -488,7 +488,7 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked()
     said, places = _parts_of(attempts, asked)
-    said += gone_reports(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    said += gone_reports(spec["trial"]["output_dir"]) + _other_copies(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
     project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
@@ -532,7 +532,7 @@ def state_folder(out, name):
     """The folder of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what ajx
     wrote last holds, and it puts that back."""
     folder, copy = Path(out) / "runs" / name, Path(kept_reports.place(out)) / "runs" / name
-    return copy if (copy / "state.json").is_file() and (not os.path.lexists(folder / "state.json") or kept_reports.older(folder, copy)) else folder
+    return copy if (copy / "state.json").is_file() and (not os.path.lexists(folder / "state.json") or kept_reports.other_reports(folder, copy)) else folder
 
 
 def gone_reports(out):
@@ -568,6 +568,18 @@ def gone_reports(out):
         owed = cleanup_owed(str(plan.get("trial_file") or "") if isinstance(plan, dict) else "", out, name, state_folder(out, name))
         tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
              + (f"I{owed[1:]} After that: if" if owed else "If") + " you deleted them yourself, delete that folder too.")
+    return said
+
+
+def _other_copies(out):
+    """Parts of not_back for copies that a killed ajx left and that are not as the reports are now."""
+    from . import runner   # it imports this module
+    copies, said = kept_reports.other_copies(out), []
+    for name in copies if not runner.at_work(out) else ():
+        now = kept.Now()
+        now.lines = [f"ajx was stopped before its end and still has a copy of these reports in `{copies[name]}`, not as they are now. "
+                     "It goes when the next `ajx run` of this trial ends. If you took a secret out of a report, delete that folder too."]
+        said.append(_part(name, "", now, [], False, False))
     return said
 
 

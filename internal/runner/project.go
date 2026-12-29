@@ -271,7 +271,14 @@ func NotBackEach(sp M, ids []string, states []M, live bool) (each map[string]M, 
 func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	parts, places := attemptParts(ids, states, live, asked)
 	if sp != nil {
-		parts = append(parts, GoneReports(util.S(util.Get(sp, "trial", "output_dir")))...)
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		parts = append(parts, GoneReports(out)...)
+		if copies := spec.OtherCopies(out); len(copies) > 0 && LockError(out) == nil {
+			for _, id := range util.SortedKeys(copies) {
+				parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"ajx was stopped before its end and still has a copy of these reports in `" + copies[id] +
+					"`, not as they are now. It goes when the next `ajx run` of this trial ends. If you took a secret out of a report, delete that folder too."}}, nil, false, false))
+			}
+		}
 	}
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
@@ -398,7 +405,7 @@ func keptReports(out string, all bool) map[string]string {
 // ajx wrote last holds, and it puts that back.
 func StateOf(out, id string) string {
 	path := filepath.Join(out, "runs", id, "state.json")
-	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OlderReports(filepath.Dir(path), filepath.Dir(kept))) {
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OtherReports(filepath.Dir(path), filepath.Dir(kept))) {
 		return kept
 	}
 	return path

@@ -302,6 +302,14 @@ def edited_page(path):
         return True, data
 
 
+def page_marked(path):
+    """The page has a mark of ajx, right or not."""
+    try:
+        return bool(_PAGE_MARK.search(Path(path).read_bytes().decode("utf-8", "replace")))
+    except OSError:
+        return False
+
+
 def write_page(path, text):
     """Write a report page with its mark. A page a person changed is first moved to <name>.earlier<ext> beside it,
     and that is said on standard error (standard output is a path or a JSON document)."""

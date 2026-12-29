@@ -67,6 +67,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `starting_files` | How the starting files that this attempt got differ from the record in `input-files.json`: file to digest, `null` for one that was gone, `{}` for no difference. Not there: not known (an older ajx, more files than AJX compares, or one that changed while it was copied) |
 | `state.json` | `trial_files` | The same of the files in the trial folder, which the trial's commands can read, at three moments: `before_setup` (only with a `[[setup]]`), `before_checks` and `after_checks`. File to `[digest or null, "changed" or "unsure"]`; `unsure`: a command of the trial may have written it. A moment that is not there: not known |
 | `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say), `kept[]` (folders outside the reports that hold what was there before), `no_copy` (`count`, `files[]`: changed or gone, and ajx has no earlier copy), `stays` (`why` ajx removed none of its copies, `in` which folder they lie). It changes no verdict. Missing: no starting files, or an older ajx |
+| `state.json` | `pages` | Digests of `digest.md`, `digest.narrator.md`, `journey.md` and the two `*.prompt.md` as ajx wrote them: another one means that you wrote in the page |
 | `state.json` | `came_back` | `true`: ajx was killed while the worker ran, and the attempt's folder was deleted. ajx put back what it had and starts no second worker |
 | `state.json` | `output_gone` | `true`: `execute.raw.jsonl` was deleted while `ajx run` worked, and ajx has no copy |
 | `matrix-plan.json` | `reports_gone` | Attempts whose reports were deleted while `ajx run` worked, with the folder where ajx still has them. Without a copy: `true` when no finished cleanup of the attempt is known, else `false`. An attempt that has a report again, or that the trial does not plan any more when `ajx run` ends, does not count |
@@ -381,6 +382,7 @@ there that it did not write itself, and keeps it like any other file of your pro
 A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
 `run`, `status`, `results`, the reports and the console leave your folders in `runs/` out. An attempt that lost its `state.json` is no folder of
 yours: when the trial plans it, or when a file or folder in `NAME-r1` has a name that ajx gives (`report.html`, `workspace`), ajx says so and starts no worker.
+A folder that is empty or has only a `.gitignore`, as after `rm -rf runs/NAME-r1/*`, is an attempt that has not started: the next `ajx run` makes it.
 Of one that the trial does not plan it says which folder to move out of `runs/`; the finished attempts stay as they are.
 What another `ajx run` at work takes away or writes anew itself is not named.
 What the workspace gets of them is in the skill, under "What the fixture copy leaves out".
@@ -406,14 +408,22 @@ of the finished attempts has a second name in the store.
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that. A report that was written anew under its name during the run, as many editors do, comes
   back as it was before, and a file that you added there does not come back.
-- When other reports stand in the place of a finished attempt at the end, as after `git checkout .` of reports that you committed before you made the attempt
-  anew, ajx puts back those that it wrote last, moves the others to `replaced/<attempt>-<random>` in the output folder, and says so. It tells them by the times in `state.json`. After a kill, or when they cannot be moved, the next `ajx run` does it.
+- When other reports stand in the place of a finished attempt at the end, all or some of them, ajx puts back those that it wrote last, moves the others to
+  `replaced/<attempt>-<random>` in the output folder, and says so. That is so after `git checkout .` or `git stash` of reports that you committed before you made the attempt
+  anew, and after `git pull` of a colleague's. So the verdict that counts, and the exit code, are of the attempt that ran. ajx tells them by the times and the `run_token` in `state.json`,
+  by the times and the outcome in `verify.json`, by the times in `run.json` and by the task window in `report.html`. After a kill, or when they cannot be moved, the next `ajx run` does it; `ajx report` and `ajx export` do it then too.
+  When only other files are changed, such as `asks.json` or `telemetry.execute.json`, ajx does not see it.
+- **After `ajx run` or `ajx ci` has ended, git is your own act:** `git checkout .` or `git pull` then puts other reports there, and ajx takes them as they are. Commit or copy your own first.
 - The same holds while an attempt is at work, in each stage: ajx knows each file that it wrote for it. Another one in the place of its checks, its costs or what its worker
   printed goes to `replaced/` too, and ajx's own comes back. When an old folder of an attempt comes back before that attempt began, all of it goes there, and the attempt
-  starts as planned. Until ajx looks again, at the end of a command or a stage, `ajx status`, `ajx results` and the console show what ajx wrote last, not the old ones; of an attempt that has not begun they show the old ones until its turn comes. What a paid call prints is not told apart when something writes into that very file, as `cp -r` of
+  starts as planned. Until ajx looks again, at the end of a command or a stage, `ajx status`, `ajx results` and the console show what ajx wrote last, not the old ones (but `index.html` and `matrix.md` are written at the end only); of an attempt that has not begun they show the old ones until its turn comes. What a paid call prints is not told apart when something writes into that very file, as `cp -r` of
   older reports does: then the cost and the transcript can be the old ones. The verdict is right.
 - ajx looks for the last time when the report of all attempts is written, after the model call that groups the asks. What came back then is in that report.
 - You wrote in a page (`.md`, `.html`) of a finished attempt before the run, or put a file of your own beside it, and `git checkout .` puts another version there: ajx says so, and your version goes to `replaced/<attempt>-<random>`.
+  What ajx itself wrote never goes there as yours. An older ajx did not note what it wrote in `digest.md`, `digest.narrator.md`, `journey.md` and the two `*.prompt.md`: when such a page changes, ajx names it and keeps no version from before.
+- **To take a secret out of a finished attempt's reports**, change them or delete them best while no `ajx run` works. When you change them during a run, what you wrote stays. When git also
+  puts another verdict there in that run, the verdict of ajx wins: its reports come back as they were, with the secret, and the line that says so tells you to do it again. An attempt at work gets back each file that you change.
+  In its store ajx has the reports as they were until the run ends. After a kill they stay there until the next `ajx run` ends, and `ajx status` names the folder when something in it is not as in the reports now: delete that folder too.
   There is no copy of what you write there while the run works, nor of your notes in the pages of all attempts (`matrix.md`, `index.html`), and a file in a folder of your own there is not named. A command that writes into the file that is there, as `cp` does, changes the copy too.
 - An older `matrix-plan.json`, `input-files.json` or `task-prompt.md` in the output folder goes to `replaced/<random>` in the same way. ajx does not see an older `input-files.json` above 8 MB, some 50,000 files.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,

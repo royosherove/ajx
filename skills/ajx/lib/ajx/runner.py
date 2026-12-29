@@ -2014,7 +2014,7 @@ class Run(held_sign_in.Holder):
 
     def _refuse_missing_state(self):
         try:
-            missing = any(self.run_dir.iterdir()) and not self.state_path.exists()
+            missing = not kept_reports.nothing_began(os.listdir(self.run_dir)) and not self.state_path.exists()
         except FileNotFoundError:
             return
         except OSError as exc:
@@ -4315,10 +4315,16 @@ class Run(held_sign_in.Holder):
         write_text(self.run_dir / "digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
         write_text(self.run_dir / "digest.narrator.md",
                    build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
+        self._wrote_pages("digest.md", "digest.narrator.md")
+
+    def _wrote_pages(self, *names):
+        """Notes in the state how ajx wrote these pages: they have no mark, and the person can write in them later."""
+        self.state.setdefault("pages", {}).update({name: kept_reports.page_sum(self.run_dir / name) for name in names})
 
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
         write_text(self.run_dir / "journey.md", header + text.strip() + "\n")
+        self._wrote_pages("journey.md")
         self.state["journey_provenance"], self.retold = provenance, True
         self.save()
 
@@ -4353,6 +4359,7 @@ class Run(held_sign_in.Holder):
         digest = (narrator_digest if narrator_digest.exists() else self.run_dir / "digest.md").read_text(encoding="utf-8")
         prompt = reporter.narrate_prompt(self.spec, self.cell, self.run_id, digest)
         write_text(self.run_dir / "narrate.prompt.md", prompt)
+        self._wrote_pages("narrate.prompt.md")
         proc, text, ntel = None, "", {}
         self.state.pop("narration_failure", None)
         failure = {"category": "resume_unsupported", "message": "the harness does not support session resumption"}
@@ -4425,6 +4432,8 @@ class Run(held_sign_in.Holder):
             if read_json(self.run_dir / "asks.json", {}).get("later_extraction"):
                 self.log(f"[{self.run_id}] the extraction was stopped; the asks of the earlier one are kept")
             raise
+        finally:
+            self._wrote_pages("extract.prompt.md")
         self.state["extract"] = result["proc"]
         self.save()
         if result.get("failed"):
@@ -5749,6 +5758,13 @@ def _reports_of(out, log):
             with suppress(OSError, ValueError):
                 write_record(path, read_json(one["path"]))
     return reports
+
+
+def others_aside(out, log):
+    """For a command that writes or hands out reports: after a kill others can stand in the place of those that ajx wrote last."""
+    if any(os.path.lexists(f"{out}/runs/{name}/state.json") for name in kept_reports.left(out)):
+        with suppress(LockedError, specmod.SpecError, OSError):   # an ajx at work does it itself
+            bring_reports(out, log)
 
 
 def bring_reports(out, log):

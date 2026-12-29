@@ -132,7 +132,7 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 // state file is not permission to replay a partially recorded attempt, or to
 // write over files ajx did not make. Asked before anything is created.
 func stateMissing(dir, id string) error {
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+	if entries, err := os.ReadDir(dir); err == nil && !spec.NothingBegan(entries) {
 		if _, err := os.Stat(filepath.Join(dir, "state.json")); errors.Is(err, os.ErrNotExist) {
 			return spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
 				"preserve this evidence and use a new output directory", id)
@@ -2782,8 +2782,18 @@ func (r *Run) stageNormalize() error {
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{})); err != nil {
 		return err
 	}
+	defer r.wrotePages("digest.md", "digest.narrator.md")
 	return writeText(filepath.Join(r.RunDir, "digest.narrator.md"),
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{OmitVerification: true}))
+}
+
+// wrotePages notes in the state how ajx wrote these pages: they have no mark, and the person can write in them later.
+func (r *Run) wrotePages(names ...string) {
+	pages := util.MapOr(r.State["pages"])
+	for _, name := range names {
+		pages[name] = spec.PageSum(filepath.Join(r.RunDir, name))
+	}
+	r.State["pages"] = pages
 }
 
 func (r *Run) writeJourney(text, provenance string) error {
@@ -2791,6 +2801,7 @@ func (r *Run) writeJourney(text, provenance string) error {
 	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
+	r.wrotePages("journey.md")
 	r.State["journey_provenance"], r.retold = provenance, true
 	return r.save()
 }
@@ -2849,6 +2860,7 @@ func (r *Run) stageNarrate() error {
 	if err := writeText(filepath.Join(r.RunDir, "narrate.prompt.md"), prompt); err != nil {
 		return err
 	}
+	r.wrotePages("narrate.prompt.md")
 	var proc M
 	text := ""
 	narrateTel := M{}
@@ -2991,6 +3003,7 @@ func (r *Run) stageExtract() error {
 		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
 	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
+	r.wrotePages("extract.prompt.md")
 	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
 		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
 	}

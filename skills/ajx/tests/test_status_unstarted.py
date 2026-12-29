@@ -29,8 +29,10 @@ class StatusUnstartedTest(unittest.TestCase):
 
     def test_an_empty_run_folder_is_a_run_that_has_not_started(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out, _ = self.live_output(tmp)
+            out, nxt = self.live_output(tmp)
             code, text, err = self.status(out)
+            (nxt / ".gitignore").write_text("*\n")   # as after `rm -rf runs/demo-r2/*`
+            self.assertEqual(self.status(out), (code, text, err))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(text.splitlines()[-1].split(), ["demo-r2"] + ["-"] * 11)
 
