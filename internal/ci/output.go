@@ -88,7 +88,6 @@ func (s *Session) claimOutput(out string) error {
 		// validation refusal. Publish only once preflight accepts this run.
 		s.suppressWrites = attempts
 	}
-	s.pages = util.MapOr(util.ReadMap(s.paths.result)["pages"])
 	s.mu.Unlock()
 	return nil
 }
