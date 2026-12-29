@@ -46,6 +46,9 @@ _BOLD = ("**", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
 _BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
 _LETTER = re.compile("[A-Za-z0-9]")
+# What can hang in front of a word and is no part of it: the n of \\n, the p of -pV, the 0A of %0A, the 32m of [32mV.
+_HANGS = re.compile("[^A-Za-z0-9 \t\n](?:[A-Za-z]|[A-Za-z0-9]*[0-9][A-Za-z0-9]*)\\Z")
+_NEW_WORD = re.compile("[a-z][A-Z]")   # 'V' and then 'Error: refused', with no line end between
 _SIGN_FIRST = re.compile("[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\\Z")   # '!letmein', 'letmein?'
 _WITH_SIGN = re.compile("[A-Z][a-z]{3,}[:;,][0-9]{2,4}")   # Welcome:123
 _SIGN_IN = re.compile("[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\\Z|^![a-z]{5,}\\Z")   # silver#river, letmein!
@@ -108,6 +111,14 @@ def _looks(line):
     if 4 <= (names := sum(bool(_PACKAGE.fullmatch(word)) for word in words)) and names * 2 >= len(words) and all(map(_NAME.fullmatch, words)):
         return "a list of packages", []
     return _ALIKE.sub(lambda m: "0" if _DIGIT_IN.search(m.group()) else m.group(), line), [m.start() for m in _ALIKE.finditer(line) if _DIGIT_IN.search(m.group())]
+
+
+def _stands(text, start, end):
+    """A hidden word is whole there and no piece of another one, as art in start and postgres in postgresql are: no letter goes on
+    behind it but a new word's capital, and what touches it in front is no word, or it is too long to stand in one by chance."""
+    if _LETTER.match(text, end) and not _NEW_WORD.match(text, end - 1):
+        return False
+    return end - start >= 8 or not _LETTER.match(text, start - 1) or bool(_HANGS.search(text[max(0, start - 9):start]))
 
 
 def words_left(text, hidden=()):
@@ -174,7 +185,7 @@ def words_left(text, hidden=()):
     for word in dict.fromkeys(" ".join(value[1:].split()) for value in hidden if value[0] == PLAIN):
         def named(row):
             word, word_in = " ".join(row), re.compile("[ \t\n]+".join(map(re.escape, row)))
-            at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if not _LETTER.match(line, m.start() - 1) and not _LETTER.match(line, m.end())]   # behind the words of our own
+            at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if _stands(line, *m.span())]   # behind the words of our own
             if at and word not in found:
                 found[word] = [9, list(dict.fromkeys(whole_text.count("\n", 0, start) + 1 for start in at)), {(-1, word, 0, False, False, False)}]
             return at

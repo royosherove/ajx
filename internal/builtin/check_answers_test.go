@@ -1,15 +1,19 @@
 package builtin
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 func TestFileAndOutputLinesAreReadAlike(t *testing.T) {
@@ -81,6 +85,51 @@ func TestALongFileIsLookedAtUpToTheLimit(t *testing.T) {
 	} {
 		if res := runCheck(t, "file_exists", M{"path": c.path, "contains": c.pattern}, &plugin.Ctx{Workspace: dir}); res["detail"] != c.detail {
 			t.Errorf("%s with %q: %v", c.path, c.pattern, res["detail"])
+		}
+	}
+}
+
+func TestAPartInBracketsIsANameToo(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/file_names.json")
+	var table struct {
+		Cases []struct {
+			Path, Said   string
+			Files, Found []string
+		}
+	}
+	if err != nil || json.Unmarshal(data, &table) != nil || len(table.Cases) == 0 {
+		t.Fatal("no cases", err)
+	}
+	quoted := regexp.MustCompile(`'([^']*)'`)
+	for _, c := range table.Cases {
+		dir := t.TempDir()
+		for _, name := range c.Files {
+			_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := M{"type": "file_exists", "name": "page", "path": c.Path, "min_count": int64(max(len(c.Found), 1))}
+		res := runCheck(t, "file_exists", check, &plugin.Ctx{Workspace: dir})
+		detail, _, _ := strings.Cut(util.S(res["detail"]), LookedFor)
+		found := []string{}
+		for _, m := range quoted.FindAllStringSubmatch(detail, -1) {
+			found = append(found, m[1])
+		}
+		slices.Sort(found)
+		if res["passed"] != (len(c.Found) > 0) || !slices.Equal(found, c.Found) {
+			t.Errorf("%s in %q: %v", c.Path, c.Files, res)
+		}
+		check["min_count"] = int64(1)
+		said := ReadAsSet(M{"task": M{"fixture_dir": dir}}, check)
+		if _, way, _ := strings.Cut(said, "write path = "); way != map[bool]string{true: "'" + c.Said + "'"}[c.Said != ""] || ReadAsSet(M{"task": M{}}, check) != "" {
+			t.Errorf("%s in %q: %q", c.Path, c.Files, said)
+		}
+	}
+	for path, want := range map[string]string{"app/[slug]/page.tsx": "0 match(es): []; looked for app/[slug]/page.tsx by this name, and with each [ ] as one character of those in it",
+		"[0-9]*.txt": "0 match(es): []", "[Mm]akefile": "0 match(es): []", "*.[Cc][Ss][Vv]": "0 match(es): []"} {
+		if res := runCheck(t, "file_exists", M{"path": path}, &plugin.Ctx{Workspace: t.TempDir()}); res["detail"] != want {
+			t.Errorf("%s: %v", path, res)
 		}
 	}
 }

@@ -367,9 +367,11 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
 		// What can start only since the stop was not named to the person: it stays left. The others go on as they are.
 		untold := func(id string) bool { return o.told != nil && !util.Contains(o.told, id) }
-		if slices.ContainsFunc(named, untold) {
+		later, owed := laterRuns(sp, out, reps) // planned from now on, and not asked for
+		later = append(later, owed...)
+		if len(later) > 0 || slices.ContainsFunc(named, untold) {
 			left := named
-			only = slices.DeleteFunc(plannedIDs(withReps(sp, reps)), func(id string) bool { return util.Contains(left, id) && untold(id) })
+			only = slices.DeleteFunc(plannedIDs(withReps(sp, reps)), func(id string) bool { return util.Contains(later, id) || util.Contains(left, id) && untold(id) })
 			named = slices.DeleteFunc(slices.Clone(named), untold)
 		}
 	}

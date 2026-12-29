@@ -1340,8 +1340,9 @@ func trialView(trial string, sp M, loadErr string, out string) M {
 		planned = append(planned, spec.PlanItem{Cell: c, Rep: 1})
 	}
 	extra := M{
-		"runs_as_you": strings.Join(spec.OwnNotes(sp, planned), ""), // before any check, for one press checks and starts
-		"id":          t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
+		"runs_as_you":  strings.Join(spec.OwnNotes(sp, planned), ""), // before any check, for one press checks and starts
+		"report_payer": spec.ReportPayer(sp, planned),
+		"id":           t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
 		"timeout_seconds": t["timeout_seconds"], "narrate_timeout_seconds": t["narrate_timeout_seconds"],
 		"repetitions": t["repetitions"], "parallel": t["parallel"], "max_budget_usd": t["max_budget_usd"],
 		"materials": materials, "human": task["human"], "fixture_dir": fixture, "identity_cmd": task["identity_cmd"],
@@ -1572,7 +1573,7 @@ func describe(e M) string {
 	case "again_undone":
 		return "Put trial.toml back as it was before Run again"
 	case "attempt_added":
-		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ", ")
+		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ". ")
 	case "left_stopped":
 		return "Stopped the worker that a dead ajx left (" + py(e["run"]) + "). Its cleanup did not run: the trial file cannot name the attempt now"
 	case "restart_requested":
@@ -1722,9 +1723,9 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		}
 		output["blocker"] = strings.Replace(util.S(output["blocker"]), freshOrUndo, says, 1)
 	}
-	_, same := againRuns(sp, out, "same-folder", entries)
+	reps, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)
-	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
+	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh, "later": laterSays(sp, out, reps)}
 	process := processView(trial, entries, job, out, ready, restarts)
 	if process["state"] == "idle" { // else a run is at work, which can still do it
 		for _, left := range util.Maps(cleanupsLeft(trial, out)) { // as `ajx status` says it, of a cleanup that has no recorded end
