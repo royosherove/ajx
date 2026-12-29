@@ -713,11 +713,13 @@
    "held": "volume shop_data"
   },
   {
-   "name": "another attempt begins while a worker has made a volume",
+   "name": "another attempt met the volume that a worker made: nobody knows whose it is",
    "volume": false,
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [],
-   "held": ""
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1"
   },
   {
    "name": "another trial takes up the person's name while this one begins",
@@ -730,11 +732,14 @@
    "held": "volume shop_data"
   },
   {
-   "name": "another attempt begins while a worker's stack is down",
+   "name": "another attempt met the volume of a worker's stack that was down",
    "volume": false,
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1 up -d; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [],
-   "held": ""
+   "left": [
+    "container w1-db-1",
+    "volume w1_data"
+   ],
+   "held": "volume w1_data"
   }
  ]
 }

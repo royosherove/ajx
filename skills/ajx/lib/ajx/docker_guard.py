@@ -217,11 +217,6 @@ def held(run):
     if not lines and docker_notes.did(run, "held"):   # no room on the disk
         lines = [LOST]
     docker_notes.forget(run, "held")
-    if lines and not {"silent", LOST, ELSEWHERE}.intersection(lines) and (seen := run.state.get("docker_seen")):
-        seen["touched"] = [*(seen.get("touched") or ()), *(_key(name) for name in dict.fromkeys(", ".join(lines).split(", ")))]
-        with contextlib.suppress(OSError):
-            run.save()
-        docker_notes.write(run)
     return next((line for line in lines if line in ("silent", LOST, ELSEWHERE)), None) or ", ".join(dict.fromkeys(lines))
 
 
@@ -285,12 +280,6 @@ def _look(run, first=False):
     left = {key for each in notes.values() for key in each.get("ours") or ()}
     earlier = {key for each in notes.values() if each.get("beside") for key in each.get("ours") or ()}   # what those of this trial made
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
-    touched = set(seen.get("touched") or ())   # compose projects that had a container of this attempt, and what its commands were held for
-
-    def used_by(thing, project, key):
-        """Another attempt found this there and used it, so it is not of an attempt that began earlier."""
-        return key in not_its and any(key in (each.get("theirs") or ()) and not {_key(thing), *([_key("project", project)] if project else ())}.isdisjoint(each.get("touched") or ())
-                                      for name, each in notes.items() if name != run.state.get("compose_project"))
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
     found, whose, new, used = unknown, {}, set(), brought   # used: something of the attempt is there
@@ -324,7 +313,6 @@ def _look(run, first=False):
             whose[project] = whose.get(project) or is_theirs
             if its:
                 mine.add(project)
-                touched.add(_key("project", project))
             elif docker_notes.at_work(note):
                 busy.add(project)
     execute = inputfiles._dict(run.state.get("execute"))
@@ -338,7 +326,7 @@ def _look(run, first=False):
             return
         others = whose.get(project)
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
-        if key not in theirs and not others and (fresh(key, made) or project in mine and not first and not used_by(f"{kind} {name}", project, key) and not old(made)):
+        if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
@@ -347,10 +335,10 @@ def _look(run, first=False):
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
-            is_theirs = others or key in not_its or project not in busy
+            is_theirs = others or project not in busy
         elif project:
             is_theirs = first or not by_worker
-        tell(kind, name, key, bool(key in theirs or is_theirs or used_by(f"{kind} {name}", project, key)))
+        tell(kind, name, key, bool(key in theirs or is_theirs or key in not_its))   # more than one attempt met it, and ajx did not see this one make it
     for name, project, at, *_ in volumes:
         look("volume", name, project, _key("volume", name, at), compose_name._seconds(at))   # one that was removed and made again is another one
     for ident, name, project, at, *_ in networks:
@@ -359,7 +347,7 @@ def _look(run, first=False):
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not docker_notes.did(run, "later")):   # an `up` in the background can have made no container yet
         docker_notes.forget(run, "brought", "later")
     run.docker_known = new
-    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), "touched": sorted(touched), **({"used": True} if used else {})}
+    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {})}
     run.docker_noted = run.docker_noted or used or first and compose_name.speaks_of_docker(run.spec)
     if "server" not in seen and not run.environment_profile and (used or first and run.docker_noted):   # a trial without docker is asked nothing
         began = time.monotonic()

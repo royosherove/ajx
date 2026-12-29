@@ -54,7 +54,7 @@ def write(run, over=False):
                 if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (7 if each.name.startswith(_GUARD) else _DAYS) * 86400:
                     remove(each)
     with contextlib.suppress(OSError):
-        util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "touched": seen.get("touched") or [], "late": bool(seen.get("late")), "over": over,
+        util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
                                         "pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()})
 
 
@@ -71,7 +71,7 @@ def of_all(run, first):
         for name in filter(_WORKSPACE.fullmatch, os.listdir(folder) if folder else ()):
             with contextlib.suppress(OSError, ValueError):
                 if note := inputfiles._dict(util.read_json(folder / name, {})):
-                    notes[name] = {**note, "beside": name in notes, **{of: [key for key in (note.get(of) if isinstance(note.get(of), list) else ()) if isinstance(key, str)] for of in ("theirs", "ours", "touched")}}
+                    notes[name] = {**note, "beside": name in notes, **{of: [key for key in (note.get(of) if isinstance(note.get(of), list) else ()) if isinstance(key, str)] for of in ("theirs", "ours")}}
     return notes
 
 
