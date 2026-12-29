@@ -42,6 +42,23 @@ func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
 	k.sh("test ! -e " + out + "/runs/a-r1/verify.json")
 }
 
+// Reports of an attempt that is not finished were committed before its checks; then a tool puts these in the place of all.
+func TestTheChecksOfAnUnfinishedAttemptComeBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && { rm -rf "+out+"/runs/a-r1; cp -r old "+out+"/runs/a-r1; }; touch n", 2)
+	one := func(id string, stages ...string) {
+		if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: stages, Log: func(string) {}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one("a-r1", "prepare", "execute")
+	k.sh("cp -r " + out + "/runs/a-r1 old")
+	one("a-r1", "verify")
+	one("a-r2", "prepare", "execute")
+	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && test -e " + out + "/runs/a-r1/teardown.json && grep -q '\"verify\"' " + out + "/runs/a-r1/state.json && test ! -e " + out + "/replaced/a-r1-*/verify.json")
+}
+
 // `git checkout .` of reports that were committed, and made anew since.
 func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
 	k := newKeptTrial(t)
