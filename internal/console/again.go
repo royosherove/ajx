@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,7 +84,8 @@ func plannedReps(sp M, entries []M) int {
 }
 
 // againRuns is what run again starts a worker for, one attempt for each worker of the plan, and the
-// `repetitions` it writes. A new attempt in the same folder takes a number no attempt there has had.
+// `repetitions` it writes. A new attempt in the same folder takes the first number above the plan that is
+// free for every worker: each number that it leaves out is planned from then on, see laterRuns.
 func againRuns(sp M, out, mode string, entries []M) (int, []string) {
 	if sp == nil {
 		return 0, []string{}
@@ -92,27 +94,71 @@ func againRuns(sp M, out, mode string, entries []M) (int, []string) {
 		reps := plannedReps(sp, entries)
 		return reps, orNone(plannedIDs(withReps(sp, reps)))
 	}
-	cells, top := map[string]bool{}, repetitions(sp)
-	for _, c := range util.Maps(sp["cells"]) {
-		cells[pstr(c["id"])] = true
-	}
-	folders, _ := os.ReadDir(filepath.Join(out, "runs")) // a number that a folder of the person has is no free one either
-	for _, folder := range folders {
-		id := folder.Name()
-		if n, ok := intOf(attemptOf(id)); ok && isDir(filepath.Join(out, "runs", id)) && cells[id[:strings.LastIndex(id, "-r")]] {
-			top = max(top, n)
+	for n := repetitions(sp) + 1; n <= maxAttempts; n++ {
+		if ids := numbered(sp, n); !slices.ContainsFunc(ids, func(id string) bool { return !isFree(sp, out, id) }) {
+			return n, orNone(ids)
 		}
 	}
-	ids, last := []string{}, fmt.Sprintf("-r%d", top+1)
-	if top >= maxAttempts {
-		return top + 1, ids
+	return maxAttempts + 1, []string{}
+}
+
+// numbered names the attempt n of each worker.
+func numbered(sp M, n int) []string {
+	return slices.DeleteFunc(plannedIDs(withReps(sp, n)), func(id string) bool { return !strings.HasSuffix(id, fmt.Sprintf("-r%d", n)) })
+}
+
+// isFree: no worker began the attempt id, and its folder, when there is one, has nothing of the person.
+func isFree(sp M, out, id string) bool {
+	dir := filepath.Join(out, "runs", id)
+	if entries, _ := os.ReadDir(dir); !isFile(filepath.Join(dir, "state.json")) &&
+		slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() != ".gitignore" || !util.IgnoreMarked(dir) }) {
+		return false
 	}
-	for _, id := range plannedIDs(withReps(sp, top+1)) {
-		if strings.HasSuffix(id, last) {
-			ids = append(ids, id)
+	return util.Truthy(runView(sp, out, id, false, 0)["to_start"])
+}
+
+// laterRuns is what run again here plans beside its own attempts, for its `repetitions` is a count: the
+// attempts below their number that nobody planned and that are not done. It starts none of them, and the next
+// run does. agents: those get a worker. reports: only their report calls a model, also after its last try failed.
+func laterRuns(sp M, out string, reps int) (agents, reports []string) {
+	for n := repetitions(sp) + 1; sp != nil && n < min(reps, maxAttempts+1); n++ {
+		for _, id := range numbered(sp, n) {
+			if isFree(sp, out, id) {
+				agents = append(agents, id)
+			} else if r := runView(withReps(sp, n), out, id, true, 0); !util.Truthy(r["to_start"]) && util.Truthy(r["report_calls"]) {
+				reports = append(reports, id)
+			}
 		}
 	}
-	return top + 1, ids
+	return agents, reports
+}
+
+// laterSays is laterRuns in words, "" when there is none.
+func laterSays(sp M, out string, reps int) string {
+	agents, reports := laterRuns(sp, out, reps)
+	if len(agents)+len(reports) == 0 || reps > maxAttempts {
+		return ""
+	}
+	does := []string{}
+	if len(agents) > 0 {
+		does = append(does, "starts "+Agents(agents))
+	}
+	if len(reports) > 0 {
+		does = append(does, "finishes the report for "+AttemptList(reports))
+	}
+	return fmt.Sprintf("Later, the next Resume, `ajx run` or `ajx ci` also %s, because the plan then goes up to attempt %d.", strings.Join(does, " and "), reps)
+}
+
+// Later is what `ajx console again --same-folder` plans beside what it starts, in words; "" when there is nothing.
+func Later(trial string) string {
+	trial, err := TrialFile(trial)
+	if err != nil {
+		return ""
+	}
+	sp, _ := load(trial)
+	out := outputDir(trial, sp)
+	reps, _ := againRuns(sp, out, "same-folder", nil)
+	return laterSays(sp, out, reps)
 }
 
 // maxAttempts is the most attempts a worker can have in one output folder.
@@ -144,13 +190,17 @@ func wouldStart(trial, mode string, restart bool) []string {
 }
 
 // toldOther refuses a press on a button whose page named other agents than it would start by now.
-// told nil: the caller named none. kept: what did not happen.
-func toldOther(told any, now []string, kept string) error {
-	if told == nil || util.PyJSON(told) == util.PyJSON(now) {
+// No `starts` in body: the caller named none. later: laterSays now. kept: what did not happen.
+func toldOther(body M, now []string, later, kept string) error {
+	told, says := body["starts"], body["later"]
+	if (told == nil || util.PyJSON(told) == util.PyJSON(now)) && (says == nil || says == later) {
 		return nil
 	}
+	if later != "" {
+		later += " "
+	}
 	return &Error{Status: 409, Extra: M{"starts": now}, Msg: kept + "the attempts moved on since the page showed what this starts. " +
-		"It is now " + Agents(now) + ". Look at the numbers, then press again."}
+		"It is now " + Agents(now) + ". " + later + "Look at the numbers, then press again."}
 }
 
 func tooMany() error {
@@ -462,12 +512,17 @@ type againEdit struct {
 // newAttempt adds one attempt for each worker to this output folder.
 func newAttempt(trial string, sp M, text string, entries []M) (againEdit, error) {
 	before := repetitions(sp)
-	reps, _ := againRuns(sp, outputDir(trial, sp), "same-folder", entries)
+	out := outputDir(trial, sp)
+	reps, _ := againRuns(sp, out, "same-folder", entries)
 	if reps > maxAttempts {
 		return againEdit{}, tooMany()
 	}
 	text, err := SetValue(text, "trial", "repetitions", int64(reps), 0)
-	return againEdit{text: text, kind: "attempt_added", fields: M{"changes": []any{fmt.Sprintf("attempts %d -> %d", before, reps)},
+	changes := []any{fmt.Sprintf("attempts %d -> %d", before, reps)}
+	if later := laterSays(sp, out, reps); later != "" {
+		changes = append(changes, later)
+	}
+	return againEdit{text: text, kind: "attempt_added", fields: M{"changes": changes,
 		"repetitions": reps, "planned": plannedReps(sp, entries)}}, err
 }
 

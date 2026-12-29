@@ -304,7 +304,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			if _, _, err := preflightStart(t, plan); err != nil {
 				return err
 			}
-			if err := toldOther(body["starts"], wouldStart(t, "", false), "Nothing was started: "); err != nil {
+			if err := toldOther(body, wouldStart(t, "", false), "", "Nothing was started: "); err != nil {
 				return err
 			}
 			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
@@ -437,6 +437,12 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 	// or changed, and again when the new attempt starts.
 	plan := planArg(body)
 	var waits *restarting
+	later := func() string {
+		if mode != "same-folder" {
+			return ""
+		}
+		return Later(t)
+	}
 	var stopped any
 	a.lock.Lock()
 	err := func() error {
@@ -457,7 +463,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if err := restartPreflight(t, sp, mode, plan); err != nil {
 				return err
 			}
-			if err := toldOther(body["starts"], wouldStart(t, mode, true), "Not restarted, and the run goes on: "); err != nil {
+			if err := toldOther(body, wouldStart(t, mode, true), later(), "Not restarted, and the run goes on: "); err != nil {
 				return err
 			}
 			from := leftFolder(t, outputDir(t, sp)) // asked before the stop: then the trial file can name another one
@@ -475,7 +481,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 				return err
 			}
-			if err := toldOther(body["starts"], wouldStart(t, mode, false), "Nothing was started: "); err != nil {
+			if err := toldOther(body, wouldStart(t, mode, false), later(), "Nothing was started: "); err != nil {
 				return err
 			}
 		}
