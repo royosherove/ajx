@@ -63,11 +63,14 @@ def _archived(folder):
     return False
 
 
+STAGES = "prepare execute verify teardown normalize narrate release extract measure render archive".split()   # runner.STAGES
+
+
 def attempt_in(folder):
     """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name."""
     with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
         state = read_json(f"{folder}/state.json", {}) if os.path.isfile(f"{folder}/state.json") else {}
-        if all(isinstance(stage, dict) for stage in state["stages"].values()):
+        if all(name in STAGES and isinstance(stage, dict) for name, stage in state["stages"].items()):
             return state
     return None
 

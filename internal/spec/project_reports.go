@@ -103,6 +103,8 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 	}
 }
 
+var stageNames = strings.Fields("prepare execute verify teardown normalize narrate release extract measure render archive") // runner.Stages
+
 // attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.
 func attemptIn(folder string) M {
 	if !isFile(folder + "/state.json") {
@@ -110,7 +112,7 @@ func attemptIn(folder string) M {
 	}
 	state := util.ReadMap(folder + "/state.json")
 	stages := util.Map(state["stages"])
-	if stages == nil || slices.ContainsFunc(util.SortedKeys(stages), func(name string) bool { return util.Map(stages[name]) == nil }) {
+	if stages == nil || slices.ContainsFunc(util.SortedKeys(stages), func(name string) bool { return util.Map(stages[name]) == nil || !slices.Contains(stageNames, name) }) {
 		return nil
 	}
 	return state

@@ -616,6 +616,7 @@ class KeptTests(unittest.TestCase):
 
     def test_a_note_in_a_kept_attempt_is_named(self):
         # of an attempt that is not archived ajx keeps only what it wrote itself
+        self.assertEqual(tuple(kept_reports.STAGES), runner.STAGES)   # an attempt is known by them
         out = self.root / "p/out"
         self.trial(f"[ -e n ] && rm -rf {out}/runs; touch n", 2, 'output_dir = "../p/out"')
         stages = ["prepare", "execute", "verify", "teardown", "render"]
