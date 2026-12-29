@@ -1,0 +1,63 @@
+package spec
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// AttemptsIn names the attempts in the output folder, sorted: the folders in runs/, or links to one, without those of the person
+// (notes, exp-r1, .idea). Everything that lists runs/ asks here. sp is the trial, nil: the one that the folder has on record.
+func AttemptsIn(out string, sp M) ([]string, error) {
+	entries, err := os.ReadDir(out + "/runs")
+	var ids []string
+	for _, e := range entries {
+		if isDir(out+"/runs/"+e.Name()) && !ofPerson(out, sp, e.Name()) {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, err
+}
+
+// ofPerson: the folder id in runs/ is no attempt. An attempt that lost its state stays one: it is in the plan, or ajx left something in it.
+func ofPerson(out string, sp M, id string) bool {
+	dir := out + "/runs/" + id
+	if attemptIn(dir) != nil {
+		return false
+	}
+	own := ownIn(dir)
+	if isFile(dir + "/state.json") {
+		if state, err := util.ReadJSON(dir+"/state.json", nil); err == nil && util.Truthy(state) { // whole, and of another tool
+			own--
+		}
+	}
+	if looksLikeAttempt(dir, own) {
+		return false
+	} else if !repeatName.MatchString(id) {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		name := e.Name()
+		if name == ".gitignore" {
+			return util.IgnoreMarked(dir)
+		}
+		return name == "workspace" || begins.MatchString(name) || noNote.MatchString(name) || holdsSignIns.MatchString("/"+name) || strings.HasSuffix(name, ".process.json")
+	}) && !slices.Contains(ReportsLeft(out), id) && !slices.Contains(util.List(util.ReadMap(out + "/matrix-plan.json")["order"]), any(id)) && !InPlan(out, sp, id)
+}
+
+// InPlan: the trial plans the attempt id. When its file is gone or has an error, the last run planned it; true when that is not known either.
+func InPlan(out string, sp M, id string) bool {
+	plan := util.ReadMap(out + "/matrix-plan.json")
+	if sp == nil {
+		sp, _ = Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true})
+	}
+	if sp["cells"] == nil {
+		return plan["order"] == nil || slices.Contains(util.List(plan["order"]), any(id))
+	}
+	items, _ := RunPlan(sp, nil)
+	return slices.ContainsFunc(items, func(it PlanItem) bool { return fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == id })
+}

@@ -1766,8 +1766,8 @@ func sortedSet(items []string) []any {
 	return out
 }
 
-func listRuns(runsDir string) ([]string, error) {
-	entries, err := os.ReadDir(runsDir)
+func listRuns(sp M, out string) ([]string, error) {
+	ids, err := spec.AttemptsIn(out, sp)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1775,12 +1775,10 @@ func listRuns(runsDir string) ([]string, error) {
 		return nil, err
 	}
 	var dirs []string
-	for _, e := range entries {
-		p := filepath.Join(runsDir, e.Name())
-		if st, err := os.Stat(p); err == nil && st.IsDir() {
-			if _, err := os.Stat(filepath.Join(p, "state.json")); err == nil {
-				dirs = append(dirs, p)
-			}
+	for _, id := range ids {
+		p := filepath.Join(out, "runs", id)
+		if _, err := os.Stat(filepath.Join(p, "state.json")); err == nil {
+			dirs = append(dirs, p)
 		}
 	}
 	sort.SliceStable(dirs, func(i, j int) bool {
@@ -1840,7 +1838,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		return nil, &ForeignError{found}
 	}
 	runsDir := filepath.Join(out, "runs")
-	dirs, err := listRuns(runsDir)
+	dirs, err := listRuns(sp, out)
 	if err != nil {
 		return nil, err
 	}

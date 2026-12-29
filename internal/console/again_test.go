@@ -16,11 +16,11 @@ import (
 func (d *demo) again(t *testing.T, mode string) (ran []string, err error) {
 	t.Helper()
 	before, out := map[string]bool{}, d.out()
-	for _, id := range runDirs(out) {
+	for _, id := range runDirs(out, nil) {
 		before[id] = true
 	}
 	_, err = runAgain(d.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: mode}, d.plan(), func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() })
-	for _, id := range runDirs(d.out()) {
+	for _, id := range runDirs(d.out(), nil) {
 		if d.out() != out || !before[id] {
 			ran = append(ran, id)
 		}

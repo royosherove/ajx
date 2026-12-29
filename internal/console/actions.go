@@ -565,7 +565,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 	}
 	out := outputDir(trial, sp)
 	var named, unnamed, failed, ids []string
-	for _, rid := range runDirs(out) {
+	for _, rid := range runDirs(out, sp) {
 		d := filepath.Join(out, "runs", rid)
 		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
 		if !left.MayRun() {

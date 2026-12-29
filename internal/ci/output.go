@@ -33,12 +33,12 @@ func (e *notFreshError) Error() string {
 
 // A run directory remains an attempt even when its state file has been lost.
 // Read failures must not be mistaken for an empty output folder.
-func hasAttempts(out string) (bool, error) {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
+func hasAttempts(out string, sp util.M) (bool, error) {
+	ids, err := spec.AttemptsIn(out, sp)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return len(entries) > 0, err
+	return len(ids) > 0, err
 }
 
 // claimOutput holds the runner's lock until Session.Run returns, including
@@ -72,7 +72,7 @@ func (s *Session) claimOutput(out string) error {
 	s.paths.out = out
 	s.mu.Unlock()
 	back, owed := runner.ReportsAreBack(spec.Resolve(s.o.Trial), out, !s.o.AllowReuse, func(line string) { s.o.Say("ci: " + line) }) // before anybody asks whether the folder is fresh, and what changed
-	attempts, err := hasAttempts(out)
+	attempts, err := hasAttempts(out, s.sp)
 	if err != nil {
 		return err
 	}

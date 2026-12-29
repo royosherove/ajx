@@ -1095,15 +1095,16 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     if found:
         raise ForeignFileError(found)
     runs_dir = out / "runs"
-    for d in runs_dir.iterdir() if runs_dir.exists() else []:
+    attempts = specmod.attempts_in(out, spec) if runs_dir.exists() else []
+    for d in attempts:
         if (d / "state.json").exists():
             try:
                 refresh_outcome(d)
             except RefreshError as exc:
                 log(f"{d.name}: {exc}")
     rows = []
-    for d in sorted(runs_dir.iterdir(), key=_run_sort_key) if runs_dir.exists() else []:
-        if d.is_dir() and (d / "state.json").exists():
+    for d in sorted(attempts, key=_run_sort_key):
+        if (d / "state.json").exists():
             with naming_run(d):
                 rows.append(_cell_row(d))
     plan = read_json(out / "matrix-plan.json", {})

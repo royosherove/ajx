@@ -1,5 +1,6 @@
 """Trial file (trial.toml) loading, validation and plugin resolution."""
 
+import contextlib
 import functools
 import json
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
-from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
+from .util import codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -1840,6 +1841,74 @@ def _brought_from(spec, root):
     return files
 
 
+_REPEAT = re.compile(r"-r[0-9]+(?:-[0-9a-f]{8})?\Z")   # the second: in replaced/, where one file of an attempt can lie alone
+
+
+def _own_in(folder):
+    """How many files there have a name of OWN_FILES; a person has a .gitignore, too."""
+    from .kept_reports import OWN_FILES   # it imports this module
+    return sum(os.path.isfile(f"{folder}/{file}") for file in OWN_FILES[1:])
+
+
+def _looks_like_attempt(folder, own):
+    """This folder, with so many of OWN_FILES in it, is an attempt that was put aside or lost its state."""
+    return own > 2 or own > 0 and _REPEAT.search(folder) is not None
+
+
+def attempts_in(out, spec=None):
+    """The attempts in the output folder, sorted: the folders in runs/, or links to one, without those of the person (notes, exp-r1,
+    .idea). Everything that lists runs/ asks here. spec is the trial, None: the one that the folder has on record."""
+    return [path for path in sorted((Path(out) / "runs").iterdir()) if path.is_dir() and not _of_person(out, spec, path.name)]
+
+
+def _of_person(out, spec, name):
+    """This folder in runs/ is no attempt. An attempt that lost its state stays one: it is in the plan, or ajx left something in it."""
+    from . import kept_reports, project_files   # they import this module
+    folder = f"{out}/runs/{name}"
+    if kept_reports.attempt_in(folder) is not None:
+        return False
+    own = _own_in(folder)
+    if os.path.isfile(f"{folder}/state.json"):
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            own -= bool(read_json(f"{folder}/state.json"))   # whole, and of another tool
+    if _looks_like_attempt(name, own):
+        return False
+    if not _REPEAT.search(name):
+        return True
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+
+    def left(one):
+        if one == ".gitignore":
+            return ignore_marked(folder)
+        return (one == "workspace" or project_files.BEGINS.fullmatch(one) or project_files.NO_NOTE.match(one)
+                or kept_reports.HOLDS_SIGN_INS.fullmatch(one) or one.endswith(".process.json"))
+    return bool(names) and not any(map(left, names)) and name not in kept_reports.left(out) and name not in (_plan_of(out).get("order") or ()) and not in_plan(out, spec, name)
+
+
+def _plan_of(out):
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        plan = read_json(f"{out}/matrix-plan.json", {})
+        if isinstance(plan, dict):
+            return {**plan, "order": plan["order"] if isinstance(plan.get("order"), list) else None}
+    return {}
+
+
+def in_plan(out, spec, name):
+    """The trial plans this attempt. When its file is gone or has an error, the last run planned it; True when that is not known either."""
+    plan = _plan_of(out)
+    if spec is None:
+        try:
+            spec = load(plan["trial_file"], cleanup_only=True)
+        except Exception:  # noqa: BLE001 - whatever is wrong with that trial file, it is told elsewhere
+            spec = {}
+    if "cells" not in spec:
+        return plan.get("order") is None or name in plan["order"]
+    return name in {f"{c['id']}-r{r}" for c, r in run_plan(spec)}
+
+
 def _not_by_ajx(spec, root):
     """The files in root, a folder that ajx writes to, that ajx did not write. An attempt that was put aside there
     (runs-first/a-r1), or committed in part, is known by the files in it."""
@@ -1849,9 +1918,7 @@ def _not_by_ajx(spec, root):
 
     @functools.cache
     def of_attempt(folder):
-        own = sum(os.path.isfile(f"{root}/{folder}/{file}") for file in kept_reports.OWN_FILES[1:])   # a person has a .gitignore, too
-        # -<hex>: in replaced/, where one file of an attempt can lie alone
-        return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+(?:-[0-9a-f]{8})?\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
+        return bool(folder) and (_looks_like_attempt(folder, _own_in(f"{root}/{folder}")) or of_attempt(os.path.dirname(folder)))
     return {name for name in project_files.not_by_ajx(spec, root)
             if not of_attempt(os.path.dirname(name)) and not any(_inside(f"{root}/{name}", own) for own in exported)}
 

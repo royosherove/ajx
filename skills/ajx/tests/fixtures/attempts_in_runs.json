@@ -1,0 +1,36 @@
+{
+ "about": "What a folder in runs/ is, for Go (internal/spec/attempts_test.go) and Python (test_attempts_in_runs.py). The plan on record: a-r1 to a-r4; the trial of today plans a-r1 and a-r2. files: path in the folder -> text; a path that ends in / is a folder.",
+ "person": {
+  "notes": {"a.md": "m"},
+  ".idea": {"workspace.xml": "m"},
+  "exp-r1": {"a.md": "m"},
+  "a-r9": {"n.md": "m"},
+  "ignored-r1": {".gitignore": "*.tmp\n", "n.md": "m"},
+  "old": {"a-r1/x.md": "m"},
+  "page": {"report.html": "m"},
+  "empty": {},
+  "lr": {"state.json": "{\"lr\": 1}"},
+  "lr-r1": {"state.json": "{\"lr\": 1}", "n.md": "m"},
+  "train-r1": {"state.json": "{\"stages\": {\"train\": {\"x\": 1}}}"},
+  "list-r1": {"state.json": "[1]"},
+  "broken": {"state.json": "{lr"},
+  "folder-r1": {"state.json/x": "m"}
+ },
+ "attempt": {
+  "a-r1": {"state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}"},
+  "a-r2": {"n.md": "in the plan: the run refuses it"},
+  "a-r4": {"n.md": "was in the plan"},
+  "a-r1 copy": {"state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}"},
+  "a-r1-old": {"verify.json": "{}", "run.json": "{}", "report.html": "m"},
+  "b-r1": {},
+  "b-r2": {"state.json": "{\"stages\": {\"prep"},
+  "b-r3": {"state.json": ""},
+  "b-r10": {"state.json": "{}"},
+  "b-r4": {"workspace/": ""},
+  "b-r5": {"execute.process.json": "{}"},
+  "b-r6": {"reconstruct.reporter/": ""},
+  "b-r7": {"prompt-input.txt": "m"},
+  "b-r8": {"state.json.123.tmp": "{"},
+  "b-r9": {"report.html": "m"}
+ }
+}
