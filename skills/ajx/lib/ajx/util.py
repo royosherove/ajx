@@ -1665,7 +1665,7 @@ def taken_by_git(out):
         why = "earlier ones in it or beside it are committed"
     else:
         return ""   # own_folder closes each of them
-    there = _there(top)
+    there = _nearest(top)
     asked = _git(there, "check-ignore", "-q", "--no-index", "--", str(top / "runs" / "new" / "execute.raw.jsonl"))
     if asked is None or asked.returncode != 1:   # 0: a rule leaves them out
         return ""
@@ -1706,7 +1706,7 @@ def _tracked_by_git(folder, siblings):
     folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
     if not in_repository(folder.parent):
         return None   # and no question: on a Mac without its developer tools `git` opens a window
-    there = _there(folder.parent)   # git still tracks a folder that somebody deleted
+    there = _nearest(folder.parent)   # git still tracks a folder that somebody deleted
     listed = _git(there, "ls-files", "-z")
     if listed is None or listed.returncode != 0:
         return None
@@ -1716,7 +1716,7 @@ def _tracked_by_git(folder, siblings):
     return any(len(n) == 4 and n[0] in plans and n[1] == "runs" and n[3] == "state.json" for n in names)
 
 
-def _there(folder):
+def _nearest(folder):
     return next(place for place in (folder, *folder.parents) if place.is_dir())
 
 
