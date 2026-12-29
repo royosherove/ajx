@@ -35,6 +35,7 @@ type report struct {
 	doc           util.M
 	failedSignIns []failedSignIn // for signs_in in a [[setup]] or [[preflight]] that may make them
 	lateSignIns   []string       // failed ones that a run copies before any step
+	marks         *runner.Run    // of what the attempts of this folder were given; nil without a trial
 }
 
 func newReport(command string, json bool) *report {
@@ -210,6 +211,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		}
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
 		spec.NoteSecrets(sp)
+		r.marks = runner.Beside(sp, func(text string) { r.line("NOTE %s", text) })
 		r.doc["trial"] = sp["path"]
 		if allCells = sp["cells"]; len(r.cells) > 0 {
 			plan, err := spec.RunPlan(sp, r.cells)
@@ -308,7 +310,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 1, util.ErrInterrupted
 		}
 		if avail {
-			probe = plugin.ProbeHarnessVersion(h)
+			if probe = plugin.ProbeHarnessVersion(h); r.marks != nil {
+				probe.Output = r.marks.ProgramVersion(probe.Output, nil)
+			}
 		}
 		version := probe.Output
 		problems := []string{}
@@ -854,6 +858,7 @@ func (q signInAsk) there() builtin.SignIn {
 // profile already reports a problem: then that is the answer.
 func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 	probe, in := q.asked(ready)
+	probe.Output = q.Said(probe.Output) // what says that a sign-in failed stays: authProbeFailure needs it
 	if in.State == builtin.SignInOut || in.State == builtin.SignInOpen && in.Text != "" {
 		in.Text += q.NotUsed(true)
 	}
@@ -896,7 +901,7 @@ func (q signInAsk) asked(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 // doctorAgent looks for the agent's program where prepare will look for it: with
 // an agent configuration on the caller's PATH, and else on the PATH of the
 // environment. A step before that may install it: before names the step.
-func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed plugin.ManagedRunner, pctx *plugin.Ctx, under, mayInstall string) (path, before, problem string, err error) {
+func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed plugin.ManagedRunner, pctx *plugin.Ctx, under, mayInstall string, said func(string) string) (path, before, problem string, err error) {
 	binary := h.Base().BinaryName
 	if spec.AgentConfigurationFor(sp, cell) != nil {
 		path, _, err := agentconfig.Check(pctx, h, util.S(util.Get(sp, "trial", "workspace_root")), util.S(util.Get(sp, "task", "fixture_dir")))
@@ -930,7 +935,7 @@ func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed
 			return "", "", "", err
 		}
 		if code, isNum := util.Num(res["exit_code"]); !isNum || code != 0 || util.Truthy(res["timed_out"]) {
-			said := util.OneLine(util.OrStr(util.S(res["stderr"]), util.S(res["stdout"])), 200)
+			said := said(util.OneLine(util.OrStr(util.HideTail(util.S(res["stderr"]), 4000), util.HideTail(util.S(res["stdout"]), 8000)), 200))
 			return "", mayInstall, fmt.Sprintf("%s is there and does not start in this environment (%s: %s)", path, why(res), said), nil
 		}
 	}
@@ -962,7 +967,7 @@ func pathSetting(cell util.M, auth plugin.Auth) string {
 // plainAgent is why a worker without an environment profile cannot start. ajx
 // finds the program from its own folder and PATH, but the worker starts in its
 // workspace, with the PATH of the trial.
-func plainAgent(h plugin.Harness, env map[string]string, ws, under string, run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe) string {
+func plainAgent(h plugin.Harness, env map[string]string, ws, under string, run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe, said func(string) string) string {
 	binary := h.Base().BinaryName
 	if binary == "" || util.Which(binary) == "" || filepath.IsAbs(binary) {
 		return "" // the line of the agent above says it
@@ -979,7 +984,7 @@ func plainAgent(h plugin.Harness, env map[string]string, ws, under string, run f
 	}
 	if argv := h.Base().VersionArgv; len(argv) > 0 && argv[0] == binary && env["PATH"] != os.Getenv("PATH") {
 		if p := run(ws, env, argv...); !p.OK {
-			return fmt.Sprintf("%s is there and does not start with the PATH that this trial gives the worker (%s: %s)", found, p.Failure(), util.OneLine(p.Output, 200))
+			return fmt.Sprintf("%s is there and does not start with the PATH that this trial gives the worker (%s: %s)", found, p.Failure(), said(util.OneLine(p.Output, 200)))
 		}
 	}
 	return ""
@@ -1008,7 +1013,7 @@ func pythonAuthProblems(auth plugin.Auth) []string {
 // tool-shell identity and env warnings; then per distinct verify/teardown
 // environment, the same identity under /bin/sh and the [[preflight]] results.
 func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
-	ctx := r.ctx
+	ctx, said := r.ctx, r.marks.Answer
 	ok := true
 	memo, toolAnswers := map[string]any{}, map[string]util.M{}
 	docker := &runner.Outside{Tmp: tmp, Say: func(text string) { r.line("    %s", text) }}
@@ -1066,7 +1071,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			return false, err
 		}
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: h, Auth: reporterAuth, Clean: true, Env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
-			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run, Kept: plugin.Kept(reporterAuth, withheld)}, identityEnv: env, identity: probeAuth}
+			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run, Kept: plugin.Kept(reporterAuth, withheld), Said: said}, identityEnv: env, identity: probeAuth}
 		if known := ask.SignInQuery; len(reporterProblems) > 0 && onlySavedSignInMissing(reporterAuth) {
 			if known.Run = nil; builtin.SignInOf(known).State == builtin.SignInGiven {
 				reporterProblems = nil // a key: it needs no saved sign-in
@@ -1242,7 +1247,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.uncheck(id, "harness", "agent program", agentPath, "Only the image can tell whether it holds "+agentPath+
 					". `ajx run` looks for it in prepare, and starts no worker without it")
 			} else {
-				path, before, problem, err := doctorAgent(ctx, sp, cell, harness, managed, pctx, pathSetting(cell, auth), mayInstall)
+				path, before, problem, err := doctorAgent(ctx, sp, cell, harness, managed, pctx, pathSetting(cell, auth), mayInstall, said)
 				if err != nil {
 					return false, err
 				}
@@ -1323,7 +1328,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		asksCopy := unsigned                        // the answer needs the copy that only a run makes
 		var signIn builtin.SignIn
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: harness, Auth: auth, Clean: util.S(cell["config"]) == "clean", Env: eff,
-			Args: util.Strings(cell["args"]), Binary: agentPath, Dir: ws, Run: run}, identityEnv: eff, identity: probeAuth}
+			Args: util.Strings(cell["args"]), Binary: agentPath, Dir: ws, Run: run, Said: said}, identityEnv: eff, identity: probeAuth}
 		if here && profile == nil {
 			ask.Kept = plugin.Kept(auth, plugin.WithheldFrom(pctx, pctx.Env))
 		}
@@ -1434,7 +1439,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		if profile == nil && here {
 			process, _ := view["process"].(map[string]string)
-			if problem := plainAgent(harness, process, ws, pathSetting(cell, auth), run); problem != "" && mayInstall != "" {
+			if problem := plainAgent(harness, process, ws, pathSetting(cell, auth), run, said); problem != "" && mayInstall != "" {
 				r.uncheck(id, "harness", "agent program", agentPath, failedHere(problem, "", mayInstall))
 			} else if problem != "" {
 				noAgent(problem)
@@ -1482,11 +1487,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			checks["task_identity"] = ti
 			label := fmt.Sprintf("task identity (worker tool shell, %s): ", util.Str(checks["tool_shell"]))
 			if util.Truthy(ti["ok"]) {
-				r.line("    %s%s", label, util.Str(ti["output"]))
+				r.line("    %s%s", label, said(util.Str(ti["output"])))
 			} else if signs != "" { // the copied model sign-in is not the task's account
-				r.uncheck(id, "task_identity", "task identity", nil, failedHere(why(ti), util.Str(ti["output"]), signs)+". "+whyLater)
+				r.uncheck(id, "task_identity", "task identity", nil, failedHere(why(ti), said(util.Str(ti["output"])), signs)+". "+whyLater)
 			} else {
-				r.line("    %sFAILED (%s): %s", label, why(ti), util.Str(ti["output"]))
+				r.line("    %sFAILED (%s): %s", label, why(ti), said(util.Str(ti["output"])))
 				ok = false
 				cellProblems = append(cellProblems, "task identity failed in the worker tool shell")
 				r.signInFailed(sp, taskSignIn, false)
@@ -1520,14 +1525,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			checks["default_aws_identity"] = d
 			text := ""
 			if util.Truthy(d["ok"]) {
-				text = util.Str(d["output"])
+				text = said(util.Str(d["output"]))
 			} else {
-				text = fmt.Sprintf("none (%s: %s)", why(d), util.Str(d["output"]))
+				text = fmt.Sprintf("none (%s: %s)", why(d), said(util.Str(d["output"])))
 			}
 			r.line("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): %s", text)
 		}
 		ws2 := envcheck.Warnings(checks, auth, view)
-		if w := envcheck.DefaultIdentityWarning(checks); w != "" {
+		if w := envcheck.DefaultIdentityWarning(checks, said); w != "" {
 			ws2 = append(ws2, w)
 		}
 		if !offline {
@@ -1578,8 +1583,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		cellDoc["auth_identity"] = nilIfEmpty(authIdent)
 		cellDoc["auth_identity_ok"] = authOK
 		cellDoc["auth_identity_probe"] = commandProbeDoc(authProbe)
-		cellDoc["task_identity"] = identityDoc(checks["task_identity"])
-		cellDoc["default_aws_identity"] = identityDoc(checks["default_aws_identity"])
+		cellDoc["task_identity"] = identityDoc(checks["task_identity"], said)
+		cellDoc["default_aws_identity"] = identityDoc(checks["default_aws_identity"], said)
 		cellDoc["aws_profile_source"] = checks["aws_profile_source"]
 		cellDoc["warnings"] = strs(ws2)
 		cellDoc["problems"] = strs(append(cellProblems, probs...))
@@ -1623,12 +1628,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				env, _ = savedSignInEnv(g.copied, env)
 			}
 			res := envcheck.IdentityResult(ctx, identCmd, ws, docker.Guarded(env), "")
-			gdoc["task_identity"] = identityDoc(res)
+			gdoc["task_identity"] = identityDoc(res, said)
 			if !util.Truthy(res["ok"]) && signs != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
-					failedHere(why(res), util.Str(res["output"]), signs)+". The run does not ask it in this shell: a [[preflight]] can")
+					failedHere(why(res), said(util.Str(res["output"])), signs)+". The run does not ask it in this shell: a [[preflight]] can")
 			} else if !util.Truthy(res["ok"]) {
-				r.line("    task identity: FAILED (%s): %s", why(res), util.Str(res["output"]))
+				r.line("    task identity: FAILED (%s): %s", why(res), said(util.Str(res["output"])))
 				ok = false
 				r.signInFailed(sp, taskSignIn, false)
 			} else {
@@ -1638,7 +1643,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 						differs = true
 					}
 				}
-				r.line("    task identity: %s", util.Str(res["output"]))
+				r.line("    task identity: %s", said(util.Str(res["output"])))
 				if differs {
 					w := "this differs from the worker's tool shell identity: verify and teardown act as a " +
 						"different identity than the agent and may not see what it created"
@@ -1694,6 +1699,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		recs, err := envcheck.RunPreflight(ctx, here, ws, env, envcheck.PreflightOpts{Executor: run(ctx)})
+		for _, rec := range recs {
+			r.marks.KeepBack(rec)
+		}
 		cut := err != nil || slices.ContainsFunc(recs, func(rec util.M) bool { return util.Truthy(rec["timed_out"]) })
 		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background()), &silenced) // also after a stop
 		spec.NotePreflights(sp, from, util.Now())
@@ -1752,12 +1760,12 @@ func nilIfEmptyMap(m util.M) any {
 	return m
 }
 
-func identityDoc(v any) any {
+func identityDoc(v any, said func(string) string) any {
 	m, isMap := v.(util.M)
 	if !isMap || m == nil {
 		return nil
 	}
-	return util.M{"ok": util.Truthy(m["ok"]), "output": m["output"], "exit_code": m["exit_code"],
+	return util.M{"ok": util.Truthy(m["ok"]), "output": said(util.Str(m["output"])), "exit_code": m["exit_code"],
 		"timed_out": util.Truthy(m["timed_out"]), "shell": m["shell"]}
 }
 
