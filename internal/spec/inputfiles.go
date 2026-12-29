@@ -892,7 +892,7 @@ func CheckInputs(sp M) *InputCheck {
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times, isOutput, printed)
+			c.compareFiles(sp, r, base, fixture, own, times, isOutput, printed)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -939,7 +939,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths), "reports_by": byContent}
 	return c
 }
 
@@ -1123,7 +1123,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
+func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -1171,7 +1171,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			key256 = key
 		}
 	}
-	said := util.Strings(c.Record["doctor_said"])
+	said, older := util.Strings(c.Record["doctor_said"]), olderRule(sp, r.path)
+	recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
 	if c.differ == nil {
 		c.differ = M{}
 	}
@@ -1247,6 +1248,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
+			continue
+		case c.Record["reports_by"] == nil && (!there || !then && recorded.After(changedAt(f.info))) && older(path, there):
 			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue
@@ -1436,7 +1439,7 @@ func (c *InputCheck) Save(sp M) error {
 			record["adopted_at"] = at
 		}
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]

@@ -223,7 +223,7 @@ class InputCheck:
         if self.record is not None:
             if self.record.get("adopted_at") is not None:
                 record["adopted_at"] = self.record["adopted_at"]
-            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -796,7 +796,7 @@ def check(spec):
         notes = printed.Printed(state)   # after the files were looked at: what ajx had printed into them by then is noted
         if c.record is not None:
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
+            _compare_files(c, spec, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
@@ -823,7 +823,7 @@ def check(spec):
         c.older, c.unknown = True, _OLDER_ATTEMPTS
     if c.started:
         _compare_agent_folders(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said, "reports_by": "content",
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -940,7 +940,7 @@ def _just_made(info):
     return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, notes):
+def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times, outputs, notes):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -965,7 +965,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     secret = settings_key(os.path.join(base, "x"), False)
     if not secret or _dict(c.record.get("settings")).get("key") != keyed_digest(secret, "key"):
         secret = ""
-    said = set(_texts(c.record.get("doctor_said")))
+    said, older = set(_texts(c.record.get("doctor_said"))), specmod.older_rule(spec, root)
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
     for key in sorted(was.keys() | today.keys() | other):
@@ -1022,6 +1022,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         starting = bool(fixture) and specmod._inside(path, fixture)
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
+        if c.record.get("reports_by") is None and (not there or not then and _changed_at(info) < (times.recorded or 0)) and older(path, there):
+            continue
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
         if beside and (new or waited or answer) and _doctor_said(real, info):
