@@ -378,6 +378,8 @@ the trial has a new output folder. In a new one ajx also names each cleanup that
 An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
 there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
 A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
+`runs/` can be a link. What the attempts write there is ajx's own by either way. ajx puts nothing back through a link: when a report is gone there, it names the folder that has it.
+What another `ajx run` at work takes away or writes anew itself is not named.
 What the workspace gets of them is in the skill, under "What the fixture copy leaves out".
 What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
 second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.

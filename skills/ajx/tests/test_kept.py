@@ -614,6 +614,28 @@ class KeptTests(unittest.TestCase):
         typed = re.search(r"which writes over nothing, type `(.*?)`\. Then `(.*?)` shows", kept.words([record]))
         self.assertEqual((self.sh(f"{typed[1]}; {typed[2]}").stdout, kept.words([record])), ("GOOD\n", ""))
 
+    def test_a_linked_folder_of_attempts(self):
+        # what lies there is ajx's own by either way
+        self.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine")
+        self.trial("true", 2, 'output_dir = "../p/out"')
+        for _ in range(2):
+            self.run_reports()
+            record = self.states()["a-r1"]["project_folder"]
+            self.assertEqual((record["count"], kept.words([record])), (0, ""))
+        self.sh("! ls p/data/a-r1/workspace/data/a-r1 && test -e p/data/a-r1/workspace/data/mine")
+
+    def test_the_checks_of_an_unfinished_attempt_come_back(self):
+        # its reports were committed before the checks; then a tool puts these in the place of all
+        self.reports_trial("[ -e n ] && { rm -rf @/runs/a-r1; cp -r old @/runs/a-r1; }; touch n", 2)
+
+        def one(name, *stages):
+            runner.run_matrix(self.spec, stages=list(stages), only_runs=[name], log=self.said.append)
+        one("a-r1", "prepare", "execute")
+        self.sh(f"cp -r {self.out}/runs/a-r1 old")
+        one("a-r1", "verify")
+        one("a-r2", "prepare", "execute")
+        self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && test -e {self.out}/runs/a-r1/teardown.json && grep -q '\"verify\"' {self.out}/runs/a-r1/state.json && test ! -e {self.out}/replaced/a-r1-*/verify.json")
+
     def test_a_note_in_a_kept_attempt_is_named(self):
         # of an attempt that is not archived ajx keeps only what it wrote itself
         self.assertEqual(tuple(kept_reports.STAGES), runner.STAGES)   # an attempt is known by them

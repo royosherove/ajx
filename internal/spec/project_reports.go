@@ -25,7 +25,8 @@ var (
 	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`)       // runner.randHex
 	begins      = regexp.MustCompile(`^state\.json\..*tmp$`) // all that the folder of an attempt holds before its state
 	// ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
-	noNote = regexp.MustCompile(`^(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|$)`)
+	takesAway = regexp.MustCompile(`^(?:\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*))$`) // when an attempt ends, also of another ajx at work
+	noNote    = regexp.MustCompile(`^(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|$)`)
 )
 
 const manyMore = 5000 // files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
@@ -142,7 +143,7 @@ func (p *ProjectFiles) report(path, name string, whole bool) {
 func (p *ProjectFiles) below(path, name string, take func(at, name string)) {
 	for _, e := range p.list(path, name) { // the workspace, for one
 		top := path + "/" + e.Name()
-		if slices.Contains(ownFiles, e.Name()) || holdsSignIns.MatchString(top) || strings.HasSuffix(top, ".process.json") { // the last says what runs now
+		if slices.Contains(ownFiles, e.Name()) || holdsSignIns.MatchString(top) || strings.HasSuffix(top, ".process.json") || takesAway.MatchString(e.Name()) { // the third says what runs now
 			continue
 		}
 		_ = filepath.WalkDir(top, func(at string, d fs.DirEntry, err error) error {
