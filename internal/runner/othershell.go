@@ -64,7 +64,7 @@ func (r *Run) keptOut(auth plugin.Auth, name string) bool {
 	_, keys := plugin.AgentsOwn(r.Spec)
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
 	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) ||
-		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
+		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, (&plugin.Ctx{Auth: auth, UnsetEnv: auth.Unset(), State: r.State}).CommandsUnset())))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
@@ -83,6 +83,11 @@ func shellMark(key, name string, value ...string) string {
 
 // recordShell comes before the first command of an attempt.
 func (r *Run) recordShell() {
+	r.State["shell_values"] = M{"type_names": true} // for notAsked
+	r.markShell()
+}
+
+func (r *Run) markShell() {
 	key, sign := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), true), ""
 	if key != "" {
 		sign = spec.KeyedDigest(key, "key")
@@ -97,7 +102,7 @@ func (r *Run) recordShell() {
 			}
 		}
 	}
-	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "type_names": !plugin.OlderCommands(r.State), "values": values}
 }
 
 // noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
@@ -272,7 +277,7 @@ func (r *Run) acceptShell() error {
 	if !r.saidRight {
 		return nil
 	}
-	r.recordShell()
+	r.markShell()
 	if r.saidOnce != "" { // there is no mark for the next call to look at, so it holds for this one alone
 		_ = os.Remove(r.saidOnce)
 	}
@@ -306,7 +311,7 @@ func (r *Run) tellShell(cleans bool, checks []M, names []string, known bool) str
 // keysMissing: the agent's own keys that the attempt began with and this shell lacks, for a failed check that can use one. They hold no cleanup.
 func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	names := slices.DeleteFunc(r.goneValues(), func(name string) bool {
-		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.UnsetEnv)
+		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.CommandsUnset())
 	})
 	if len(names) == 0 || !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(util.S(check["run"]), name) }) && !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil

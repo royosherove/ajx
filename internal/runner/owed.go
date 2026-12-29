@@ -257,7 +257,7 @@ func (r *Run) noteOlderShell() error {
 	}
 	ctx, names := r.Ctx(), util.Strings(r.State["older_shell"])
 	known := len(names)
-	for _, name := range spec.ShellLeadsBack(r.Spec, ctx.Workspace, util.ChildEnv(nil, ctx.UnsetEnv)) {
+	for _, name := range spec.ShellLeadsBack(r.Spec, ctx.Workspace, util.ChildEnv(nil, ctx.CommandsUnset())) {
 		if strings.Contains(ctx.CheckEnv[name], ctx.Workspace) && !slices.Contains(names, name) { // else the trial sets it
 			names = append(names, name)
 		}

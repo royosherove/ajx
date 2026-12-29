@@ -2041,8 +2041,10 @@ def context_shell(cmd, ctx, timeout=600, location="host", raw=False):
         return {**result, "location": "environment"} if raw else {
                 **result, "stdout": known_values.hide_tail(result["stdout"], 8000),
                 "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
-    env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
-           child_env(extra, ctx.get("unset_env") or ()))
+    from .payers import commands_unset   # it imports this module
+    unset = commands_unset(ctx)
+    env = (runner.host_env(ctx, extra, unset) if managed else
+           child_env(extra, unset))
     if ctx.get("git"):  # check_truth.GitRules
         env = ctx["git"].env(cmd, env)
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=guarded(ctx, env), watch=ctx.get("watch_stdout"),

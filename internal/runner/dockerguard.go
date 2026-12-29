@@ -158,7 +158,7 @@ func (r *Run) dockerHere(ctx *plugin.Ctx) (docker string, env []string, path str
 		path = strings.Join(slices.DeleteFunc(ways, func(way string) bool { return way == "" }), ":")
 		return dockerIn(path), []string{"PATH=" + path, "HOME=/nonexistent"}, path
 	}
-	vars := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+	vars := util.ChildEnv(ctx.CheckEnv, ctx.CommandsUnset())
 	if _, set := vars["PATH"]; !set {
 		vars["PATH"] = util.ShellPath
 	}
