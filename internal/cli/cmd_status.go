@@ -240,7 +240,7 @@ func lostOutside(sp util.M) error {
 
 // runStateOf reads the state of one run folder. Runners make every planned
 // run folder before the first run starts, so an empty folder is a run that
-// has not started. A folder that holds anything but no usable state.json did
+// has not started (spec.NothingBegan). A folder that holds anything but no usable state.json did
 // start and lost its state: that is damaged evidence, as it is for `ajx run`.
 func runStateOf(d string, sp util.M) (util.M, error) {
 	path := filepath.Join(d, "state.json")
@@ -261,14 +261,14 @@ func runStateOf(d string, sp util.M) (util.M, error) {
 		if err != nil || st != nil {
 			return nil, damagedRun(path, sp)
 		}
-		if len(entries) == 0 {
+		if spec.NothingBegan(entries) {
 			return util.M{"stages": util.M{}}, nil
 		}
 		// A runner saves state.json as state.json.tmp and renames it: the
 		// first save of a run is under way.
 		saving := try < 5
 		for _, e := range entries {
-			saving = saving && (e.Name() == "state.json" || e.Name() == "state.json.tmp")
+			saving = saving && slices.Contains([]string{"state.json", "state.json.tmp", ".gitignore"}, e.Name())
 		}
 		if !saving {
 			return nil, damagedRun(path, sp)
@@ -382,7 +382,7 @@ func readRun(d string) (runRow, []string, error) {
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
 	for _, e := range entries {
-		row.started = row.started || (e.Name() != "state.json" && e.Name() != "state.json.tmp")
+		row.started = row.started || !slices.Contains([]string{"state.json", "state.json.tmp", ".gitignore"}, e.Name())
 	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}

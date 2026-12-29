@@ -42,9 +42,15 @@ func liveTrialOutput(t *testing.T) (out, next string) {
 
 func TestStatusAndResultsShowAPlannedRunThatHasNotStarted(t *testing.T) {
 	offline(t)
-	out, _ := liveTrialOutput(t)
+	out, next := liveTrialOutput(t)
 
 	code, text, errText := run(t, "status", out)
+	if err := os.WriteFile(filepath.Join(next, ".gitignore"), []byte(util.IgnoreAll), 0o644); err != nil { // as after `rm -rf runs/demo-r2/*`
+		t.Fatal(err)
+	}
+	if again, now, _ := run(t, "status", out); again != code || now != text {
+		t.Fatalf("a .gitignore alone is no started run: code=%d\n%s", again, now)
+	}
 	if code != 0 || errText != "" {
 		t.Fatalf("a live trial read as damaged: code=%d\n%s\n%s", code, text, errText)
 	}

@@ -1380,7 +1380,7 @@ def journal_progress(trial, out, spec=None):
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
-            text = _progress_text(d.name, stage, mark.get("status"), d, st, mark, spec) if mark.get("status") else None
+            text = _progress_text(d.name, stage, mark.get("status"), project_files.state_folder(out, d.name), st, mark, spec) if mark.get("status") else None
             if not text:
                 continue
             key = re.sub(r"[^A-Za-z0-9._-]", "_", f"{d.name}.{stage}.{mark['status']}.{mark.get('at')}")
@@ -1544,7 +1544,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     after_stop = to_start
     if left is None and prepared == "running":
         after_stop = not owned_env and (not st.get("setup_started") or st.get("preflight_made") is True)
-    feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
+    feed, note = (_feed(spec, kept, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(kept / "asks.json", None)
     # no command helps before the person has looked for the worker
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
@@ -1599,10 +1599,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "cell": (cell or {}).get("id"), "group": (cell or {}).get("group"),
         "attempt": int(rid.rsplit("-r", 1)[1]) if re.fullmatch(r".+-r\d+", rid) else None,
         "asks": asked,
-        "result": _execution(spec, d, st) if exec_mark.get("status") in runner.TERMINAL else None,
+        "result": _execution(spec, kept, st) if exec_mark.get("status") in runner.TERMINAL else None,
         "model": (((st.get("execute") or {}).get("requested") or {}).get("model") if (st.get("execute") or {}).get("requested")
                   else (run_json.get("agent") or {}).get("model_requested") if run_json else (cell or {}).get("model")),
-        "models_seen": list(((read_json(d / "telemetry.execute.json", {}) or {}).get("model_ids") or [])),
+        "models_seen": list(((read_json(kept / "telemetry.execute.json", {}) or {}).get("model_ids") or [])),
         "strengths": [{"title": x.get("title"), "how_observed": _clip(x.get("how_observed"), 300),
                        "event_refs": x.get("event_refs") or []}
                       for x in ((asks_data or {}).get("strengths") or [])[:8]],
@@ -1611,14 +1611,14 @@ def _run_view(spec, out, rid, planned, feed_limit):
                   for x in ((asks_data or {}).get("gates") or [])[:8]],
         "review_status": run_json.get("review_status"),
         "outputs": outputs, "outputs_truncated": truncated,
-        "journey": _journey_view(d, st) if feed_limit > 0 else None,
+        "journey": _journey_view(kept, st) if feed_limit > 0 else None,
         "declared": _ends(run_json.get("task_outcome_declared"), 400) or None,
         "journey_provenance": st.get("journey_provenance"),
         "feed": feed, "feed_note": note,
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
-            ("journey_md", "journey.md")) if (d / name).is_file()},
-        "kept_pages": kept_pages(d),
+            ("journey_md", "journey.md")) if (d / name).is_file() and kept == d},   # other reports can stand there now
+        "kept_pages": kept_pages(kept),
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),

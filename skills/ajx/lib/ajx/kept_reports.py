@@ -7,6 +7,7 @@ The Go CLI does the same (internal/spec/kept_reports.go), and each goes on with 
 
 import base64
 import errno
+import hashlib
 import os
 import re
 import secrets
@@ -16,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import edited_page, file_id, kept_pages, own_folder, read_json, write_json, wrote, wrote_it
+from .util import edited_page, file_id, kept_pages, page_marked, own_folder, read_json, write_json, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -48,8 +49,39 @@ def left(out):
     runs, there = f"{place(out)}/runs", kept.store(out).runs()
     with suppress(OSError):
         if kept.home():
-            return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}")]
+            return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}") and not _settled(out, name)]
     return []
+
+
+def _ended(out):
+    """The last ajx was not killed. What it left here is for a cleanup that is owed."""
+    return os.path.lexists(f"{place(out)}/ended")
+
+
+def _after_kill(out):
+    """And one before it was."""
+    with suppress(OSError):
+        return os.path.getsize(f"{place(out)}/ended") > 0
+    return False
+
+
+def over(out):
+    """That one ended, and nothing of what it left has to come back. Then the plan and the record in the output folder are as the person left them, too."""
+    return _ended(out) and not left(out)
+
+
+def _settled(out, name):
+    """Since that end the folder of this attempt is the person's own affair. Either it still tells of the owed cleanup itself, and what is deleted or
+    changed there is meant so. Or the attempt is gone, and its cleanup had run to its end: that it failed was told, and who works on a [[teardown]]
+    deletes the reports to begin anew. Not after a kill: there `ajx status` goes on naming the cleanup."""
+    copy, there = f"{place(out)}/runs/{name}", f"{kept.store(out).runs()}/{name}"
+    if not _ended(out):
+        return False
+    if os.path.lexists(f"{there}/state.json"):
+        return not other_reports(there, copy)
+    teardown = _record(f"{copy}/state.json").get("teardown")
+    return (nothing_began(os.listdir(there) if os.path.isdir(there) else ()) and not _after_kill(out) and isinstance(teardown, dict) and not teardown.get("held_back")
+            and teardown.get("status") in ("failed", "auth_errors"))
 
 
 def _same_state(copy, there):
@@ -74,6 +106,12 @@ def _archived(folder):
 STAGES = "prepare execute verify teardown normalize narrate release extract measure render archive".split()   # runner.STAGES
 
 
+def nothing_began(names):
+    """The folder of an attempt, with these names in it, holds nothing that only a started one has. ajx makes the folders of all attempts first, and its
+    .gitignore can stand in one before the first stage, or alone after `rm -rf runs/a-r1/*`."""
+    return not {*names} - {".gitignore"}
+
+
 def attempt_in(folder):
     """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name."""
     with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
@@ -83,6 +121,9 @@ def attempt_in(folder):
     return None
 
 
+_TIME = r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"'
+
+
 def last_time(folder):
     """The newest one in the state of an attempt, as it is written there."""
     return last_time_in(f"{folder}/state.json")
@@ -90,13 +131,53 @@ def last_time(folder):
 
 def last_time_in(path):
     from .owncopy import small_text   # it imports this module
-    return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(path)), default="")
+    return max(re.findall(_TIME, small_text(path)), default="")
 
 
-def older(there, copy):
-    """The state that is there was written before the one of the copy: `git checkout` can bring back reports that were committed. What an
-    ajx did since for the attempt has newer times."""
-    return os.path.lexists(f"{there}/state.json") and last_time(there) < last_time(copy)
+def other_reports(there, copy):
+    """What is there is not what ajx wrote last: `git checkout` can bring back reports that were committed, and `git pull` those of somebody else, all
+    or some of them. What an ajx did since for the attempt has newer times and the same run_token. A person who wrote in a report, or took a
+    secret out of it, changed nothing that _verdict_of reads."""
+    if not os.path.lexists(f"{there}/state.json"):
+        return False
+    now, was = last_time(there), last_time(copy)
+    if now != was:
+        mine = _record(f"{copy}/state.json").get("run_token")
+        return now < was or bool(mine) and _record(f"{there}/state.json").get("run_token") != mine
+    if os.path.lexists(f"{os.path.dirname(os.path.dirname(copy))}/ended"):
+        return False
+    done = _archived(copy)
+    if done and not _record(f"{there}/state.json"):
+        return True
+    for file in VERDICT_FILES if done else VERDICT_FILES[:1]:   # the other one ajx is still to write
+        is_there, is_copy = _info(f"{there}/{file}"), _info(f"{copy}/{file}")
+        if is_there and is_copy and (is_there.st_size, is_there.st_mtime_ns) != (is_copy.st_size, is_copy.st_mtime_ns):
+            mine, now = _verdict_of(copy, file), _verdict_of(there, file)
+            if mine and now != mine and (now or file == "verify.json"):   # `ajx report` of a few files makes a page without the time
+                return True
+    return False
+
+
+# They say how an attempt ended.
+VERDICT_FILES = ("verify.json", "report.html")
+
+
+def _verdict_of(folder, file):
+    """What tells the verdict of one attempt from that of any other: its times, and in verify.json the outcome too."""
+    from .owncopy import small_text   # it imports this module
+    if file == "verify.json":
+        doc = _record(f"{folder}/{file}")
+        window = doc.get("window") if isinstance(doc.get("window"), dict) else {}
+        return doc and [window.get("start"), window.get("end"), doc.get("outcome"), doc.get("passed"), doc.get("total")]
+    found = re.search(r"Task window: [^<(]*", small_text(f"{folder}/{file}"))
+    return found and found[0]
+
+
+def _record(path):
+    with suppress(OSError, ValueError, RecursionError):
+        doc = read_json(path, {})
+        return doc if isinstance(doc, dict) else {}
+    return {}
 
 
 def _cut_off(folder):
@@ -108,7 +189,7 @@ def _cut_off(folder):
 
 def _miss(copy, there):
     """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
-    if older(there, copy):
+    if other_reports(there, copy):
         return True
     if not os.path.lexists(f"{copy}/state.json") or _archived(copy) and os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
         return False
@@ -121,7 +202,7 @@ def drop(out):
         runs, there = f"{place(out)}/runs", kept.store(out).runs()
         plan = read_json(Path(f"{os.path.realpath(out)}/matrix-plan.json"), {})
         ids = [*((plan.get("order") if isinstance(plan, dict) else None) or []), *(os.listdir(runs) if os.path.isdir(runs) else ())]
-        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}") for name in ids) or any(
+        if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}")[0] for name in ids) or any(
                 os.path.lexists(f"{out}/{file}") and os.path.lexists(f"{place(out)}/{file}") and other(file, f"{out}/{file}", f"{place(out)}/{file}") for file in OUT_FILES[2:]):
             return   # the next run needs them
         kept._drop(place(out))
@@ -136,14 +217,28 @@ class Reports:
         self.kept, self.say, self.room, self.ids, self.back = kept.store(out), say, ROOM, left(out) if bring else [], []
         self.looked = self.ended = False   # the run has seen to it, and for the last time
         self.again = False   # something came back at the last look
-        self.killed = os.path.isdir(place(out))   # an ajx before this one was killed, or left them for what is owed
         self.owed = lambda name: False   # this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
+        self.killed = False  # an ajx before this one was killed, and what it owes is not done: a cleanup that fails since then is not forgotten with the folder
+        self.begun = False   # this run has kept what was there before its first command
+        self.first = []      # the folders in runs/ that held something then
         self.known = set()   # attempts of which this process knows each file that is their own
         self.came = set()    # the attempts of which something came back before the end
-        if bring and os.path.isdir(place(out)):
+        if bring and os.path.isdir(place(out)):   # an ajx before this one was killed, or left them for what is owed
+            self.killed = not _ended(out) or _after_kill(out)
             with suppress(OSError):   # what a person wrote in a page can be in the copy alone
-                self.ids = sorted({*self.ids, *os.listdir(f"{place(out)}/runs")}, key=os.fsencode)
-            self.back, *_ = self._bring()   # the second names stay: this run can be refused
+                for name in os.listdir(f"{place(out)}/runs"):
+                    if not _settled(out, name):
+                        self.ids = sorted({*self.ids, name}, key=os.fsencode)
+                    elif not os.path.lexists(f"{self.kept.runs()}/{name}/state.json"):
+                        kept._drop(f"{place(out)}/runs/{name}")   # it is made anew
+            if not over(out):
+                self.back, *_ = self._bring()   # the second names stay: this run can be refused
+            with suppress(OSError):
+                if not _ended(out):
+                    self.first = os.fsdecode(Path(f"{place(out)}/first").read_bytes()).split("\n")
+                    if came := self._strange():   # they can be paid for, as when another machine went on
+                        self.say(f"NOTE {inputfiles.listing(came)} came into the output folder after an ajx began there that was killed, and that one did not make them. Those with a `state.json` count as they are, "
+                                 f"but ajx cannot tell whether they were made from today's files. To make one anew, or when only a few of its files came, delete its folder in `{self.kept.runs()}`.")
         for name in self.back:
             path = f"{self.kept.runs()}/{name}/state.json"
             with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
@@ -155,6 +250,12 @@ class Reports:
     def begin(self):
         """Keeps what is there before the first command."""
         began, runs = time.monotonic(), self.kept.runs()
+        self.first, copies = self._filled(), f"{self.kept.dir}/reports"
+        with self.kept.lock, suppress(OSError, ValueError):
+            for name in os.listdir(f"{copies}/runs") if kept.home() and os.path.isdir(f"{copies}/runs") else ():
+                if _settled(self.kept.out, name):
+                    kept._drop(f"{copies}/runs/{name}")
+            Path(f"{copies}/ended").unlink(missing_ok=True)
         with self.kept.lock, suppress(OSError, ValueError):
             if kept.home() and runs != f"{self.kept.out}/runs":
                 self.kept._begin(self.say)
@@ -167,13 +268,37 @@ class Reports:
                 self.keep_output(name)
             else:
                 # shortcut: five seconds for those of earlier runs, some 100,000 files; what comes after has no copy, and its loss is told
-                self.keep(name, time.monotonic() - began < 5)
+                self.keep(name, time.monotonic() - began < 5, begins=True)
                 self._know(name)
         with self.kept.lock, suppress(OSError, ValueError):
             if kept.home():
                 self.kept._begin(self.say)
                 os.makedirs(f"{self.kept.dir}/reports", 0o700, exist_ok=True)
                 self._keep_files(self.kept.out, f"{self.kept.dir}/reports", OUT_FILES)
+                Path(f"{copies}/first").write_bytes(os.fsencode("\n".join(self.first)))
+        self.begun = True
+
+    def _filled(self):
+        """The folders in runs/ that hold something now."""
+        runs = self.kept.runs()
+        return [name for name in (sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ())
+                if not os.path.islink(f"{runs}/{name}") and os.path.isdir(f"{runs}/{name}") and not nothing_began(os.listdir(f"{runs}/{name}"))]
+
+    def _strange(self):
+        """Planned attempts that were not there when the run began, and that no run made."""
+        from .spec import in_plan   # it imports this module
+        return [name for name in self._filled() if name not in self.first and name not in self.ids and name not in self.known and in_plan(self.kept.out, None, name)]
+
+    def _strangers(self):
+        """They go aside, whole or a few files of one. The record of the starting files is the one of this run, so
+        nobody could tell any more that they are of other files."""
+        for name in self._strange() if self.begun else ():
+            aside = self._aside(name)
+            with suppress(OSError):
+                self._moves(f"{self.kept.runs()}/{name}", aside)
+                self.again = True
+                self.say(f"NOTE {name} came into the output folder while ajx worked: something put it there, maybe `git checkout`. No run of this trial made it "
+                         f"from the files that ajx has on record, so it does not count, and ajx moved it to `{aside}`.")
 
     def keep_output(self, name, begins=False):
         """For an attempt that is not finished, at each stage and each time that its state is saved: what is gone of its OWN_FILES and
@@ -202,14 +327,14 @@ class Reports:
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
-            if other(file, path, copy):
+            if other(file, path, copy) or self.begun and file == "matrix-plan.json" and not wrote_it(os.lstat(path)) and not _same(copy, path):
                 with suppress(OSError):
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
                     others.append(file)
         if others:
             self.again = True
-            self.say(f"NOTE older files stood in the output folder: {inputfiles.listing(others)}. Something put them there, maybe `git checkout`. "
+            self.say(f"NOTE other files stood in the output folder: {inputfiles.listing(others)}. Something put them there, maybe `git checkout`. "
                      f"ajx put back what it wrote last, and moved the others to `{aside}`.")
 
     def hold(self):
@@ -234,7 +359,7 @@ class Reports:
         with self.kept.lock, suppress(OSError):   # its launch is refused then
             if began or name in self.known or os.path.realpath(folder) != folder:
                 return
-            if os.path.isdir(folder) and os.listdir(folder) not in ([], [".gitignore"]):   # a person's, which `git checkout` can bring back alone
+            if os.path.isdir(folder) and not nothing_began(os.listdir(folder)):   # a .gitignore can come back alone
                 aside = self._aside(name)
                 self._moves(folder, aside)
                 os.mkdir(folder)
@@ -293,7 +418,7 @@ class Reports:
                 wrote(path)
         if moved:
             self.say(f"NOTE other files stood in the place of those of {name} while ajx worked on it: something put them there, maybe `git checkout`. "
-                     f"ajx put back what it has of its own, and moved the others to `{aside}`.")
+                     f"ajx put back what it has of its own, and moved the others to `{aside}`. If you took a secret out of them meanwhile, do it again.")
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
@@ -322,8 +447,8 @@ class Reports:
         """ajx has a second name of this file of an attempt."""
         return bool(kept.home()) and os.path.lexists(f"{self.kept.dir}/reports/runs/{name}/{file}")
 
-    def keep(self, name, copies=True):
-        """For an attempt that this run is done with."""
+    def keep(self, name, copies=True, begins=False):
+        """For an attempt that this run is done with. begins: no command ran yet, so what the person changed there since the copy was made is meant so."""
         with self.kept.lock:
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             if not copies or not kept.home():
@@ -332,7 +457,7 @@ class Reports:
             try:
                 self.kept._begin(self.say)
                 source = self.kept.at(name)
-                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or older(source, at) or _same_state(at, source)):
+                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or other_reports(source, at) or not begins and _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 # What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
                 for one in (whole, before):
@@ -374,10 +499,12 @@ class Reports:
         runs = f"{self.kept.dir}/reports/runs"
         names = os.listdir(runs) if os.path.isdir(runs) else []
         if not stays and not any(_cut_off(f"{self.kept.runs()}/{name}") for name in names):
-            done = [name for name in names if not (self.killed and self.owed(name))]
+            done = [name for name in names if not self.owed(name)]
             if len(done) == len(names):
                 self.drop()
             else:
+                with suppress(OSError):
+                    Path(f"{self.kept.dir}/reports/ended").write_text("after a kill" if self.killed else "")
                 for name in done:   # a person who deletes one of these means it
                     kept._drop(f"{runs}/{name}")
         return sorted({*back, *self.came}, key=os.fsencode), gone
@@ -402,7 +529,7 @@ class Reports:
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = self.kept.at(name), f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
-                stale = has and mark and older(there, copy) and os.path.realpath(there) == there
+                stale = has and mark and other_reports(there, copy) and os.path.realpath(there) == there
                 if stale and not _archived(copy):
                     self.known.add(name)   # of what an ajx that was killed wrote, only the second names tell
                     self._own(name)   # what is not there at all comes back below
@@ -419,8 +546,8 @@ class Reports:
                         _ignore_stays(aside, there)
                         _made_here(there)
                         self.again = True
-                        self.say(f"NOTE older reports stood in the place of those of {name}: something put them there, maybe `git checkout` in a later attempt. "
-                                 f"ajx put back what it wrote last, and moved the others to `{aside}`.")
+                        self.say(f"NOTE other reports stood in the place of those of {name}: something put them there, maybe `git checkout` or `git pull`. "
+                                 f"ajx put back what it wrote last, with its verdict, and moved the others to `{aside}`. If you took a secret out of them meanwhile, do it again.")
                     except OSError:
                         gone[name], stays = copy, True
                     continue
@@ -439,18 +566,26 @@ class Reports:
                     gone[name], stays = copy, True
                 elif mark and missed:
                     gone[name] = ""
+            self._strangers()
         return back, gone, stays
 
     def _edited(self, name, there, copy):
         """A page in which the person wrote is theirs. When another version stands there now, the one from before is not dropped."""
         files, aside = [], self._aside(name)
-        for file in edited_in(there, copy):
+        theirs, unknown = edited_in(there, copy)
+        for file in unknown:
+            with suppress(OSError):
+                os.unlink(f"{copy}/{file}")   # told once
+        if unknown:
+            self.say(f"NOTE {inputfiles.listing(unknown)} of {name} changed after ajx had a copy. An older ajx made that attempt, so ajx cannot tell whether you had "
+                     "written in the version from before, and did not keep it.")
+        for file in theirs:
             with suppress(OSError):
                 self._moves(f"{copy}/{file}", f"{aside}/{file}")
                 files.append(file)
         if files:
             self.say(f"NOTE {inputfiles.listing(files)} of {name} changed after ajx had a copy: you did it, or a command such as `git checkout`. "
-                     f"The version from before, with what you wrote in it, lies in `{aside}`.")
+                     f"The version from before, with what you wrote in it, lies in `{aside}`. If you took a secret out of it, delete that version too.")
 
     def _second(self, source, to):
         """Gives each file in source a second name in to, where nothing has that name. The state is the last: with it all is
@@ -460,7 +595,7 @@ class Reports:
         try:
             self._give(source, to, made, f"{source}/state.json")
             if os.path.lexists(f"{source}/state.json"):
-                self._give(f"{source}/state.json", f"{to}/state.json", made)
+                self._give(f"{source}/state.json", f"{to}/state.json", made, own=True)
             for at, info in reversed(made):   # now that they are filled
                 if stat.S_ISDIR(info.st_mode):
                     os.chmod(at, stat.S_IMODE(info.st_mode))
@@ -471,7 +606,7 @@ class Reports:
             raise
         return len(made)
 
-    def _give(self, path, at, made, but=""):
+    def _give(self, path, at, made, but="", own=False):
         info, there = os.lstat(path), os.path.lexists(at)
         if stat.S_ISDIR(info.st_mode):
             if not there:
@@ -481,7 +616,7 @@ class Reports:
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
             for name in sorted(os.listdir(path), key=lambda name: (name != ".gitignore", os.fsencode(name))):
                 if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
-                    self._give(f"{path}/{name}", f"{at}/{name}", made)
+                    self._give(f"{path}/{name}", f"{at}/{name}", made, own=bool(but) and not _grows(name))
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
             return
         elif stat.S_ISLNK(info.st_mode):
@@ -490,8 +625,10 @@ class Reports:
         else:
             made.append((at, info))
             try:
-                os.link(path, at)
+                kept._bring(path, at) if own and info.st_size <= 10 << 20 else os.link(path, at)   # bytes of its own: `cp` writes into each name of a file
             except OSError:
+                with suppress(OSError):
+                    os.unlink(at)
                 self.room -= info.st_size
                 if self.room < 0:
                     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), at) from None
@@ -499,17 +636,81 @@ class Reports:
 
 
 def other(file, path, copy):
-    """What stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it."""
+    """What stands there beside the attempts is older than what ajx wrote last, or was made for another folder. The prompt has no time, and no other
+    ajx writes it."""
     if (info := _info(path)) and wrote_it(info):
         return False   # the clock can have gone back
-    return not _same(copy, path) if file == "task-prompt.md" else last_time_in(path) < last_time_in(copy)
+    if file == "task-prompt.md":
+        return not _same(copy, path)
+    key = {"matrix-plan.json": "output_dir", "input-files.json": "recorded_at"}[file]
+    return last_time_in(path) < last_time_in(copy) or not _same(copy, path) and _record(path).get(key) != _record(copy).get(key)
+
+
+# The pages of an attempt that ajx writes without its mark. `pages` in its state has the page_sums of each.
+PLAIN_PAGES = ("digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md")
+
+
+def page_sums(path):
+    """What tells what ajx wrote from what a person changed in it: all, and a digest without its verdict, which `ajx report` writes anew."""
+    from .evidence import VERIFICATION_HEADING
+    text = b""
+    with suppress(OSError):
+        text = Path(path).read_bytes()
+    start = text.rfind(f"\n{VERIFICATION_HEADING}".encode())
+    end = text.find(b"\n\n## ", start + 1)
+    return [hashlib.sha256(one).hexdigest() for one in (text, *([text[:start] + text[end:]] if start >= 0 and end >= 0 else []))]
+
+
+def _ajx_wrote(path, sums):
+    """The copy of a page is as ajx wrote it. sums: as its state has them."""
+    from .evidence import with_verification
+    now, folder = page_sums(path), os.path.dirname(path)
+    if now[0] == sums[0]:
+        return True
+    text = Path(path).read_bytes().decode("utf-8", "replace")
+    return len(now) > 1 and now[1:] == sums[1:] and with_verification(text, _record(f"{folder}/verify.json"), _record(f"{folder}/state.json")) == text
 
 
 def edited_in(there, copy):
-    """These pages of an attempt, and files of the person beside them."""
-    return [file for file in (sorted(os.listdir(copy), key=os.fsencode) if os.path.isdir(copy) else ())
-            if (info := _info(f"{there}/{file}")) and stat.S_ISREG(os.lstat(f"{copy}/{file}").st_mode) and not wrote_it(info)
-            and (edited_since(f"{copy}/{file}", f"{there}/{file}") or file not in OWN_FILES and not _same(f"{copy}/{file}", f"{there}/{file}"))]
+    """(these pages of an attempt, and files of the person beside them; those that an older ajx wrote, of which nothing tells). What ajx itself
+    wrote is never among them: a person can have taken a secret out of it."""
+    from .project_files import NO_NOTE   # it imports this module
+    theirs, unknown, pages = [], [], _record(f"{copy}/state.json").get("pages")
+    pages = pages if isinstance(pages, dict) else None
+    for file in sorted(os.listdir(copy), key=os.fsencode) if os.path.isdir(copy) else ():
+        path, info = f"{copy}/{file}", _info(f"{there}/{file}")
+        if not info or not stat.S_ISREG(os.lstat(path).st_mode) or wrote_it(info):
+            continue
+        if file not in OWN_FILES:
+            if not NO_NOTE.match(file) and not _same(path, f"{there}/{file}"):
+                theirs.append(file)
+        elif edited_since(path, f"{there}/{file}"):
+            plain = file in PLAIN_PAGES
+            if plain and not (pages or {}).get(file) or not plain and pages is None and not page_marked(path):
+                unknown.append(file)
+            elif not plain or not _ajx_wrote(path, pages[file]):
+                theirs.append(file)
+    return theirs, unknown
+
+
+def _made_again(path):
+    """`ajx report` wrote this page anew."""
+    return not edited_page(path)[0] and page_marked(path)
+
+
+def other_copies(out):
+    """{an attempt of which ajx still has a file that is not as it is there now: where}. A person can have taken a secret
+    out of it."""
+    found, runs, at = {}, f"{place(out)}/runs", kept.store(out).runs()
+    for name in sorted(os.listdir(runs), key=os.fsencode) if kept.home() and os.path.isdir(runs) else ():
+        files = [os.path.relpath(f"{folder}/{file}", f"{runs}/{name}") for folder, _, files in os.walk(f"{runs}/{name}") for file in files]
+        for file in files if not _miss(f"{runs}/{name}", f"{at}/{name}") else ():   # else that is told
+            copy, there = _info(f"{runs}/{name}/{file}"), _info(f"{at}/{name}/{file}")
+            if (copy and there and stat.S_ISREG(copy.st_mode) and stat.S_ISREG(there.st_mode) and file not in ("state.json", "run.json") and not os.path.samestat(copy, there)
+                    and (copy.st_size, copy.st_mtime_ns) != (there.st_size, there.st_mtime_ns) and not _same(f"{runs}/{name}/{file}", f"{at}/{name}/{file}") and not _made_again(f"{at}/{name}/{file}")):
+                found[name] = f"{runs}/{name}"
+                break
+    return found
 
 
 def edited_since(copy, there):

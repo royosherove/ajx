@@ -739,7 +739,11 @@ func DoctorOutputError(sp M) error {
 func reportsOf(out string, log func(string)) *spec.Reports {
 	reports, back := spec.ReportsOf(out, log)
 	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
+		why := "an ajx before this one was killed or could not put them back"
+		if slices.ContainsFunc(back, func(id string) bool { return owes(out, id) }) {
+			why = "a cleanup is still owed there, so ajx has to put them back"
+		}
+		log(fmt.Sprintf("NOTE reports of %s were gone, and %s. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back), why))
 	}
 	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
 		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {
@@ -783,6 +787,15 @@ func BringReports(out string, log func(string)) error {
 		reportsOf(out, log)
 	}
 	return err
+}
+
+// OthersAside is for a command that writes or hands out reports: after a kill others can stand in the place of those that ajx wrote last.
+func OthersAside(out string, log func(string)) {
+	if slices.ContainsFunc(spec.ReportsLeft(out), func(id string) bool {
+		return spec.OtherReports(filepath.Join(out, "runs", id), filepath.Join(spec.KeptFor(out).Reports(), "runs", id))
+	}) {
+		_ = BringReports(out, log) // an ajx at work does it itself
+	}
 }
 
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {

@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import _guard  # noqa: E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 
-from ajx import base, given, known_values, runner  # noqa: E402
+from ajx import base, given, kept, known_values, runner  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -318,6 +318,7 @@ auth = "k"
                     shutil.rmtree(self.run_dir)
                 else:
                     (self.run_dir / "state.json").unlink()
+                shutil.rmtree(kept.home(), ignore_errors=True)   # its cleanup failed, so ajx still has a copy
                 if form == "both":
                     plan = json.loads((self.root / "out/matrix-plan.json").read_text())
                     del plan["met"]["given"]
