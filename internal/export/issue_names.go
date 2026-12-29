@@ -1017,21 +1017,24 @@ var (
 	// What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
 	leftBehindRe   = regexp.MustCompile(`(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\z)`)
 	groupsBehindRe = regexp.MustCompile(`<secret removed>(?:[ \t]*\n)?` + betweenGroups + `([A-Za-z0-9]{2,12}(?:` + betweenGroups + `[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\z)`) // or in front of another word
-	// A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
-	inValueRe     = regexp.MustCompile(`(?:^|[=/:][ \t]*["'-]?|["'&%,;|]|\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)`)
-	wordsRe       = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
-	runsOnRe      = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
-	firstWordRe   = regexp.MustCompile("\\A[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?")
-	userFirstRe   = regexp.MustCompile(`\A["']?[^ \t\n"':/]+ ?[:/]`)
-	nameBeforeRe  = regexp.MustCompile(`(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}\\{0,8}["']?\z`)
-	noValueNextRe = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=\]])`) // it is a name or a call
-	wordishRe     = whole(`[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*`)
-	onlyDigitsRe  = whole(`[0-9]+`)
-	base64WordRe  = regexp.MustCompile(`[A-Za-z0-9+/]{6,}={0,2}`)
+	// A word of a hidden value, whatever stands before it, but no $NAME and no host behind @; the n of V\\nV is a line end.
+	inValueRe      = regexp.MustCompile("(?:^_{0,2}|[=/:][ \t]*[\"'`*_-]{0,3}|\\\\{1,8}[nrt]|[^A-Za-z0-9_.@$\\x80-\\x{10ffff}-][-_]{0,2})((?:[A-Za-z0-9]|[^\\x00-\\x7f])(?:[A-Za-z0-9_.-]|[^\\x00-\\x7f])*)")
+	wideSignsRe    = regexp.MustCompile(`[` + wideSigns + `]+`)
+	wideEndsRe     = regexp.MustCompile(`^[` + wideSigns + `]+|[_.-]*[` + wideSigns + `]*\z`)
+	colorWrittenRe = regexp.MustCompile(`(?:\\{1,4}(?:u001[bB]|x1[bB]|033|e)|\^\[)\[[0-9;]*m`) // as a JSON log writes it
+	nameInsideRe   = regexp.MustCompile(`[a-z0-9_-]{0,20}(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}[^a-z0-9\n\x{e000}-\x{e004}]{0,4}[:= ]`)
+	wordsRe        = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
+	runsOnRe       = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
+	userFirstRe    = regexp.MustCompile(`\A(?:[^A-Za-z0-9 \t\n]+[ \t]+)?["']?[^ \t\n"':/]+["']? ?[:/]`)
+	noValueNextRe  = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=])`) // it is a name or a call
+	wordishRe      = whole(`[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*`)
+	onlyDigitsRe   = whole(`[0-9]+`)
+	base64WordRe   = regexp.MustCompile(`[A-Za-z0-9+/]{6,}={0,2}`)
 )
 
 const (
 	fewestLetters, mostLetters = 6, 300 // characters of a value that is hidden wherever it stands
+	longestValue               = 5000   // characters of a hidden value that are read for its words
 	valueSigns                 = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
 )
 
@@ -1293,19 +1296,54 @@ func plainValue(word string) bool {
 		!anyMarkRe.MatchString(word) && !(strings.Contains(word, "_") && !lowerCaseRe.MatchString(word) && nameRe.MatchString(low)) // not DB_PASSWORD
 }
 
+// wideSigns are the signs outside of ASCII, for a class of a pattern: “ … → ✔.
+const wideSigns = `\x80-\xbf\xd7\xf7\x{2000}-\x{2bff}\x{3000}-\x{3004}\x{3008}-\x{3020}\x{e000}-\x{f8ff}\x{fe30}-\x{fe4f}\x{feff}-\x{ff0f}\x{ff1a}-\x{ff20}\x{ff3b}-\x{ff40}\x{ff5b}-\x{ff65}\x{fffd}\x{1f000}-\x{1ffff}`
+
 // plainWords are the plain words that a hidden value holds, also in base64, to
-// name them where they stand again; behind: only what stands behind a user.
+// name them where they stand again. The layout does not tell which is the secret
+// ("**Password:** V", "string = V"), so: the first word, each one behind a sign,
+// and of those behind a blank the first three that are not ordinary; more are a
+// sentence.
+// behind: only what stands behind a user or a secret's name.
 func plainWords(value string, behind bool) (out []string) {
-	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, 600)], func(m string) string { return fromHex(m[1:]) })
-	first := firstWordRe.FindStringIndex(value)[1] // what stands behind it is mostly no value: ' localhost/orders, "type": "shell"
-	for _, m := range inValueRe.FindAllStringSubmatchIndex(value, -1) {
-		word := strings.TrimRight(value[m[2]:m[3]], "_.-")
-		here := m[2] < first
-		if behind {
-			here = oneOf(value, m[0], ":/") && userFirstRe.MatchString(value)
+	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, longestValue)], func(m string) string { return fromHex(m[1:]) })
+	value = colorWrittenRe.ReplaceAllString(value, " ")
+	if behind {
+		names := append(nameInsideRe.FindAllStringIndex(lowerASCII(value), -1), []int{len(value)})
+		for i, name := range names[:len(names)-1] { // **User:** bob **Password:** V, that no rule hid on its own
+			if rest := value[name[1]-1 : names[i+1][0]]; !anyMarkRe.MatchString(rest[:forward(rest, 0, 9)]) {
+				words := plainWords(rest, false)
+				out = append(out, words[:min(1, len(words))]...)
+			}
 		}
-		if (here || oneOf(value, m[0], "=:") && nameBeforeRe.MatchString(lowerASCII(value[:m[0]]))) && !noValueNextRe.MatchString(value[m[1]:]) && plainValue(word) {
-			out = append(out, plainMark+word)
+	}
+	user, first, others := userFirstRe.MatchString(value), 0, 0
+	for _, m := range inValueRe.FindAllStringSubmatchIndex(value, -1) {
+		word, at := wideEndsRe.ReplaceAllString(value[m[2]:m[3]], ""), m[2]
+		var words []string
+		for _, part := range append([]string{word}, wideSignsRe.Split(word, -1)...) { // l’été, V—change it
+			if plainValue(part) && !slices.Contains(words, part) {
+				words = append(words, part)
+			}
+		}
+		if len(words) == 0 || noValueNextRe.MatchString(value[m[1]:]) {
+			continue
+		}
+		if first == 0 && !anyMarkRe.MatchString(value[:at]) {
+			first = at + len(wordHereRe.FindString(value[at:]))
+		}
+		other := !ordinary(lowerASCII(words[0]))
+		if other {
+			others++
+		}
+		here := at < first || strings.Trim(value[m[0]:at], " \t\n([{<") != "" || other && others < 4
+		if behind {
+			here = user && oneOf(value, m[0], ":/")
+		}
+		for _, word := range words {
+			if here {
+				out = append(out, plainMark+word)
+			}
 		}
 	}
 	if words := strings.Trim(value, " \t\n\"'"); strings.Contains(words, " ") && wordsRe.MatchString(words) && slices.ContainsFunc(strings.Fields(words), func(word string) bool { return !ordinary(lowerASCII(word)) }) { // correct horse battery staple
