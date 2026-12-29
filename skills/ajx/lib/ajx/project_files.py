@@ -39,7 +39,7 @@ MAX_NAMES = 100
 # what comes and goes while ajx works.
 MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml")
 MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
-PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
+PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
 BEGINS = re.compile(r"state\.json\..*tmp", re.S)   # all that the folder of an attempt holds before its state
 TAKES_AWAY = re.compile(r"\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*)", re.S)   # ajx, when an attempt ends, also another one at work

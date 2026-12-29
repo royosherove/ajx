@@ -21,7 +21,7 @@ var (
 	// those that a run makes again or brings back (kept_reports.go)
 	madeAnew = regexp.MustCompile(`^(?:index|matrix|input-files|task-prompt)`)
 	// what comes and goes while ajx works
-	passing     = regexp.MustCompile(`^(?:\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*)$`)
+	passing     = regexp.MustCompile(`^(?:\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*)$`)
 	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`)                                                                           // runner.randHex
 	begins      = regexp.MustCompile(`^state\.json\..*tmp$`)                                                                     // all that the folder of an attempt holds before its state
 	takesAway   = regexp.MustCompile(`^(?:\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*))$`) // when an attempt ends, also of another ajx at work
