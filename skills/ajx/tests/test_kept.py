@@ -626,6 +626,11 @@ class KeptTests(unittest.TestCase):
         one("a-r2", "prepare", "execute")
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && test -e {self.out}/runs/a-r1/teardown.json && grep -q '\"verify\"' {self.out}/runs/a-r1/state.json && test ! -e {self.out}/replaced/a-r1-*/verify.json")
 
+    def test_a_pipe_is_not_copied(self):
+        self.sh("mkdir a; mkfifo a/pipe")   # to another disk a folder is copied, and a pipe would wait for ever
+        with self.assertRaises(OSError):
+            kept._bring(str(self.root / "a"), str(self.root / "b"))
+
     def test_a_linked_folder_of_attempts(self):
         # what lies there is ajx's own by either way, and comes back through a link that was there before
         self.sh("mkdir -p p/data p/out; ln -s ../data p/out/runs; echo 1 > p/data/mine")

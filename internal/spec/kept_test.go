@@ -275,3 +275,14 @@ func TestWhatAStashChangedStandsInAFile(t *testing.T) {
 		}
 	}
 }
+
+// To another disk a folder is copied, and a pipe would wait for ever.
+func TestAPipeIsNotCopied(t *testing.T) {
+	dir := t.TempDir()
+	if err := errors.Join(os.Mkdir(dir+"/a", 0o755), syscall.Mkfifo(dir+"/a/pipe", 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if bring(dir+"/a", dir+"/b") == nil {
+		t.Fatal("copied")
+	}
+}
