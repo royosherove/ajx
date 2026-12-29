@@ -5783,6 +5783,9 @@ def _goes(run, stages, keep_workspace):
         util.OUTPUTS.pop(str(run.run_dir), None)
         run.keep_output()
         if run.reports and run.status("archive") == "done":
+            if not os.path.lexists(run.state_path):
+                with suppress(OSError, ValueError):
+                    run.save()   # a command of another attempt deleted it just now
             run.reports.keep(run.run_id)
 
 

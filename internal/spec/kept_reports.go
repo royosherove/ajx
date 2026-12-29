@@ -364,10 +364,26 @@ func (r *Reports) keep(id string, copies bool) {
 		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || olderReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
-		_ = util.RemoveOwnTree(place)
-		if _, err := r.second(from, place); err != nil {
-			_ = util.RemoveOwnTree(place)
+		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
+		whole, before := r.kept.Reports()+"/whole", r.kept.Reports()+"/before"
+		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
+		room := r.room
+		_, err := r.second(from, whole)
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) { // no room for both, and the reports are there
+			_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(place)
+			r.room = room
+			_, err = r.second(from, whole)
 		}
+		if err == nil {
+			for _, name := range ownFiles {
+				if !lexistsThere(whole + "/" + name) {
+					_ = os.Link(place+"/"+name, whole+"/"+name)
+				}
+			}
+			_ = os.MkdirAll(filepath.Dir(place), 0o700)
+			_, _ = os.Rename(place, before), os.Rename(whole, place)
+		}
+		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
 	}
 }
 
