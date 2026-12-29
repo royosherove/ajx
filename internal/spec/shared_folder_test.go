@@ -65,7 +65,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 	}
 	want := "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md. " +
 		"If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it"
-	if got := LeftOutNotes(sp); len(got) != 2 || !strings.HasPrefix(got[0], "`git add` takes the reports of new attempts in "+repo+"/reports, as earlier ones") || got[1] != want {
+	if got := LeftOutNotes(sp); len(got) != 1 || got[0] != want {
 		t.Errorf("%q", got)
 	}
 	laidOut(t, repo, map[string]string{"reports/input-files.json": `{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"trial": {"task-prompt.md": "x"}, "fixture": null}}`})
