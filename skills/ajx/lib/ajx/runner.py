@@ -527,7 +527,7 @@ def _changed_the_machine(state):
 def met(spec):
     """What attempts of the folder met or may have left on the machine, also those that are out of the plan or whose run
     folder was deleted since (matrix-plan.json keeps it): "versions" of the product; "images", [name, id], in which
-    workers ran; and the attempts that were cut or failed before ajx asked for them, "cut_versions" and "cut_images"."""
+    workers ran; and the attempts that were cut or failed before ajx asked for them, "cut_versions" and "cut_images"; and "given" (given.marks_to_keep)."""
     out = Path(spec["trial"]["output_dir"])
     try:
         saved = inputfiles._dict(inputfiles._dict(read_json(out / "matrix-plan.json", {})).get("met"))
@@ -556,7 +556,7 @@ def met(spec):
         elif state.get("setup_started") and not state.get("preflight_made") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
             cut_images.add(run.name)
     return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
-            "cut_images": sorted(cut_images)}
+            "cut_images": sorted(cut_images), "given": given.marks_to_keep(spec, out)}
 
 
 @functools.lru_cache(maxsize=None)
@@ -6283,6 +6283,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for note in unrun_setup.own_notes(*_named_now(spec, plan, runs, stages)):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
+                log(f"WARNING {why}")
+            if why := given.marks_lost(spec):
                 log(f"WARNING {why}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")

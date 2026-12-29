@@ -228,12 +228,13 @@ type met struct {
 	images   map[string]bool // "name\x00id", in which workers ran
 	// the attempts that were cut or failed before ajx asked for them
 	cutVersions, cutImages map[string]bool
+	given                  []any // marksToKeep
 }
 
 func metIn(sp M) met {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	saved := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["met"])
-	m := met{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	m := met{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, marksToKeep(sp, out)}
 	for _, v := range util.Strings(saved["versions"]) {
 		m.versions[v] = true
 	}
@@ -282,7 +283,7 @@ func (m met) record() M {
 		name, id, _ := strings.Cut(pair, "\x00")
 		images = append(images, []any{name, id})
 	}
-	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages)}
+	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages), "given": m.given}
 }
 
 // tellOnce: the version command is asked once for each cell.

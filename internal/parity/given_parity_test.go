@@ -3,6 +3,7 @@ package parity
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -212,5 +213,100 @@ auth = "k"
 				t.Errorf("not the same words\ngo:\n%s\npy:\n%s", g, p)
 			}
 		})
+	}
+}
+
+// Fault H968: an attempt that lost its state.json lost the marks of its key with it, and
+// a later command printed the key. matrix-plan.json has the marks too, also for the other
+// CLI. Without both, one line says so before the start. A state.json of another tool is none.
+func TestParityALostStateStillHidesTheKey(t *testing.T) {
+	random := make([]byte, 24)
+	rand.Read(random)
+	key, other := "Zq7"+hex.EncodeToString(random[:12]), "Zq7"+hex.EncodeToString(random[12:])
+	damage := map[string]func(out string){
+		"gone": func(out string) { os.Remove(filepath.Join(out, "runs", "s-r1", "state.json")) },
+		"cut": func(out string) {
+			os.WriteFile(filepath.Join(out, "runs", "s-r1", "state.json"), []byte(`{"given": {`), 0o644)
+		},
+		"folder": func(out string) { os.RemoveAll(filepath.Join(out, "runs", "s-r1")) },
+		"both": func(out string) {
+			os.Remove(filepath.Join(out, "runs", "s-r1", "state.json"))
+			plan := readJSON(filepath.Join(out, "matrix-plan.json"))
+			delete(plan["met"].(map[string]any), "given")
+			data, _ := json.Marshal(plan)
+			os.WriteFile(filepath.Join(out, "matrix-plan.json"), data, 0o644)
+		},
+		"another tool": func(out string) {
+			os.MkdirAll(filepath.Join(out, "runs", "exp-r1"), 0o755)
+			os.WriteFile(filepath.Join(out, "runs", "exp-r1", "state.json"), []byte(`{"given": {"train": {"lr": 0.1, "opt": "adam"}}}`), 0o644)
+		},
+	}
+	for form, harm := range damage {
+		for _, first := range []string{"go", "py"} {
+			told := map[string]string{}
+			for _, then := range []string{"go", "py"} {
+				dir := realpath(t.TempDir())
+				log, today := "client key="+key+"\n", other
+				if form == "another tool" {
+					log, today = "nothing\n", key
+				}
+				os.WriteFile(filepath.Join(dir, "app.log"), []byte(log), 0o644)
+				os.WriteFile(filepath.Join(dir, "task.md"), []byte("x\n"), 0o644)
+				os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(fmt.Sprintf(`[trial]
+id = "t"
+product = "p"
+workspace_root = "%[1]s/ws"
+output_dir = "out"
+repetitions = 2
+[task]
+prompt_file = "task.md"
+identity_cmd = "cat %[1]s/app.log"
+[adapters.w]
+execute = ["true"]
+[auth.k]
+type = "openai-api"
+[[verify]]
+name = "seen"
+run = "cat %[1]s/app.log"
+[[cells]]
+id = "s"
+harness = "w"
+auth = "k"
+`, dir)), 0o644)
+				call := func(which, key string, args ...string) string {
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, env("OPENAI_API_KEY="+key)
+					out, _ := cmd.CombinedOutput()
+					return string(out)
+				}
+				out, stages := filepath.Join(dir, "out"), "prepare,execute,verify,teardown,archive"
+				call(first, key, "run", "trial.toml", "--runs", "s-r1", "--stages", stages)
+				harm(out)
+				said := call(then, today, "doctor", "trial.toml")
+				ran := call(then, today, "run", "trial.toml", "--runs", "s-r2", "--stages", stages)
+				checks, _ := readJSON(filepath.Join(out, "runs", "s-r2", "verify.json"))["checks"].([]any)
+				if len(checks) != 1 {
+					t.Fatalf("%s, %s then %s: no checks\n%s\n%s", form, first, then, said, ran)
+				}
+				seen, line := fmt.Sprint(checks[0].(map[string]any)["stdout"]), "ajx cannot read which keys and passwords s-r1 was given"
+				if shown := strings.Contains(said+ran+seen, key); shown != (form == "both") || strings.Contains(said, line) != (form == "both") || strings.Contains(ran, line) != (form == "both") {
+					t.Errorf("%s, %s then %s: key shown %v\n%s\n%s\n%s", form, first, then, shown, said, ran, seen)
+				}
+				if kept := form == "both" || form == "another tool"; strings.HasPrefix(seen, "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY") == kept || kept && seen != log {
+					t.Errorf("%s, %s then %s: the check's text is %q", form, first, then, seen)
+				}
+				for _, l := range strings.Split(said, "\n") {
+					if strings.Contains(l, "cannot read which") || strings.Contains(l, "not kept") {
+						told[then] += l + "\n"
+					}
+				}
+			}
+			if told["go"] != told["py"] {
+				t.Errorf("%s: not the same words\n%s\n%s", form, told["go"], told["py"])
+			}
+		}
 	}
 }

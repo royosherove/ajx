@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -302,6 +303,29 @@ auth = "k"
         told = [self.ajx("verify", OPENAI_API_KEY=self.key).count("did not note which keys and passwords it was given") for _ in range(2)]
         self.assertEqual(told, [1, 0])
         self.assertTrue(json.loads((self.run_dir / "verify.json").read_text())["checks"][0]["passed"])   # and did not crash
+
+    def test_an_attempt_that_lost_its_state(self):
+        """Fault H968: matrix-plan.json has the marks too, and one line says so when nothing has them."""
+        self.trial.write_text(self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2").replace("cat dev.log", f"cat '{self.root}/app.log'"))
+        for form in ("gone", "cut", "folder", "both"):
+            with self.subTest(form):
+                shutil.rmtree(self.root / "out", ignore_errors=True)
+                self.ajx("prepare,execute,verify,teardown", OPENAI_API_KEY=self.key)
+                (self.root / "app.log").write_text(f"client key={self.key}\n")
+                if form == "cut":
+                    (self.run_dir / "state.json").write_text('{"given": {')
+                elif form == "folder":
+                    shutil.rmtree(self.run_dir)
+                else:
+                    (self.run_dir / "state.json").unlink()
+                if form == "both":
+                    plan = json.loads((self.root / "out/matrix-plan.json").read_text())
+                    del plan["met"]["given"]
+                    (self.root / "out/matrix-plan.json").write_text(json.dumps(plan))
+                said = self.ajx("prepare,execute,verify,teardown", "c-r2", OPENAI_API_KEY=self.new)
+                stdout = json.loads((self.root / "out/runs/c-r2/verify.json").read_text())["checks"][0]["stdout"]
+                self.assertEqual("cannot read which keys and passwords c-r1 was given" in said, form == "both", said)
+                self.assertEqual((self.key in said + stdout, stdout.startswith("not kept: an earlier run")), (form == "both", form != "both"), (said, stdout))
 
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()

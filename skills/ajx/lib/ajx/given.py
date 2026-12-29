@@ -23,7 +23,7 @@ _HERE = secrets.token_hex(32)   # makes the marks where there is no key: only th
 _NO_KEY = "no key "   # their sign begins so
 _told_older, _told_keyless, _told_beside = [], [], []
 keys = {}         # the sign of each settings.key that this process had: the key
-_elsewhere = {}   # state.json of another attempt: (its stamp and how many values were known, what _look found in it)
+_elsewhere = {}   # state.json of another attempt: (its stamp and how many values were known, what _look found in it, its _tokens)
 # Claude Code gives each of its sessions a new one, for messages on this machine: it would hold back the output of whoever goes on in a new session.
 _EACH_SESSION = "CLAUDE_CODE_MESSAGING_TOKEN"
 
@@ -109,6 +109,7 @@ def gone(run):
 def _gone_elsewhere(run):
     """gone for the other attempts of this output folder, and for this one before it was prepared again: (the variables, the marks of one
     cannot be read)."""
+    from . import spec as specmod   # it imports this module
     _take_sign_ins()
     run._salt(False)   # keys has today's then
     known, runs = {*_values, *os.environ.values()}, run.run_dir.parent
@@ -117,13 +118,80 @@ def _gone_elsewhere(run):
             info = os.stat(path)
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if path.parent != run.run_dir and _elsewhere.get(path, ("",))[0] != stamp:
-                _elsewhere[path] = stamp, _look(read_json(path, {}), known, path.parent)
+                theirs = specmod._of_person(runs.parent, run.spec, path.parent.name)
+                state = {} if theirs else read_json(path, {})
+                _elsewhere[path] = stamp, _look(state, known, path.parent), _tokens(state)
+    _look_plan(run, known)
     found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]
     return sorted({name for names, *_ in found for name in names}), any(unread for _, unread, _ in found)
 
 
+def _tokens(state):
+    """They tell the marks of one attempt, and of its tries before, from those of another."""
+    tokens = []
+    while isinstance(state, dict) and state:
+        if isinstance(state.get("given"), dict):
+            tokens.append(state.get("run_token"))
+        state = state.get("given_before")
+    return tokens
+
+
+def _look_plan(run, known):
+    """_look for the attempts whose marks are only in matrix-plan.json (marks_to_keep) by now."""
+    runs = run.run_dir.parent
+    here = _tokens(run.state) + [token for path, (*_, tokens) in list(_elsewhere.items()) if path.parent.parent == runs for token in tokens]
+    plan, at = runs.parent / "matrix-plan.json", runs / "in the plan" / "state.json"
+    with contextlib.suppress(OSError):   # a command can delete it: then what it said holds
+        info = os.stat(plan)
+        stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys), len(here)
+        if _elsewhere.get(at, ("",))[0] != stamp:
+            found = [_look(kept, known, runs / str(kept.get("attempt"))) for kept in _kept(plan) if kept.get("run_token") not in here]
+            _elsewhere[at] = stamp, ({name for names, *_ in found for name in names}, any(unread for _, unread, _ in found), any(keyless for *_, keyless in found)), []
+
+
+def _kept(plan):
+    with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError, KeyError):
+        return [kept for kept in read_json(plan, {})["met"]["given"] if isinstance(kept, dict)]
+    return []
+
+
+def _state(path):
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        state = read_json(path, {})
+        return state if isinstance(state, dict) else {}
+    return {}
+
+
+def marks_to_keep(spec, out):
+    """The marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run."""
+    from . import spec as specmod   # it imports this module
+    kept, here = [], []
+    for path in sorted((Path(out) / "runs").glob("*/state.json")):
+        state = _state(path)
+        if isinstance(state.get("given"), dict) and not specmod._of_person(out, spec, path.parent.name):
+            kept.append({"attempt": path.parent.name, **{key: state[key] for key in ("run_token", "given", "given_before") if state.get(key) is not None}})
+            here += _tokens(state)
+    return kept + [marks for marks in _kept(Path(out) / "matrix-plan.json") if marks.get("run_token") not in here]
+
+
+def marks_lost(spec):
+    """What a person must know before the first command when an attempt lost its marks, and the plan has none of it; "" else."""
+    from . import project_files, spec as specmod   # they import this module
+    out = Path(spec["trial"]["output_dir"])
+    kept, lost = [marks.get("attempt") for marks in _kept(out / "matrix-plan.json")], []
+    for folder in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
+        state = _state(project_files.state_folder(out, folder.name) / "state.json")
+        with contextlib.suppress(OSError):
+            if folder.name not in kept and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and os.listdir(folder):
+                lost.append(folder.name)
+    if not lost:
+        return ""
+    return (f"ajx cannot read which keys and passwords {', '.join(lost)} was given: its state.json is gone or damaged. If one of them is missing or another one in this terminal, a log or a file that "
+            "still holds it shows it in what the commands print: look at verify.json, teardown.json and the reports before you share them")
+
+
 def _elsewhere_of(run):
-    return [gone for path, (_, gone) in list(_elsewhere.items()) if path.parent.parent == run.run_dir.parent and path.parent != run.run_dir]
+    return [gone for path, (_, gone, _) in list(_elsewhere.items()) if path.parent.parent == run.run_dir.parent and path.parent != run.run_dir]
 
 
 def _look(state, known, run_dir=None):
@@ -150,7 +218,7 @@ def _look(state, known, run_dir=None):
                     if mark in here:
                         known_values.note(name, here[mark])   # hidden from now on, and not given to this attempt
                     else:
-                        names.add(name or "a variable")
+                        names.add(name if name and isinstance(name, str) else "a variable")
             state = state.get("given_before")
     return names, unread, keyless
 

@@ -212,6 +212,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
 		spec.NoteSecrets(sp)
 		r.marks = runner.Beside(sp, func(text string) { r.line("NOTE %s", text) })
+		if why := runner.MarksLost(sp); why != "" {
+			r.line("NOTE %s", why)
+		}
 		r.doc["trial"] = sp["path"]
 		if allCells = sp["cells"]; len(r.cells) > 0 {
 			plan, err := spec.RunPlan(sp, r.cells)

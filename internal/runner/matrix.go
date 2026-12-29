@@ -950,6 +950,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				log("WARNING " + why)
 			}
 		}
+		if why := MarksLost(sp); why != "" {
+			log("WARNING " + why)
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))
