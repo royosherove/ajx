@@ -75,5 +75,12 @@
  {"file": ".env.local.dist", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
  {"file": ".env.template", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
  {"file": "a/.env.sample.local", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
- {"file": "docker-compose.test.yml", "text": "OPENAI_API_KEY: 'own'\n", "names": false}
+ {"file": "docker-compose.test.yml", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": "scripts/load_sample_data.py", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
+ {"file": "app/example.py", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
+ {"file": "scripts/db-test.sh", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
+ {"file": "seed.sample.sh", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
+ {"file": "example.bash", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
+ {"file": "bin/load-sample", "text": "#!/bin/sh\nx $OPENAI_API_KEY\n", "names": true},
+ {"file": "bin/load-sample", "text": "x $OPENAI_API_KEY\n", "names": false}
 ]

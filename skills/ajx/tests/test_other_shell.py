@@ -152,7 +152,7 @@ class OtherShellTest(unittest.TestCase):
                     for later in ({}, other):   # a command names it, or a table for the task
                         self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
                         self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
-        token, sh = "CODEX_ACCESS_TOKEN", "#!/bin/sh\ncurl -H \"$CODEX_ACCESS_TOKEN\" h\n"
+        token, sh = "CODEX_ACCESS_TOKEN", "curl -H \"$CODEX_ACCESS_TOKEN\" h\n"
         for file, asks in (("p/tools/reset.sh", True), ("p/tests/test_api.py", True), ("reset.sh", True), ("tools/reset", True), ("p/README.md", False), ("p/.github/workflows/ci.yml", False), ("t.toml", False),
                            ("out/runs/a/state.json", False), ("old/runs/a/state.json", False), (".ajx-console/x", False), ("p/my.sh", False)):
             run = self.attempt({}, (), "make reset")
