@@ -216,12 +216,13 @@ func damagedRun(path string, sp util.M) error {
 }
 
 // lostOutside is the error with which a run of sp would end after its workers were paid: a folder outside the plan is an attempt
-// without its state. Of one in the plan the runner says it.
+// without its state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first.
 func lostOutside(sp util.M) error {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	ids, _ := spec.AttemptsIn(out, sp)
 	for _, d := range under(out, ids) {
-		if _, err := runStateOf(d, sp); err != nil && !spec.InPlan(out, sp, filepath.Base(d)) && leftWorkers(out, sp) == "" { // the runner says that first
+		if _, err := runStateOf(d, sp); err != nil && !spec.InPlan(out, sp, filepath.Base(d)) &&
+			!slices.Contains(spec.ReportsLeft(out), filepath.Base(d)) && leftWorkers(out, sp) == "" { // the runner says that first
 			return err
 		}
 	}
