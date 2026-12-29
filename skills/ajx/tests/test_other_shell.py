@@ -141,14 +141,14 @@ class OtherShellTest(unittest.TestCase):
     def test_the_keys_of_agents(self):
         env = {"packages/api/.env": "OPENAI_API_KEY=made-up-3\nCLAUDE_CODE_OAUTH_TOKEN='made-up-3'\n"}
         for files in ({}, {".env.example": env["packages/api/.env"], "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
-            sets = bool({*files} & {*env, "settings.yml"})
             for name, renewed in (("OPENAI_API_KEY", False), ("CLAUDE_CODE_OAUTH_TOKEN", True)):
                 first, other = {name: "made-up-1"}, {name: "made-up-2"}
+                names = any(name in text for file, text in files.items() if file != ".env.example")
                 with self.subTest(name, files=[*files]):
                     self.assertEqual(self.asks(files, first, first), ([], []))
                     self.assertEqual(self.asks(files, {}, other), ([name], []))
-                    self.assertEqual(self.asks(files, first, {}), ([name] * sets, []))
-                    self.assertEqual(self.asks(files, first, other), ([name] * (sets or not renewed), []))
+                    self.assertEqual(self.asks(files, first, {}), ([name] * names, []))
+                    self.assertEqual(self.asks(files, first, other), ([name] * (names or not renewed), []))
                     for later in ({}, other):   # a command names it, or a table for the task
                         self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
                         self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
@@ -164,15 +164,14 @@ class OtherShellTest(unittest.TestCase):
             (root / file).write_text(sh.replace(token, "MY_" + token) if file == "p/my.sh" else sh + "[[cells]]\n" * (file == "t.toml"))
             with self.subTest(file), mock.patch.dict(os.environ, {token: "1"}, clear=True):
                 other_shell.record(run)
-                with mock.patch.dict(os.environ, {token: "2"}, clear=True):
-                    self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
-                with mock.patch.dict(os.environ, {}, clear=True):
-                    self.assertEqual(other_shell.others(run, True, ())[0], {})
-        name = "OPENAI_API_KEY"   # the ways a file gives it a value, and the ways it only speaks of it
-        for file, text, gives in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
+                for later in ({token: "2"}, {}):
+                    with mock.patch.dict(os.environ, later, clear=True):
+                        self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
+        name = "OPENAI_API_KEY"   # files that have the name, whatever they do with it, and those that have not or do not count
+        for file, text, names in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
             with self.subTest(file, text=text):
-                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
-        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([], []))   # and at once
+                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * names, []))
+        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([name], []))   # and at once
         run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
         run.environment_profile, run.auth.harness = {"backend": "local"}, "claude-code"
         for conf, required in (({"required_env": ["ANTHROPIC_API_KEY"]}, ()), ({"env": {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}}, ()), ({}, ("ANTHROPIC_API_KEY",))):

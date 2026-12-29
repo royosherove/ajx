@@ -30,11 +30,6 @@ _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+
 _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
-_NO_KEY = re.compile(r"(?i:\d+|true|false|null|none|string|str)|[A-Z][A-Z0-9_]*", re.A)   # the last is the next name of a list
-# NAME=v, "NAME": "v", ${NAME:-v}, ("NAME", "v"), NAME || "v", name: NAME and value: v, ENV NAME v, set -x NAME v.
-# shortcut: it knows these usual forms, not each language; ask for any file with the name when a hunt finds one more.
-_GIVES_KEY = r"""(?:(?:^|[^\w$])NAME["'\])]*[ \t]*(?::=|:-|\?\?=?|\?=|\|\|=?|=|or[ \t])|\{NAME-|(?:^[ \t-]*|[{,][ \t]*)["']?NAME["']?[ \t]*:|(?:^|[^\w$])NAME["']?[\s,/]*["']?value["']?[ \t]*[:=]|(?:get|getenv|setdefault|fetch|env)\(\s*["']NAME["']\s*,\s*|^[ \t]*(?:ENV|setenv|set(?:[ \t]+-\w+)+)[ \t]+NAME[ \t])[ \t]*QUOTE(?:\$\{\w+:?-)?([^\s"'$`{}()<>\[\]?+,;=|&-][^\s"'},]*|OTHER)"""
-_BEFORE_KEY = re.compile(r"^[ \t]*(?:#|//|;).*", re.M)   # comments; not --, which begins an option too
 _ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
 _HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
 _PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
@@ -460,23 +455,21 @@ def own_keys(root):
 
 
 def keys_in_files(spec, workspace, names):
-    """(those of these variables that a file of the project, or one beside the trial, gives a value; those that one has by the name), tests and scripts
-    too. No prose, no sample, no trial file, no reports."""
-    sets, named, past = set(), set(), (str(spec["trial"].get("output_dir") or ""), str(spec["trial"].get("workspace_root") or ""))
+    """Those of these variables that a file of the project, or one beside the trial, has by the name, whatever it does with it: no list of the ways to give
+    a value is ever whole. Also openai_api_key and openai.api-key, from which libraries make the name. Tests and scripts too. No prose, no sample, no trial
+    file, no reports."""
+    named, past = set(), (str(spec["trial"].get("output_dir") or ""), str(spec["trial"].get("workspace_root") or ""))
     for root in (workspace, spec["task"].get("fixture_dir"), os.path.dirname(os.path.realpath(spec["path"]))):
         if not root or str(root) in past[2:]:
             continue
         files, past = _dates(str(root), past), (*past, str(root))   # what lies below another one is read there
         for rel in files:
-            code, text = _has(LIST["code"], rel), _text(str(root), rel)
-            if not code and _has(LIST["aside"], rel) or _sample(rel) or rel.endswith(".toml") and "[[cells]]" in text:
+            text = _text(str(root), rel)
+            if not _has(LIST["code"], rel) and _has(LIST["aside"], rel) or _sample(rel) or rel.endswith(".toml") and "[[cells]]" in text:
                 continue
-            named |= (here := names & set(re.findall(r"\w+", text, re.A)))
-            for name in here if not _has(LIST["aside"], rel) else ():
-                gives = _GIVES_KEY.replace("NAME", name).replace("QUOTE", r"""["'][ \t]*""" if code else r"""(?:["'][ \t]*)?""").replace("|OTHER", "" if code else r"|\$\(|`")   # in source code only a text in quotes
-                if any(not _NO_KEY.fullmatch(value) for value in re.findall(gives, _BEFORE_KEY.sub("", text), re.A | re.M)):
-                    sets.add(name)
-    return sets, named
+            folded = text.lower().replace(".", "_").replace("-", "_")   # a quick look first
+            named |= {name for name in names - named if name.lower() in folded and re.search(rf"(?:^|[^_]){name.replace('_', '[._-]')}\b", text, re.A | re.I)}   # what goes before can be \n, -e or -D
+    return named
 
 
 def asks_again(workspace):
