@@ -1017,14 +1017,13 @@ var (
 	// What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
 	leftBehindRe   = regexp.MustCompile(`(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\z)`)
 	groupsBehindRe = regexp.MustCompile(`<secret removed>(?:[ \t]*\n)?` + betweenGroups + `([A-Za-z0-9]{2,12}(?:` + betweenGroups + `[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\z)`) // or in front of another word
-	// A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
-	inValueRe     = regexp.MustCompile(`(?:^|[=/:][ \t]*["'-]?|["'&%,;|]|\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)`)
+	// A word of a hidden value, whatever stands before it, but no $NAME and no host behind @; the n of V\\nV is a line end.
+	inValueRe     = regexp.MustCompile(`(?:^|[=/:][ \t]*["'-]?|\\{1,8}[nrt]|[^A-Za-z0-9_.@$\x80-\x{10ffff}-]-?)((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)`)
 	wordsRe       = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
 	runsOnRe      = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
-	firstWordRe   = regexp.MustCompile("\\A[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?")
 	userFirstRe   = regexp.MustCompile(`\A["']?[^ \t\n"':/]+ ?[:/]`)
 	nameBeforeRe  = regexp.MustCompile(`(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}\\{0,8}["']?\z`)
-	noValueNextRe = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=\]])`) // it is a name or a call
+	noValueNextRe = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=])`) // it is a name or a call
 	wordishRe     = whole(`[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*`)
 	onlyDigitsRe  = whole(`[0-9]+`)
 	base64WordRe  = regexp.MustCompile(`[A-Za-z0-9+/]{6,}={0,2}`)
@@ -1032,6 +1031,7 @@ var (
 
 const (
 	fewestLetters, mostLetters = 6, 300 // characters of a value that is hidden wherever it stands
+	longestValue               = 5000   // characters of a hidden value that are read for its words
 	valueSigns                 = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
 )
 
@@ -1294,17 +1294,25 @@ func plainValue(word string) bool {
 }
 
 // plainWords are the plain words that a hidden value holds, also in base64, to
-// name them where they stand again; behind: only what stands behind a user.
+// name them where they stand again: each one, as the layout does not tell which
+// is the secret ("**Password:** V", "string = V"). behind: only what stands
+// behind a user.
 func plainWords(value string, behind bool) (out []string) {
-	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, 600)], func(m string) string { return fromHex(m[1:]) })
-	first := firstWordRe.FindStringIndex(value)[1] // what stands behind it is mostly no value: ' localhost/orders, "type": "shell"
+	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, longestValue)], func(m string) string { return fromHex(m[1:]) })
+	user, first := userFirstRe.MatchString(value), 0 // the end of the first word: only that one can look ordinary
 	for _, m := range inValueRe.FindAllStringSubmatchIndex(value, -1) {
-		word := strings.TrimRight(value[m[2]:m[3]], "_.-")
-		here := m[2] < first
-		if behind {
-			here = oneOf(value, m[0], ":/") && userFirstRe.MatchString(value)
+		word, at := strings.TrimRight(value[m[2]:m[3]], "_.-"), m[2]
+		if !plainValue(word) || noValueNextRe.MatchString(value[m[1]:]) {
+			continue
 		}
-		if (here || oneOf(value, m[0], "=:") && nameBeforeRe.MatchString(lowerASCII(value[:m[0]]))) && !noValueNextRe.MatchString(value[m[1]:]) && plainValue(word) {
+		if first == 0 && !anyMarkRe.MatchString(value[:at]) {
+			first = at + len(wordHereRe.FindString(value[at:]))
+		}
+		here := at < first || !ordinary(lowerASCII(word))
+		if behind {
+			here = user && oneOf(value, m[0], ":/")
+		}
+		if here || oneOf(value, m[0], "=:") && nameBeforeRe.MatchString(lowerASCII(value[backward(value, m[0], 100):m[0]])) {
 			out = append(out, plainMark+word)
 		}
 	}

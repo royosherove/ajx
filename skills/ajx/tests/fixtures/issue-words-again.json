@@ -35,5 +35,16 @@
 {"command": "cat a.txt", "output": "Password: blue-fox-QA1 SRV DB1 ENV QA2\nlogin with blue-fox-QA1 refused", "prose": "no", "gone": ["blue-fox"], "named": []},
 {"command": "cat a.js", "output": "const password = process.env.PW || 'tigermoon'", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.py", "output": "password = os.getenv(\"PW\") or \"tigermoon\"", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
-{"command": "{C} -d 'user=admin&password=tigermoon' localhost/orders", "output": "401", "prose": "The orders on localhost for admin and password", "gone": [], "named": []}
+{"command": "{C} -d 'user=admin&password=tigermoon' localhost/orders", "output": "401", "prose": "The orders on localhost for admin and password", "gone": [], "named": []},
+{"command": "cat a.txt", "output": "## Demo\n- **User:** demo\n- **Password:** tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "Array\n(\n    [host] => localhost\n    [password] => tigermoon\n)", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "export class Config {\n  password: string = \"tigermoon\";\n}", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "password: Optional[SecretStr] = SecretStr(\"tigermoon\")", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "<p><b>Password:</b> tigermoon</p>", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "✔ User: … demo\n✔ Password: … tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "password = os.environ.get(\"X\", \"tigermoon\")", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "passwords: ['blue', 'tigermoon']", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "Cookie: theme=dark; sid=tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "**Password:** 48213377\n**Token:** sterling", "prose": "I typed 48213377, then sterling", "gone": [], "named": ["48213377", "sterling"]},
+{"command": "cat a.txt", "output": "token: undefined when no token is set, true or none, a string\npassword: string = \"\"", "prose": "It is undefined, true, none or a string when no token is set", "gone": [], "named": []}
 ]

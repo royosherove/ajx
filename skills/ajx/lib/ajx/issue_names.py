@@ -697,11 +697,12 @@ _NOT_HEX, _VALUE_HERE = re.compile("[G-Zg-z]"), re.compile("[:=][ \t*]*[\"'`]?\\
 _LEFT_BEHIND = re.compile("(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\\Z)")
 _BETWEEN = "(?:[ \t]*[,|+\u00b7\u2022][ \t]*[\"'`]?|[\"'`]?[ \t]*[,|+\u00b7\u2022]?[ \t]*[\"'`]|[ \t]{1,2})"
 _GROUPS_BEHIND = re.compile("<secret removed>(?:[ \t]*\n)?" + _BETWEEN + "([A-Za-z0-9]{2,12}(?:" + _BETWEEN + "[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\\Z)")   # or in front of another word
-# A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
-_IN_VALUE = re.compile("(?:^|[=/:][ \t]*[\"'-]?|[\"'&%,;|]|\\\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)")
-_FIRST_WORD, _USER_FIRST = re.compile("[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?"), re.compile("[\"']?[^ \t\n\"':/]+ ?[:/]")
+# A word of a hidden value, whatever stands before it, but no $NAME and no host behind @; the n of V\\nV is a line end.
+_IN_VALUE = re.compile("(?:^|[=/:][ \t]*[\"'-]?|\\\\{1,8}[nrt]|[^A-Za-z0-9_.@$\x80-\U0010ffff-]-?)((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)")
+_LONGEST_VALUE = 5000
+_USER_FIRST = re.compile("[\"']?[^ \t\n\"':/]+ ?[:/]")
 _NAME_BEFORE = re.compile("(?:" + _STRONG + "|[^a-z](?:key|" + _SHORT + "))[a-z0-9_-]{0,20}\\\\{0,8}[\"']?\\Z")
-_NO_VALUE_NEXT = re.compile("[(]|\\\\{0,8}[\"']?[ \t]*[:=\\]]")   # it is a name, a call or a file
+_NO_VALUE_NEXT = re.compile("[(]|\\\\{0,8}[\"']?[ \t]*[:=]")   # it is a name, a call or a file
 _WORDISH, _ONLY_DIGITS = re.compile("[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*"), re.compile("[0-9]+")
 _WORDS = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}")
 _BASE64 = re.compile("[A-Za-z0-9+/]{6,}={0,2}")
@@ -872,14 +873,17 @@ def _plain_value(word):
 
 
 def plain_words(value, behind=False):
-    """The plain words that a hidden value holds, also in base64, to name them where they stand again; `behind`: only what
-    stands behind a user."""
-    value, out = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value[:600]), []
-    first = _FIRST_WORD.match(value).end()   # what stands behind it is mostly no value: ' localhost/orders, "type": "shell"
-    user = _USER_FIRST.match(value)
+    """The plain words that a hidden value holds, also in base64, to name them where they stand again: each one, as the
+    layout does not tell which is the secret ("**Password:** V", "string = V"). `behind`: only what stands behind a user."""
+    value, out = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value[:_LONGEST_VALUE]), []
+    user, first = _USER_FIRST.match(value), 0   # the end of the first word: only that one can look ordinary
     for match in _IN_VALUE.finditer(value):
-        word, sign = match.group(1).rstrip("_.-"), match.group()[0]
-        if (sign in "=:" and _NAME_BEFORE.search(lower(value[:match.start()])) or (sign in ":/" and user if behind else match.start(1) < first)) and not _NO_VALUE_NEXT.match(value, match.end()) and _plain_value(word):
+        word, sign, at = match.group(1).rstrip("_.-"), match.group()[0], match.start(1)
+        if not _plain_value(word) or _NO_VALUE_NEXT.match(value, match.end()):
+            continue
+        first = first or _BLANKS.match(value, at).end() * (not _ANY_MARK.search(value, 0, at))
+        named = sign in "=:" and _NAME_BEFORE.search(lower(value[max(0, match.start() - 100):match.start()]))
+        if named or (user and sign in ":/" if behind else at < first or not _ORDINARY.fullmatch(lower(word))):
             out.append(PLAIN + word)
     words = value.strip(" \t\n\"'")
     if " " in words and _WORDS.fullmatch(words) and not all(_ORDINARY.fullmatch(lower(word)) for word in words.split()):   # correct horse battery staple
