@@ -1046,17 +1046,30 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	for _, run := range runs { // a stop can come before the turn of some
 		reports.Starts(run.RunID, len(run.stages()) > 0)
 	}
-	back, lost := reports.End()
+	ended := false
+	look := func(last bool) {
+		if ended {
+			return
+		}
+		back, lost := []string(nil), map[string]string(nil)
+		if ended = last; last {
+			back, lost = reports.End()
+		} else {
+			back, lost = reports.Look()
+		}
+		if len(back) > 0 {
+			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
+		}
+		for _, run := range runs {
+			run.outputThere()
+		}
+		if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
+			_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+		}
+	}
+	look(false)
+	defer look(true) // what ajx wrote last holds until it has read all of it: the report of all attempts can take a paid call
 	spec.KeptFor(out).Finish()
-	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
-	}
-	for _, run := range runs {
-		run.outputThere()
-	}
-	if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
-		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
-	}
 	for _, run := range runs {
 		if setups := util.MapOr(run.State["setups"]); util.Interrupted(err) && run.heldBack != nil && util.Int(setups["ended"], 0) < util.Int(setups["of"], 0) {
 			log(fmt.Sprintf("[%s] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. %s", run.RunID, CleanupAgain(run.State, run.RunDir)))
@@ -1074,6 +1087,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
 		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
+	reports.Hold()
 	if err != nil {
 		return meta, err
 	}
@@ -1082,9 +1096,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	// Named stages start what they name: the asks are grouped again only when one of them extracted asks.
 	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
-		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
-		ChangedSince: since.Since()}); err != nil {
+	opts := render.MatrixOpts{Synthesize: o.Synthesize && !recovery, KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx, ChangedSince: since.Since()}
+	err = render.MatrixReport(sp, opts)
+	if look(true); reports.Again { // no model call, and after Ctrl-C too
+		opts.KeptOnly, opts.Ctx = true, context.Background()
+		err = cmp.Or(err, render.MatrixReport(sp, opts))
+	}
+	if err != nil {
 		stoppedSays(sp, runs, log)
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
@@ -1167,9 +1185,9 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 
 // goes is Go, and keeps the reports then: a command of a later attempt can remove them.
 func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
+	archived := r.done("archive")
 	if r.reports != nil {
 		r.reports.Starts(r.RunID, len(r.stages()) > 0)
-		archived := r.done("archive")
 		util.Outputs.Store(r.RunDir, func() { // a paid call printed, and ajx reads it next
 			if archived {
 				r.reports.Own(r.RunID)
@@ -1182,8 +1200,8 @@ func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
 	_, err := r.Go(ctx, stages, keep)
 	r.keepOutput(false)
 	if r.reports != nil && r.done("archive") {
-		if !lexists(r.StatePath) {
-			_ = r.save() // a command of another attempt deleted it just now
+		if !archived || !lexists(r.StatePath) {
+			_ = r.save() // a command of another attempt can have deleted it just now, or brought an older one
 		}
 		r.reports.Keep(r.RunID)
 	}

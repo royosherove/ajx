@@ -134,7 +134,8 @@ func resultsDoc(path string) (int, util.M, error) {
 	for _, s := range util.Maps(status["runs"]) {
 		dir := util.S(s["dir"])
 		state, problems := runState(s)
-		saved, runErr := util.ReadMapStrict(filepath.Join(dir, "run.json"))
+		seen := lastWord(dir)
+		saved, runErr := util.ReadMapStrict(filepath.Join(seen, "run.json"))
 		run := util.M{"run_id": cut(s["run_id"], resultsTitleMax), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
 			"cleanup_confirmed": s["cleanup_confirmed"] == true, "review_status": field(saved["review_status"]),
 			"asks_total": nil, "asks": []any{}}
@@ -149,7 +150,7 @@ func resultsDoc(path string) (int, util.M, error) {
 				problems = append(problems, "no verified outcome is recorded")
 			}
 		}
-		register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
+		register, err := util.ReadMapStrict(filepath.Join(seen, "asks.json"))
 		if list, ok := register["asks"].([]any); err == nil && ok {
 			if run["asks_total"] = len(list); len(list) == 0 && register["extraction_status"] != "ok" {
 				run["asks_total"] = nil // what the run asked for is not known: that is not 0 asks
@@ -177,7 +178,7 @@ func resultsDoc(path string) (int, util.M, error) {
 					"recheck": cut(a["verification"], resultsCheckMax)})
 			}
 			run["asks"] = asks
-		} else if state == "finished" || isFile(filepath.Join(dir, "run.json")) || s["verified"] != nil {
+		} else if state == "finished" || isFile(filepath.Join(seen, "run.json")) || s["verified"] != nil {
 			problems = append(problems, "asks.json is missing or unreadable")
 		}
 		missing := []any{}

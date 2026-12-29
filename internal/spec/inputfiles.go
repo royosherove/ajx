@@ -68,8 +68,12 @@ func OwnInputs(data []byte) bool {
 
 // readInputs is the record in out; empty when there is none that ajx wrote.
 func readInputs(out string) M {
-	if data, err := os.ReadFile(filepath.Join(out, InputsFile)); err == nil && OwnInputs(data) {
-		return util.ReadMap(filepath.Join(out, InputsFile))
+	path := filepath.Join(out, InputsFile)
+	if copied := KeptFor(out).Reports() + "/" + InputsFile; isFile(copied) && otherThan(InputsFile, path, copied) {
+		path = copied // an older one came in its place, and ajx puts that one back
+	}
+	if data, err := os.ReadFile(path); err == nil && OwnInputs(data) {
+		return util.ReadMap(path)
 	}
 	return M{}
 }
@@ -1421,7 +1425,7 @@ func sealMark(key, name, mark string) string {
 // recorded attempts were made with; only ajx's own files are added. The settings
 // are those of today: a changed one was refused before.
 func (c *InputCheck) Save(sp M) error {
-	record, out := c.now, util.S(util.Get(sp, "trial", "output_dir"))
+	record, out := util.Copy(c.now), util.S(util.Get(sp, "trial", "output_dir"))
 	secret := false
 	for _, files := range util.MapOr(record["files"]) {
 		for name := range util.MapOr(files) {

@@ -215,6 +215,15 @@ func damagedRun(path string, sp util.M) error {
 		"Keep this folder as evidence and use a new output folder for another attempt", path)
 }
 
+// lastWord is the run folder d, or where ajx still has what it wrote last of that run while older reports stand in d.
+func lastWord(d string) string {
+	out, id := filepath.Dir(filepath.Dir(d)), filepath.Base(d)
+	if at := filepath.Dir(runner.StateOf(out, id)); at != filepath.Join(out, "runs", id) {
+		return at
+	}
+	return d
+}
+
 // lostOutside is the error with which a run of sp would end after its workers were paid: a folder outside the plan is an attempt
 // without its state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first.
 func lostOutside(sp util.M) error {
@@ -243,6 +252,9 @@ func runStateOf(d string, sp util.M) (util.M, error) {
 			return nil, spec.Errorf("cannot read the run folder %s: %v", d, dirErr)
 		}
 		st, err := util.ReadJSON(path, nil)
+		if now := lastWord(d); st != nil && now != d {
+			st, err = util.ReadJSON(filepath.Join(now, "state.json"), nil)
+		}
 		if state := util.Map(st); err == nil && state != nil && util.Map(state["stages"]) != nil {
 			return state, nil
 		}
@@ -506,10 +518,11 @@ func readRun(d string) (runRow, []string, error) {
 			}
 		}
 	}
-	verify := util.ReadMap(filepath.Join(d, "verify.json"))
+	seen := lastWord(d)
+	verify := util.ReadMap(filepath.Join(seen, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
-		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
+		outcome = util.ReadMap(filepath.Join(seen, "run.json"))["task_outcome_verified"]
 	}
 	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {

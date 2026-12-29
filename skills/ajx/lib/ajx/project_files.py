@@ -123,18 +123,39 @@ def look(spec, repos=False, only=""):
 
     def leaves(path, name):
         """The copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports."""
-        real = os.path.realpath(path)
-        if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder) or specmod.is_attempt(real)):
+        real, runs = os.path.realpath(path), kept.store(output).linked_runs()   # the attempts can be seen by another way
+        if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder) or os.path.dirname(real) != runs and specmod.is_attempt(real)):
             among(path, name)
         elif leave_out(os.path.dirname(path), [os.path.basename(path)]):
-            found.own.append(name)
+            ways = [f"/{one}" for one in listed(path, name)] if runs and real == runs else [""] if runs and os.path.dirname(real) == runs else []
+            for way in ways:
+                if (state := kept_reports.attempt_in(path + way)) is not None:
+                    attempt(path + way, name + way, state, True)
+            found.own += [] if ways else [name]
         else:
             return False
         return True
 
+    def attempt(at, name, state, mine):
+        """Leaves out what ajx wrote in the folder of an attempt, and keeps it. mine: of this trial, kept_reports.py does that."""
+        paths = state.get("paths")
+        for one in paths.values() if isinstance(paths, dict) else ():
+            if isinstance(one, str) and one != folder and _inside(one, folder):   # ajx writes a .gitignore beside them
+                found.own += [os.path.relpath(one, folder), os.path.relpath(f"{os.path.dirname(one)}/.gitignore", folder)]
+        done = kept_reports._archived(at)
+        if repos and not mine:   # of this trial kept_reports.py keeps them
+            report(at, name, done)
+        if repos and not done and not kept_reports._cut_off(at):   # the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
+            found.more, found.notes = found.notes, found.more
+            for file, one in below_attempt(at, name):
+                if not NO_NOTE.match(file[len(at) + 1:]):
+                    found.reports[one] = kept.NO_COPY
+            found.more, found.notes = found.notes, found.more
+
     def among(place, rel):
         """The folders that ajx writes to can be the person's: a shared reports/ was there before the trial. So what ajx wrote there is left out, not the folder."""
         real = os.path.realpath(place)
+        linked = kept.store(output).linked_runs()
         out = real == output or os.path.isfile(f"{place}/matrix-plan.json") or next(Path(place).glob("runs/*/state.json"), None) is not None
         if out or real == workspaces:
             found.outs.append(rel)
@@ -162,7 +183,7 @@ def look(spec, repos=False, only=""):
                 continue
             if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
                 continue
-            if out and base == "runs" and folder_too:
+            if out and base == "runs" and folder_too or f"{real}/{base}" == linked:
                 for run in listed(path, name):
                     at = f"{path}/{run}"
                     state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
@@ -171,19 +192,7 @@ def look(spec, repos=False, only=""):
                     if state is None:
                         other(at, f"{name}/{run}")
                         continue
-                    paths = state.get("paths")
-                    for one in paths.values() if isinstance(paths, dict) else ():
-                        if isinstance(one, str) and one != folder and _inside(one, folder):   # ajx writes a .gitignore beside them
-                            found.own += [os.path.relpath(one, folder), os.path.relpath(f"{os.path.dirname(one)}/.gitignore", folder)]
-                    done = kept_reports._archived(at)
-                    if repos and real != output:   # of this trial kept_reports.py keeps them
-                        report(at, f"{name}/{run}", done)
-                    if repos and not done and not kept_reports._cut_off(at):   # the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
-                        found.more, found.notes = found.notes, found.more
-                        for file, one in below_attempt(at, f"{name}/{run}"):
-                            if not NO_NOTE.match(file[len(at) + 1:]):
-                                found.reports[one] = kept.NO_COPY
-                        found.more, found.notes = found.notes, found.more
+                    attempt(at, f"{name}/{run}", state, real == output or f"{real}/{base}" == linked)
             elif out and MATRIX_FILE.fullmatch(base):
                 if repos and (real != output or not base.startswith(MADE_ANEW)):
                     report(path, name, True)
@@ -520,9 +529,10 @@ def kept_reports_of(out, all=True):
 
 
 def state_folder(out, name):
-    """The folder of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it."""
+    """The folder of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what ajx
+    wrote last holds, and it puts that back."""
     folder, copy = Path(out) / "runs" / name, Path(kept_reports.place(out)) / "runs" / name
-    return copy if not os.path.lexists(folder / "state.json") and (copy / "state.json").is_file() else folder
+    return copy if (copy / "state.json").is_file() and (not os.path.lexists(folder / "state.json") or kept_reports.older(folder, copy)) else folder
 
 
 def gone_reports(out):

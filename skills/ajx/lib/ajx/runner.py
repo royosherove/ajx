@@ -5783,9 +5783,9 @@ def _goes(run, stages, keep_workspace):
         util.OUTPUTS.pop(str(run.run_dir), None)
         run.keep_output()
         if run.reports and run.status("archive") == "done":
-            if not os.path.lexists(run.state_path):
+            if not archived or not os.path.lexists(run.state_path):
                 with suppress(OSError, ValueError):
-                    run.save()   # a command of another attempt deleted it just now
+                    run.save()   # a command of another attempt can have deleted it just now, or brought an older one
             run.reports.keep(run.run_id)
 
 
@@ -6207,7 +6207,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             raise specmod.SpecError(f"unknown attempt id(s) {unknown}; attempts are {known}")
         plan = [(c, r) for c, r in plan if f"{c['id']}-r{r}" in only_runs]
     parallel = int(spec["trial"]["parallel"])
-    lock = acquire_lock(out, named)
+    lock, look = acquire_lock(out, named), None
     try:
         util.note_originals(spec)
         specmod.note_secrets(spec)
@@ -6343,13 +6343,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         for run in runs:
             run.crowd, run.reports, run.had_output = together, reports, os.path.lexists(run.run_dir / "execute.raw.jsonl")
 
-        def reports_end():
+        def look(last=False):
             if reports.ended:
                 return
-            reports.ended = True
-            for run in runs:   # a stop can come before the turn of some
-                reports.starts(run.run_id, bool(run.state["stages"]))
-            back, lost = reports.end()
+            reports.ended = last
+            back, lost = reports.end() if last else reports.look()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
                     "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.")
@@ -6359,6 +6357,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if lost:
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", meta)
+
+        def reports_end():
+            if not reports.looked:
+                reports.looked = True
+                for run in runs:   # a stop can come before the turn of some
+                    reports.starts(run.run_id, bool(run.state["stages"]))
+                look()
 
         reports.begin()
         try:
@@ -6389,14 +6394,24 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
                 except OSError:
                     pass
+            reports.hold()
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         try:
-            render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                                 changed_since=since.since())
+            how = {"synthesize": synthesize and not recovery, "log": log, "changed_since": since.since()}
+            try:
+                render.matrix_report(spec, kept_only=kept_only, **how)
+            finally:
+                look(True)
+                if reports.again:
+                    render.matrix_report(spec, kept_only=True, **how)   # no model call, and after Ctrl-C too
         except BaseException:
             project_files.stopped_says(spec, runs, log)
             raise
     finally:
-        release_lock(lock)
+        try:
+            if look:   # what ajx wrote last holds until it has read all of it: the report of all attempts can take a paid call
+                look(True)
+        finally:
+            release_lock(lock)
     return meta

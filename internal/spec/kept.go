@@ -891,6 +891,7 @@ type lostFiles struct {
 	missing     []string
 	items       map[[2]string]lostItem
 	bases       map[string]string // the files of databases
+	pages       map[string]bool   // of reports, in which the person wrote
 }
 
 // place: behind a link that leads out it is another folder than the project's.
@@ -1005,7 +1006,7 @@ func (l *lostFiles) find() {
 	bases := databasesIn(files, func(name string) string {
 		return headOf(util.OrStr(l.k.have[[2]string{name, marks[name]}], l.before.Folder+"/"+name))
 	})
-	l.bases = bases
+	l.bases, l.pages = bases, map[string]bool{}
 	changed := func(name, state string, at [2]string) {
 		if st, err := os.Lstat(at[0] + "/" + at[1]); err == nil {
 			if copied := l.k.have[[2]string{name, state}]; fileState(st) == state || linkedOnly(state, fileState(st)) && (copied == "" || keptSame(copied, at[0]+"/"+at[1])) {
@@ -1128,6 +1129,12 @@ func (l *lostFiles) find() {
 	}
 	l.findRefs(torn)
 	for name, state := range l.before.reports {
+		if at, copied := l.place(name), l.k.have[[2]string{name, state}]; copied != "" && l.there(name) && !noMark.MatchString(name) && editedSince(copied, at[0]+"/"+at[1]) && !l.wentOn(name) {
+			l.file(name, state, at)
+			l.pages[name] = true
+			l.now.Beside = append(l.now.Beside, ProjectName(name)+" (changed)")
+			continue
+		}
 		if l.there(name) || slices.ContainsFunc(append(slices.Clone(l.before.missing), l.now.missing...), func(dir string) bool { return dir == "." || inside(name, dir) }) {
 			continue
 		} else if state == noCopy {
@@ -1287,7 +1294,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		if item.kind == "f" && l.bases[item.name] != "" && !holdsNothing(item.name) {
 			mark = "b" + mark[1:] // its database is not whole without it
 		}
-		if item.kind == "f" && l.before.reports[item.name] != "" {
+		if item.kind == "f" && l.before.reports[item.name] != "" && !l.pages[item.name] {
 			mark = "k" + mark[1:] // ajx itself can write it anew
 		}
 		copied = append(copied, [2]string{(top + "/" + rel)[len(tmp)+1:], mark})
@@ -1843,6 +1850,9 @@ func bring(from, to string) error {
 		return err
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() { // a pipe would wait for ever
+			return syscall.ENOTSUP
+		}
 		return copyKept(from, to)
 	}
 	entries, err := os.ReadDir(from)
