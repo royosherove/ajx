@@ -531,7 +531,7 @@ func TestANameIsNoOption(t *testing.T) {
 	k.sh("cd p; git symbolic-ref HEAD | cmp - ../was; git rev-parse refs/heads/-M")
 }
 
-func TestAPoppedStashComesBackAndThePersonsOwnPopIsNoLoss(t *testing.T) {
+func TestAPoppedStashIsNamedWhileACopyCouldTakeItOut(t *testing.T) {
 	k := newKeptTrial(t)
 	const git = "git -c user.name=a -c user.email=a@example.com"
 	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; for i in 1 2 3 4; do echo $i > s; " + git + " stash -qu; done; echo mine >> a; echo n > n; " + git + " stash -qu; git log -g --format=%H refs/stash > ../ids")
@@ -545,15 +545,15 @@ func TestAPoppedStashComesBackAndThePersonsOwnPopIsNoLoss(t *testing.T) {
 		}
 		k.sh(typed[1] + "; git -C p log -g --format=%H refs/stash | cmp - ids") // in their order
 	}
-	k.sh("git -C p gc -q --prune=now") // also when git cleaned it up since
+	k.sh("echo more >> p/a; git -C p gc -q --prune=now") // also when git cleaned it up since
 	bringBack()
 	k.sh("git -C p stash clear; cp " + util.Strings(record["kept"])[0] + "/0/a p/a; rm p/n") // copied back first
 	bringBack()
 	if said := spec.KeptWords(record); said != "" {
 		t.Error(said)
 	}
-	k.sh("git -C p stash pop -q")
-	if said := spec.KeptWords(record); strings.Contains(said, "stash") {
+	k.sh("git -C p stash pop -q") // the line on a is there again, so this one is too
+	if said := spec.KeptWords(record); !strings.Contains(said, "the stash") || !strings.Contains(said, "decide: a.") {
 		t.Error(said)
 	}
 }

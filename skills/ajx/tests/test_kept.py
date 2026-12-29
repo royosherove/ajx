@@ -1047,7 +1047,7 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(self.sh("git -C p symbolic-ref HEAD").stdout, branch)
         self.sh("git -C p rev-parse refs/heads/-M")
 
-    def test_a_popped_stash_comes_back_and_the_persons_own_pop_is_no_loss(self):
+    def test_a_popped_stash_is_named_while_a_copy_could_take_it_out(self):
         git = "git -c user.name=a -c user.email=a@example.com"
         self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; for i in 1 2 3 4; do echo $i > s; {git} stash -qu; done; echo mine >> a; echo n > n; {git} stash -qu; git log -g --format=%H refs/stash > ../ids")
         self.trial("cd p; git stash pop -q; git stash clear")
@@ -1058,13 +1058,13 @@ class KeptTests(unittest.TestCase):
             said = kept.words([record])
             self.assertIn("the stash", said)
             self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1] + "; git -C p log -g --format=%H refs/stash | cmp - ids")   # in their order
-        self.sh("git -C p gc -q --prune=now")   # also when git cleaned it up since
+        self.sh("echo more >> p/a; git -C p gc -q --prune=now")   # also when git cleaned it up since
         bring_back()
         self.sh(f"git -C p stash clear; cp {record['kept'][0]}/0/a p/a; rm p/n")   # copied back first
         bring_back()
         self.assertEqual(kept.words([record]), "")
-        self.sh("git -C p stash pop -q")
-        self.assertNotIn("stash", kept.words([record]))
+        self.sh("git -C p stash pop -q")   # the line on a is there again, so this one is too
+        self.assertRegex(kept.words([record]), "the stash .*decide: a[.]")
 
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "

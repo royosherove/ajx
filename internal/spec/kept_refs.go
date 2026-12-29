@@ -18,9 +18,11 @@ import (
 
 // lostRef is a branch, a tag or a stash of a repository that is gone, and nothing leads to its commit now. text: of a stash.
 // top: the folder of the repository's files. told: when ajx saw that a stash is gone, zero while it looks.
+// near: what else that attempt changed, by its place.
 type lostRef struct {
 	repo, ref, id, text, top string
 	told                     time.Time
+	near                     map[string]keptUnit
 }
 
 var (
@@ -194,7 +196,7 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 // looseRefs are those of the refs that nothing leads to now, by ref and commit: "loose", or "gone" when git does not know the commit.
 // While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does
 // not count: it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands in a commit, or in
-// files that were all written after ajx told of it: the person popped it. In files as the attempt left them it is one copy away from gone.
+// files that were all written after ajx told of it, and of which ajx tells no earlier version: a copy of that would take it out again.
 func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	is, there := refsAt(repo), map[string]bool{}
 	for _, one := range is {
@@ -239,7 +241,7 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 		key := [2]string{one.ref, one.id}
 		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && (inOwnLog(repo, one.ref, one.id) || strings.HasPrefix(one.ref, "refs/tags/") && inBranchLog(repo, id, is)) {
 			continue
-		} else if one.text == "" || !stands(repo, "", one.id, until, one.told) && (one.told.IsZero() || !stands(repo, one.top, one.id, until, one.told)) {
+		} else if one.text == "" || !stands(repo, lostRef{id: one.id}, until) && (one.told.IsZero() || !stands(repo, one, until)) {
 			said[key] = "loose"
 		}
 	}
@@ -324,9 +326,10 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 }
 
 // stands: what the stash changed stands in a commit that a branch or a tag leads to, or, with top, in the project now, as after `git
-// stash pop`, in files that were all written after since. That a file has more in it says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
+// stash pop`, in files that were all written after told, and none of near that is not back. That a file has more in it says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
 // and the third the files that git did not know.
-func stands(repo, top, id string, until, since time.Time) bool {
+func stands(repo string, one lostRef, until time.Time) bool {
+	top, id := one.top, one.id
 	ask := func(args ...string) string {
 		said, _ := askGit(repo, until, "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return said
@@ -348,13 +351,16 @@ func stands(repo, top, id string, until, since time.Time) bool {
 			if text, linked := os.Readlink(path); linked == nil {
 				data, err = []byte(text), nil
 			}
+			if near, is := one.near[path]; is && !near.isBack(path, false) {
+				return false
+			}
 			own, gone := os.Lstat(path)
 			if gone != nil { // the folder tells when
 				own, gone = os.Lstat(filepath.Dir(path))
 			}
 			if top == "" {
 				data, err = nil, fs.ErrNotExist
-			} else if gone == nil && !own.ModTime().After(since) {
+			} else if gone == nil && !own.ModTime().After(one.told) {
 				return false
 			}
 			if strings.Trim(head[3], "0") == "" { // the stash deleted it
