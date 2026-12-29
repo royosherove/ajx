@@ -73,6 +73,20 @@ class Look:
         return _plain(name)
 
 
+def _of_matrix(path):
+    """Whether ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides
+    of the plan and the record, of one that is too big to be read, and of a saved prompt without its plan."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    folder, base = os.path.split(path)
+    if base == "task-prompt.md":
+        saved = specmod._plan_in(folder).get("task_prompt_sha256")
+        with suppress(OSError), open(path, "rb") as fh:
+            return not saved or hashlib.sha256(fh.read()).hexdigest() == saved
+        return True
+    return base in kept_reports.OUT_FILES or os.path.getsize(path) > 8 << 20 or specmod._ajx_file(path)
+
+
 def not_by_ajx(spec, root):
     """The files in root, a folder that ajx writes to, that ajx did not write."""
     return look(spec, only=root)
@@ -183,7 +197,9 @@ def look(spec, repos=False, only=""):
                 continue
             if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
                 continue
-            if out and base == "runs" and folder_too or f"{real}/{base}" == linked:
+            if out and base == "synthesis" and folder_too:
+                among(path, name)
+            elif out and base == "runs" and folder_too or f"{real}/{base}" == linked:
                 for run in listed(path, name):
                     at = f"{path}/{run}"
                     state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
@@ -193,8 +209,8 @@ def look(spec, repos=False, only=""):
                         other(at, f"{name}/{run}")
                         continue
                     attempt(at, f"{name}/{run}", state, real == output or f"{real}/{base}" == linked)
-            elif out and MATRIX_FILE.fullmatch(base):
-                if repos and (real != output or not base.startswith(MADE_ANEW)):
+            elif out and MATRIX_FILE.fullmatch(base) and _of_matrix(path) or os.path.basename(place) == "synthesis" and (base.startswith(("synthesize.", "clusters.json.")) or specmod._ajx_file(path)):
+                if repos and (real != output or not base.startswith(MADE_ANEW)) and not kept_reports.HOLDS_SIGN_INS.fullmatch(base) and not base.endswith(".process.json"):
                     report(path, name, True)
             else:
                 other(path, name)

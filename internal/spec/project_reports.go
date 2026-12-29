@@ -83,14 +83,30 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 				}
 				p.attempt(run, name+"/"+e.Name(), state, keep, mine)
 			}
-		case out && matrixFile.MatchString(base):
-			if keep && (real != output || !madeAnew.MatchString(base)) {
+		case out && base == "synthesis" && e.IsDir():
+			p.among(sp, dir+"/"+base, name+"/"+base, keep, visit)
+		case out && matrixFile.MatchString(base) && ofMatrix(dir+"/"+base), filepath.Base(dir) == "synthesis" && (strings.HasPrefix(base, "synthesize.") || strings.HasPrefix(base, "clusters.json.") || ajxFile(dir+"/"+base)):
+			if keep && (real != output || !madeAnew.MatchString(base)) && !holdsSignIns.MatchString("/"+base) && !strings.HasSuffix(base, ".process.json") {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
 		default:
 			other(e, dir, name)
 		}
 	}
+}
+
+// ofMatrix: ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides of the plan
+// and the record, of one that is too big to be read, and of a saved prompt without its plan.
+func ofMatrix(path string) bool {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	if filepath.Base(path) == "task-prompt.md" {
+		saved := util.S(util.ReadMap(filepath.Dir(path) + "/matrix-plan.json")["task_prompt_sha256"])
+		return saved == "" || saved == util.Sha256Bytes([]byte(smallText(path)))
+	}
+	return slices.Contains(outFiles, filepath.Base(path)) || st.Size() > 8<<20 || ajxFile(path)
 }
 
 var stageNames = strings.Fields("prepare execute verify teardown normalize narrate release extract measure render archive") // runner.Stages

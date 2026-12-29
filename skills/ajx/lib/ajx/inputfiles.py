@@ -32,7 +32,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import plugins, printed, spec as specmod
-from .util import child_env, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
+from .util import IGNORE_ALL, child_env, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -342,7 +342,7 @@ def _log_file(name):
 def _never_input(name):
     """Files of tools and editors, which no person means as an input."""
     return (name in (".git", ".DS_Store", ".pytest_cache", ".idea", ".vscode")
-            or name in (".lock", "matrix-plan.json.tmp")   # another trial's output folder, just being made
+            or name in (".lock", "matrix-plan.json.tmp", "input-files.json.tmp") or name.startswith("state.json.") and name.endswith("tmp")   # another trial's output folder, just being made
             or name.endswith((".swp", "~"))
             or name.startswith(".") and name.endswith(".tmp"))   # the console's, while it saves
 
@@ -798,6 +798,7 @@ def check(spec):
         files[label], seen = _tree(spec, root, skip_but(other))
         notes = printed.Printed(state)   # after the files were looked at: what ajx had printed into them by then is noted
         if c.record is not None:
+            _still_there(c, spec, label, root, files[label], seen, fixture, own)
             times = times or _CommandTimes(out, c.record)
             _compare_files(c, spec, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
             continue
@@ -943,6 +944,40 @@ def _just_made(info):
     return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
 
 
+_OWN_IGNORE = f"{hashlib.sha256(IGNORE_ALL.encode()).hexdigest()} {len(IGNORE_ALL.encode())}"
+
+
+def _still_there(c, spec, label, root, today, seen, fixture, own):
+    """Looks at the disk for each file of the record that the rule leaves out today: its folder can have become the output folder of
+    another trial. One that ajx wrote was never a starting file (another trial was just making its folder), so the record forgets it."""
+    was, ajxs = c.record["files"].get(label), specmod.older_rule(spec, root)
+    if not isinstance(was, dict) or today is None:
+        return
+    for key in [key for key in was if key not in today]:
+        path, old = os.path.join(root, key), was[key]
+        forget = os.path.basename(key) == ".gitignore" and old == _OWN_IGNORE   # also when that folder is gone by now
+        if not forget and os.path.isfile(path):
+            real, info = os.path.realpath(path), os.stat(path)
+            mark = _mark(real, info, not str(old).startswith("part"))
+            forget = mark == old and ajxs(path, False)
+            if not forget and real not in own and not (fixture and specmod._inside(path, fixture)):   # no workspace has it: a check reads it where it lies
+                today[key], seen[key] = mark, (real, info)
+        if forget:
+            del was[key]
+            _dict(c.record.get("during")).pop(f"{label}/{key}", None)
+
+
+def of_run(path):
+    """Whether this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now."""
+    from .owncopy import small_text   # it imports this module
+    try:
+        info = os.stat(path)
+    except OSError:
+        return True
+    text = small_text(path)
+    return not info.st_size or _since_start(info) or any(mark in text for mark in ("] stage ", " trial_sha256=", _BANNER.decode()))
+
+
 def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times, outputs, notes):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
@@ -1037,6 +1072,14 @@ def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times,
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
+        if what == "gone":
+            try:
+                if stat.S_ISREG(os.stat(path).st_mode):   # changed: ajx wrote another one in its place
+                    what = "changed" if older(path, False) else "still there, but the workspace gets it no more"
+            except PermissionError:
+                what = "cannot be read"
+            except OSError:
+                pass
         end = [mark if there else None]
         if there and _secret_file(key) and not mark.startswith("keyed"):
             end = [_seal(secret, key, mark) if secret else "keyed"]
