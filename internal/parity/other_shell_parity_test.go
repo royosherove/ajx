@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,20 +23,26 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 	const own, test = "SHOP_DB=postgres://me@h/shop", "SHOP_DB=postgres://me@h/test"
 	account := "[auth.k]\ntype = \"inherit\"\nrequired_env = [\"SHOP_ACCOUNT\"]\n"
 	for name, c := range map[string]struct{ file, table, begins, later, says string }{
-		"nothing changed":           {own, "", test, test, ""},
-		"the prefix is gone":        {own, "", test, "", "SHOP_DB is not set, and was when this attempt began"},
-		"another value":             {own, "", test, "SHOP_DB=x", "SHOP_DB has another value than when this attempt began"},
-		"set later":                 {own, "", "", test, "SHOP_DB is set, and was not when this attempt began"},
-		"the shell had loaded .env": {own, "", own, "", "SHOP_DB is not set, and was when this attempt began"},
-		"a server that tools read":  {"", "", "PGHOST=box1", "", "PGHOST is not set, and was when this attempt began"},
-		"an empty line in .env":     {"SHOP_DB=", "", "SHOP_DB=test", "", "SHOP_DB is not set, and was when this attempt began"},
-		"an address and no file":    {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
-		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", "COLOUR has another value than when this attempt began"},
-		"a name that .NET joins":    {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
-		"a name that begins as ajx": {"", "", "AJX_SHOP_DB=test", "", "AJX_SHOP_DB is not set, and was when this attempt began"},
-		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
-		"one that a command names":  {"", "", "CI_JOB_ID=77", "", "CI_JOB_ID is not set, and was when this attempt began"},
-		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
+		"nothing changed":             {own, "", test, test, ""},
+		"the prefix is gone":          {own, "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"another value":               {own, "", test, "SHOP_DB=x", "SHOP_DB has another value than when this attempt began"},
+		"set later":                   {own, "", "", test, "SHOP_DB is set, and was not when this attempt began"},
+		"the shell had loaded .env":   {own, "", own, "", "SHOP_DB is not set, and was when this attempt began"},
+		"a server that tools read":    {"", "", "PGHOST=box1", "", "PGHOST is not set, and was when this attempt began"},
+		"an empty line in .env":       {"SHOP_DB=", "", "SHOP_DB=test", "", "SHOP_DB is not set, and was when this attempt began"},
+		"an address and no file":      {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"no address and no file":      {"", "", "COLOUR=red", "COLOUR=blue", "COLOUR has another value than when this attempt began"},
+		"a name that .NET joins":      {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
+		"a terminal's own":            {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
+		"one that a command names":    {"", "", "CI_JOB_ID=77", "", "CI_JOB_ID is not set, and was when this attempt began"},
+		"another key of an agent":     {"", "", "OPENAI_API_KEY=made-up-1", "OPENAI_API_KEY=made-up-2", "OPENAI_API_KEY has another value than when this attempt began"},
+		"a key is gone":               {"", "", "OPENAI_API_KEY=made-up-1", "", ""},
+		"a key is gone but in .env":   {"OPENAI_API_KEY=made-up-2", "", "OPENAI_API_KEY=made-up-1", "", "OPENAI_API_KEY is not set, and was when this attempt began"},
+		"a token was renewed":         {"", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", ""},
+		"a renewed token in a script": {"", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", "CODEX_ACCESS_TOKEN has another value than when this attempt began"},
+		"a renewed token in .env":     {"CODEX_ACCESS_TOKEN=made-up-3", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", "CODEX_ACCESS_TOKEN has another value than when this attempt began"},
+		"an account in the table":     {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
+		"a name that begins as ajx":   {"", "", "AJX_SHOP_DB=test", "", "AJX_SHOP_DB is not set, and was when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
 			t.Run(order[0]+" then "+order[1]+" "+name, func(t *testing.T) {
@@ -45,6 +52,9 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
 				if c.file != "" {
 					os.WriteFile(at("p/.env"), []byte(c.file+"\n"), 0o644)
+				}
+				if name == "a renewed token in a script" { // beside the trial, not in the project
+					os.WriteFile(at("reset.sh"), []byte("curl -H \"$CODEX_ACCESS_TOKEN\" h\n"), 0o755)
 				}
 				auth, named := "", "NOTHING"
 				if name == "one that a command names" {
@@ -241,6 +251,162 @@ func TestParityALostKeyAsksOnce(t *testing.T) {
 				said, _ = call(order[1], "run", "trial.toml", "--stages", "prepare,execute,verify,teardown,render")
 				if did, _ := os.ReadFile(at("did")); !strings.HasPrefix(string(did), "check\n") || (teardown != "") != strings.HasSuffix(string(did), "down\n") || strings.Contains(said, "settings.key") {
 					t.Errorf("the key went during the run: ran %q\n%s", did, said)
+				}
+			})
+		}
+	}
+}
+
+// ajx cannot use its own folder, so it has no mark of the shell: it says so at the start, and what is owed asks, with a way on that works there.
+func TestParityNoMarkOfTheShellAsks(t *testing.T) {
+	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {
+		t.Run(order[0]+" then "+order[1], func(t *testing.T) {
+			dir := realpath(t.TempDir())
+			at := func(file string) string { return filepath.Join(dir, file) }
+			os.WriteFile(at(".ajx-console"), nil, 0o644) // a file has its name
+			os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+			os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
+				"[[cells]]\nid = \"s\"\nharness = \"w\"\n[[verify]]\nname = \"w\"\nrun = \"echo check $SHOP_DB >> %[1]s/did\"\n[[teardown]]\nrun = \"echo down $SHOP_DB >> %[1]s/did\"\nlocation = \"host\"\n", dir)), 0o644)
+			call := func(which, shell string, args ...string) (string, int) {
+				cmd := exec.Command(goBin, args...)
+				if which == "py" {
+					cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+				}
+				cmd.Dir, cmd.Env = dir, append(env(), "SHOP_DB="+shell)
+				out, _ := cmd.CombinedOutput()
+				return string(out), cmd.ProcessState.ExitCode()
+			}
+			if said, code := call(order[0], "test", "run", "trial.toml", "--stages", "prepare,execute"); code != 0 || !strings.Contains(said, "WARNING ajx cannot write and read "+at(".ajx-console")+", so it cannot tell later") {
+				t.Fatalf("exit %d\n%s", code, said)
+			}
+			said, code := call(order[1], "own", "run", "trial.toml")
+			other, _ := call(order[0], "own", "run", "trial.toml")
+			touch := regexp.MustCompile("first type `touch ([^`]+)`. That holds for one call").FindStringSubmatch(said)
+			if _, err := os.Stat(at("did")); code != 2 || err == nil || touch == nil || said != other || strings.Contains(said, "an older ajx") ||
+				!strings.Contains(said, "SHOP_DB cannot be compared with how it was when this attempt began") || !strings.Contains(said, "ajx could not write and read `.ajx-console`") {
+				t.Fatalf("exit %d, ran %v\n%s\n%s", code, err == nil, said, other)
+			}
+			os.WriteFile(touch[1], nil, 0o644)
+			said, code = call(order[1], "own", "run", "trial.toml", "--stages", "teardown,render")
+			did, _ := os.ReadFile(at("did"))
+			if _, err := os.Stat(touch[1]); code != 0 || err == nil || string(did) != "check own\ndown own\n" || !strings.Contains(said, "NOTE These commands run as you: [[teardown]] `echo down") || !strings.Contains(said, "[[verify]] `echo check") {
+				t.Errorf("after the yes: exit %d, ran %q, the yes is gone: %v\n%s", code, did, err != nil, said)
+			}
+		})
+	}
+}
+
+// A [[preflight]] or an environment that failed can have made something, so its cleanup asks in another shell too.
+func TestParityCleanupAfterAPreflightAsks(t *testing.T) {
+	const preflight = "[[preflight]]\nrun = \"false\"\n"
+	const environment = "environment = \"e\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nrequired_env = [\"SHOP_DB\"]\n[environments.e]\nbackend = \"local\"\ntools = [{ name = \"t\", argv = [\"false\"], required = true }]\n"
+	for _, c := range [][2]string{{"go", preflight}, {"py", preflight}, {"go", environment}, {"py", environment}} {
+		which := c[0]
+		dir := realpath(t.TempDir())
+		at := func(file string) string { return filepath.Join(dir, file) }
+		os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
+			"[[cells]]\nid = \"s\"\nharness = \"w\"\n%[2]s[[teardown]]\nrun = \"echo down $SHOP_DB >> %[1]s/did\"\nlocation = \"host\"\n", dir, c[1])), 0o644)
+		call := func(shell string, args ...string) (string, int) {
+			args = append([]string{"run", "trial.toml", "--keep-workspace"}, args...)
+			cmd := exec.Command(goBin, args...)
+			if which == "py" {
+				cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+			}
+			cmd.Dir, cmd.Env = dir, append(env(), "SHOP_DB="+shell)
+			out, _ := cmd.CombinedOutput()
+			return string(out), cmd.ProcessState.ExitCode()
+		}
+		call("test")
+		os.Remove(at("did"))
+		if c[1] == environment { // it is never prepared again, so a plain run only cleans up
+			call("own")
+		}
+		said, code := call("own", "--stages", "teardown,render")
+		if _, err := os.Stat(at("did")); code != 2 || err == nil || !strings.Contains(said, "its cleanup was not run: SHOP_DB has another value") {
+			t.Errorf("%s in another shell: exit %d, ran %v\n%s", which, code, err == nil, said)
+		}
+		said, _ = call("test", "--stages", "teardown,render")
+		if _, err := os.Stat(at("did")); err != nil {
+			t.Errorf("%s in the same shell: nothing ran\n%s", which, said)
+		}
+	}
+}
+
+// What a call runs of an attempt that began is named before it, whatever stages are typed, and nothing else: a check that was cut, a cleanup that
+// was held back, also after its text was changed.
+func TestParityWhatIsOwedIsNamed(t *testing.T) {
+	const line = "NOTE These commands run as you: "
+	for _, which := range []string{"go", "py"} {
+		for _, c := range []struct{ name, stages, says string }{
+			{"a check was cut", "", "[[verify]] `echo one >> $DID`, `echo two >> $DID`. "},
+			{"a check was cut", "narrate", "[[verify]] `echo one >> $DID`, `echo two >> $DID`. "},
+			{"a cleanup was held", "", "[[teardown]] `echo old >> $DID`. "},
+			{"a cleanup was held", "narrate", "[[teardown]] `echo old >> $DID`. "},
+			{"a cleanup was held", "render", "[[teardown]] `echo new >> $DID`. "}, // only cleanup stages go on after a change
+			{"all is done", "", ""},
+			{"all is done", "render", ""},
+		} {
+			t.Run(which+" "+c.name+" "+c.stages, func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(file string) string { return filepath.Join(dir, file) }
+				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+				more := "[[verify]]\nname = \"1\"\nrun = \"echo one >> $DID\"\n[[verify]]\nname = \"2\"\nrun = \"echo two >> $DID\"\n"
+				if c.name == "a cleanup was held" {
+					more += "[[setup]]\nrun = \"test -e %[1]s/ready\"\n[[teardown]]\nrun = \"echo old >> $DID\"\nlocation = \"host\"\n"
+				}
+				write := func() {
+					os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
+						"[[cells]]\nid = \"s\"\nharness = \"w\"\n"+more, dir)), 0o644)
+				}
+				write()
+				call := func(args ...string) string {
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, append(env(), "DID="+at("did"))
+					out, _ := cmd.CombinedOutput()
+					return string(out)
+				}
+				first := []string{"run", "trial.toml", "--keep-workspace"}
+				if c.name == "a check was cut" {
+					first = append(first, "--stages", "prepare,execute")
+				}
+				if said := call(first...); !strings.Contains(said, line) {
+					t.Fatal(said)
+				}
+				statePath := at("ajx-reports/p/t/runs/s-r1/state.json")
+				data, _ := os.ReadFile(statePath)
+				state := map[string]any{}
+				json.Unmarshal(data, &state)
+				if c.name == "a check was cut" { // as Ctrl-C in the first check leaves it
+					stages := state["stages"].(map[string]any)
+					stages["verify"] = map[string]any{"status": "interrupted", "at": stages["execute"].(map[string]any)["at"]}
+					data, _ = json.Marshal(state)
+					os.WriteFile(statePath, data, 0o644)
+				}
+				if c.name == "a cleanup was held" {
+					if c.stages == "render" {
+						more = strings.Replace(more, "echo old", "echo new", 1)
+						write()
+					}
+					workspace := state["paths"].(map[string]any)["workspace"].(string)
+					os.Chtimes(workspace, time.Time{}, time.Date(2001, 2, 3, 4, 5, 0, 0, time.Local))
+				}
+				os.Remove(at("did"))
+				args := []string{"run", "trial.toml", "--keep-workspace"}
+				if c.stages != "" {
+					args = append(args, "--stages", c.stages)
+				}
+				said := call(args...)
+				did, _ := os.ReadFile(at("did"))
+				named := ""
+				if _, rest, ok := strings.Cut(said, line); ok {
+					named = rest[:strings.Index(rest, "Which database")]
+				}
+				if named != c.says || (len(did) > 0) != (c.says != "") {
+					t.Errorf("named %q, want %q; ran %q\n%s", named, c.says, did, said)
 				}
 			})
 		}

@@ -138,6 +138,97 @@ class OtherShellTest(unittest.TestCase):
         self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. These differ too: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
         self.assertNotIn("v-secret", said + json.dumps(run.state))
 
+    def test_the_keys_of_agents(self):
+        env = {"packages/api/.env": "OPENAI_API_KEY=made-up-3\nCLAUDE_CODE_OAUTH_TOKEN='made-up-3'\n"}
+        for files in ({}, {".env.example": env["packages/api/.env"], "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
+            sets = bool({*files} & {*env, "settings.yml"})
+            for name, renewed in (("OPENAI_API_KEY", False), ("CLAUDE_CODE_OAUTH_TOKEN", True)):
+                first, other = {name: "made-up-1"}, {name: "made-up-2"}
+                with self.subTest(name, files=[*files]):
+                    self.assertEqual(self.asks(files, first, first), ([], []))
+                    self.assertEqual(self.asks(files, {}, other), ([name], []))
+                    self.assertEqual(self.asks(files, first, {}), ([name] * sets, []))
+                    self.assertEqual(self.asks(files, first, other), ([name] * (sets or not renewed), []))
+                    for later in ({}, other):   # a command names it, or a table for the task
+                        self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
+                        self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
+        token, sh = "CODEX_ACCESS_TOKEN", "#!/bin/sh\ncurl -H \"$CODEX_ACCESS_TOKEN\" h\n"
+        for file, asks in (("p/tools/reset.sh", True), ("p/tests/test_api.py", True), ("reset.sh", True), ("tools/reset", True), ("p/README.md", False), ("p/.github/workflows/ci.yml", False), ("t.toml", False),
+                           ("out/runs/a/state.json", False), ("old/runs/a/state.json", False), (".ajx-console/x", False), ("p/my.sh", False)):
+            run = self.attempt({}, (), "make reset")
+            root = Path(run.spec["path"]).parent
+            run.spec["trial"] = {"output_dir": str(root / "out"), "workspace_root": str(root / "ws")}
+            (root / "old").mkdir()
+            (root / "old" / "matrix-plan.json").write_text("{}")
+            (root / file).parent.mkdir(parents=True, exist_ok=True)
+            (root / file).write_text(sh.replace(token, "MY_" + token) if file == "p/my.sh" else sh + "[[cells]]\n" * (file == "t.toml"))
+            with self.subTest(file), mock.patch.dict(os.environ, {token: "1"}, clear=True):
+                other_shell.record(run)
+                with mock.patch.dict(os.environ, {token: "2"}, clear=True):
+                    self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    self.assertEqual(other_shell.others(run, True, ())[0], {})
+        name = "OPENAI_API_KEY"   # the ways a file gives it a value, and the ways it only speaks of it
+        for file, text, gives in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
+            with self.subTest(file, text=text):
+                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
+        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([], []))   # and at once
+        run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
+        run.environment_profile, run.auth.harness = {"backend": "local"}, "claude-code"
+        for conf, required in (({"required_env": ["ANTHROPIC_API_KEY"]}, ()), ({"env": {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}}, ()), ({}, ("ANTHROPIC_API_KEY",))):
+            run.auth.conf, run.auth.required_env, run.spec["auth"] = conf, required, {"a": conf}
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "1"}, clear=True):
+                other_shell.record(run)
+            for later, found in (({}, set()), ({"ANTHROPIC_API_KEY": "2"}, {"ANTHROPIC_API_KEY"})):
+                with self.subTest(conf, required=required, later=later), mock.patch.dict(os.environ, later, clear=True):
+                    self.assertEqual({*other_shell.others(run, True, ())[0]}, found)
+        run = self.attempt({}, (), "make reset")   # the table hands it to its own agent: only missing says nothing, another one does
+        run.auth.conf = {"env": {"ANTHROPIC_API_KEY": "${MY_KEY}"}}
+        run.spec["auth"] = {"a": run.auth.conf}
+        run.auth.harness = "claude-code"
+        with mock.patch.dict(os.environ, {"MY_KEY": "1"}, clear=True):
+            other_shell.record(run)
+        for later, found in (({}, set()), ({"MY_KEY": "2"}, {"MY_KEY"})):
+            with mock.patch.dict(os.environ, later, clear=True):
+                self.assertEqual({*other_shell.others(run, True, ())[0]}, found)
+        del run.state["shell_values"]["agent_keys"]   # an older ajx kept no mark of the keys
+        with mock.patch.dict(os.environ, {"MY_KEY": "2", "OPENAI_API_KEY": "1"}, clear=True):
+            self.assertEqual(other_shell.others(run, True, ())[0], {})
+
+    def test_without_a_folder_for_the_key_it_asks_and_never_goes_on_unasked(self):
+        run = self.attempt({}, (), "make reset")
+        folder = Path(run.spec["path"]).parent / ".ajx-console"
+        folder.write_text("a file has the name")
+        run.run_dir, run.log, run.save = Path(run.spec["path"]).parent / "p", self.fail, lambda: None
+        self.assertIn(f"ajx cannot write and read {folder}, so", other_shell.no_marks(run.spec))
+        for check, says in (("test -f out.txt", False), ("npm test", True)):   # one that only reads asks nothing
+            self.assertEqual(bool(other_shell.no_marks({**run.spec, "cells": [run.cell], "teardown": [], "verify": [{"type": "shell", "run": check}]})), says)
+        with mock.patch.dict(os.environ, {"SHOP_DB": "v-secret", "GONE": "v-secret"}, clear=True):
+            other_shell.record(run)
+            for _ in range(2):   # the same shell asks too, for nobody can tell; a yes holds for one call
+                said = other_shell.asks(run, True, ())
+                self.assertRegex(said, r"^SHOP_DB cannot be compared .*\. ajx could not write and read `\.ajx-console` when this attempt began, .*That holds for one call")
+                self.assertNotIn("v-secret", said + json.dumps(run.state))
+                yes = Path(said.split("first type `touch ")[1].split("`")[0])
+                self.assertEqual(yes.parent, run.run_dir)
+                yes.touch()
+                self.assertEqual(other_shell.asks(run, True, ()), "")
+                other_shell.accept(run)
+                self.assertFalse(yes.exists())
+        folder.unlink()   # mended: one more question, and from then on there are marks
+        with mock.patch.dict(os.environ, {"SHOP_DB": "own", "NEW": "1"}, clear=True):
+            said = other_shell.asks(run, True, ())
+            self.assertRegex(said, "^NEW is set, and was not|^GONE is not set, and was")
+            yes = Path(said.split("first type `touch ")[1].split("`")[0])
+            self.assertEqual(yes.parent, folder)
+            yes.touch()
+            self.assertEqual(other_shell.asks(run, True, ()), "")
+            run.said_right = True
+            other_shell.accept(run)
+            self.assertEqual((other_shell.asks(run, True, ()), other_shell.no_marks(run.spec)), ("", ""))
+        with mock.patch.dict(os.environ, {"SHOP_DB": "third", "NEW": "1"}, clear=True):
+            self.assertIn("SHOP_DB has another value", other_shell.asks(run, True, ()))
+
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
         first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_TRIAL_DIR")}
         self.assertEqual(self.asks({}, first, {}, teardown="drop $SET_HERE $TAKEN_DB"), ([], []))
@@ -168,10 +259,6 @@ class OtherShellTest(unittest.TestCase):
             run.spec["verify"] = [check]
             with self.subTest(check), mock.patch.dict(os.environ, {"COLOUR": "red", "SHOP_ID": "1"}, clear=True):
                 other_shell.record(run)
-                self.assertEqual("shell_values" in run.state, other_shell.can_reach(check))
-                run.spec["teardown"] = [{"run": "make reset"}]
-                other_shell.record(run)
-                run.spec["teardown"] = []
                 with mock.patch.dict(os.environ, {"COLOUR": "blue", "SHOP_ID": "2"}, clear=True):
                     self.assertEqual(set(other_shell.others(run, False, [check])[0]), found)
                     self.assertEqual(other_shell.address_changed(run), changed)   # the sign-in says nothing of an address

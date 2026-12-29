@@ -70,7 +70,7 @@ func dockerUsual(env []string) string {
 
 // rightDocker is the file that says yes to this docker, for each attempt of the trial that began before it.
 func (r *Run) rightDocker(id string) string {
-	return filepath.Join(filepath.Dir(spec.Resolve(util.S(r.Spec["path"]))), ".ajx-console", "right-docker-"+id)
+	return r.yesFile("right-docker-" + id)
 }
 
 // begins is when the attempt began. A kill in the preparation leaves it only in cut.

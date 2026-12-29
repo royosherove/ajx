@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,6 +212,9 @@ var paysOnly = map[string]string{"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_
 // AgentKey: nothing but an agent signs in with it.
 func AgentKey(name string) bool { return paysOnly[name] != "" }
 
+// AgentKeys are all of them.
+func AgentKeys() []string { return slices.Sorted(maps.Keys(paysOnly)) }
+
 // TableNames are the variables of the shell that a sign-in table names for the checks and the cleanup.
 func TableNames(auth Auth) (names []string) {
 	if auth == nil {
@@ -228,24 +232,42 @@ func TableNames(auth Auth) (names []string) {
 	return names
 }
 
-// AgentsOwn are the variables of the shell that the sign-in tables hand to an agent alone: all of codex_home, or of its own key. Not one
-// in a longer text or in args: a stage or a database can stand there.
-func AgentsOwn(spec map[string]any) (names []string) {
-	for _, table := range util.MapOr(spec["auth"]) {
-		conf := util.MapOr(table)
-		texts := []string{util.S(conf["codex_home"])}
-		for name, value := range util.MapOr(conf["env"]) {
-			if AgentKey(name) {
-				texts = append(texts, util.S(value))
-			}
-		}
-		for _, text := range texts {
-			if refs := EnvRefs(text); len(refs) == 1 && text == "${"+refs[0]+"}" {
-				names = append(names, refs[0])
-			}
+// PaysWith are the variables of the shell from which a sign-in takes the key of its own agent. TableNames leaves them out: only
+// missing, they hold nothing.
+func PaysWith(auth Auth) (names []string) {
+	if auth == nil {
+		return nil
+	}
+	own := util.Map(auth.Base().Conf["env"])
+	for _, name := range slices.Concat(util.SortedKeys(own), util.Strings(auth.Base().Conf["required_env"]), auth.Base().RequiredEnv) {
+		if value, given := own[name]; AgentKey(name) && given {
+			names = append(names, EnvRefs(util.S(value))...)
+		} else if AgentKey(name) {
+			names = append(names, name)
 		}
 	}
 	return names
+}
+
+// AgentsOwn are the variables of the shell that the sign-in tables hand to an agent: all of codex_home (home), or of its own key (keys). Not
+// one in a longer text or in args: a stage or a database can stand there.
+func AgentsOwn(spec map[string]any) (home, keys []string) {
+	whole := func(text any) []string {
+		if refs := EnvRefs(util.S(text)); len(refs) == 1 && text == "${"+refs[0]+"}" {
+			return refs
+		}
+		return nil
+	}
+	for _, table := range util.MapOr(spec["auth"]) {
+		conf := util.MapOr(table)
+		home = append(home, whole(conf["codex_home"])...)
+		for name, value := range util.MapOr(conf["env"]) {
+			if AgentKey(name) {
+				keys = append(keys, whole(value)...)
+			}
+		}
+	}
+	return home, keys
 }
 
 // CommandsMiss are the variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home

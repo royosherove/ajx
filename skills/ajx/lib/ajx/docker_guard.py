@@ -364,7 +364,7 @@ def _usual(run):
 
 def _right(run, ident):
     """The file that says yes to this docker, for each attempt of the trial that began before it."""
-    return Path(run.spec["path"]).resolve().parent / ".ajx-console" / f"right-docker-{ident}"
+    return other_shell.yes_file(run, f"right-docker-{ident}")
 
 
 def _begins(run):
