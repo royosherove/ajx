@@ -29,6 +29,7 @@ type Reports struct {
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 
+	Again  bool              // something came back at the last look
 	Killed bool              // an ajx before this one was killed, or left them for what is owed
 	known  map[string]bool   // attempts of which this process knows each file that is their own
 	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
@@ -74,7 +75,7 @@ func ReportsLeft(out string) (ids []string) {
 
 // reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
 func reportsMiss(copied, there string) bool {
-	if olderReports(there, copied) {
+	if OlderReports(there, copied) {
 		return true
 	}
 	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
@@ -90,15 +91,54 @@ func reportsMiss(copied, there string) bool {
 
 var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
 
-// olderReports: the state that is there was written before the one of the copy: `git checkout` can bring back reports that were
+// OlderReports: the state that is there was written before the one of the copy: `git checkout` can bring back reports that were
 // committed. What an ajx did since for the attempt has newer times.
-func olderReports(there, copied string) bool {
+func OlderReports(there, copied string) bool {
 	return lexistsThere(there+"/state.json") && lastTime(there) < lastTime(copied)
 }
 
 // lastTime is the newest one in the state of an attempt, as it is written there.
 func lastTime(folder string) string {
-	return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
+	return lastTimeIn(folder + "/state.json")
+}
+
+func lastTimeIn(path string) string {
+	return slices.Max(append(stateTime.FindAllString(smallText(path), -1), ""))
+}
+
+// outOwn: what ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as
+// `ajx doctor` does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read.
+func (r *Reports) outOwn() {
+	var older []string
+	aside := r.kept.out + "/replaced/" + randomName()
+	for _, name := range outFiles[1:] {
+		path, copied := r.kept.out+"/"+name, r.kept.Reports()+"/"+name
+		other := lastTimeIn(path) < lastTimeIn(copied)
+		if name == "task-prompt.md" { // it has no time, and no other ajx writes it
+			other = !sameBytes(copied, path)
+		}
+		if KeptHome() == "" || !other || !lexistsThere(path) || !lexistsThere(copied) {
+			continue
+		}
+		if r.moves(path, aside+"/"+name) == nil {
+			give(copied, path, true)
+			older = append(older, name)
+		}
+	}
+	if len(older) > 0 {
+		r.Again = true
+		r.say(fmt.Sprintf("NOTE older files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
+	}
+}
+
+// Hold gives what ajx wrote now beside the attempts second names.
+func (r *Reports) Hold() {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	if KeptHome() != "" && isDir(r.kept.Reports()) {
+		r.outOwn()
+		r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
+	}
 }
 
 // archived: the attempt is finished.
@@ -127,6 +167,7 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 		return
 	}
 	r.kept.noteRuns(filepath.Dir(from))
+	r.outOwn()
 	r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
 	r.know(id)
 	r.own(id)
@@ -418,13 +459,23 @@ func (r *Reports) keep(id string, copies bool) {
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || olderReports(from, place) || sameBytes(at, from+"/state.json")) {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OlderReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
-		_ = util.RemoveOwnTree(place)
-		if _, err := r.second(from, place); err != nil {
-			_ = util.RemoveOwnTree(place)
+		whole := r.kept.Reports() + "/whole" // what ajx had stays until all is there: something can delete the reports right now
+		_ = util.RemoveOwnTree(whole)
+		if _, err := r.second(from, whole); err == nil {
+			for _, name := range ownFiles {
+				if !lexistsThere(whole + "/" + name) {
+					_ = os.Rename(place+"/"+name, whole+"/"+name)
+				}
+			}
+			before := r.kept.Reports() + "/before" // a kill leaves the old one or the new one
+			_, _ = util.RemoveOwnTree(before), os.MkdirAll(filepath.Dir(place), 0o700)
+			_, _ = os.Rename(place, before), os.Rename(whole, place)
+			_ = util.RemoveOwnTree(before)
 		}
+		_ = util.RemoveOwnTree(whole)
 	}
 }
 
@@ -437,8 +488,15 @@ func ReportsHeld(out, id string) *Reports {
 	return r
 }
 
-// End brings back what is gone of the reports. gone: these attempts have none now, and where ajx still has them, as after a full
-// disk or when something stands in their place; "": no copy.
+// Look brings back what is gone of the reports, and all second names stay: ajx is still at work. It gives what End gives.
+func (r *Reports) Look() (back []string, gone map[string]string) {
+	back, gone, _ = r.bring()
+	back, r.back = util.Uniq(append(back, r.back...)), nil
+	return back, gone
+}
+
+// End is the last look. gone: these attempts have no reports now, and where ajx still has them, as after a full disk or when
+// something stands in their place; "": no copy.
 func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
@@ -477,7 +535,8 @@ func cutOff(folder string) bool {
 func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	r.room, gone = reportsRoom, map[string]string{}
+	r.room, r.Again, gone = reportsRoom, false, map[string]string{}
+	r.outOwn()
 	for _, id := range slices.Concat(outFiles[:1], r.ids, outFiles[1:]) { // the .gitignore first, as in ownFiles
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
@@ -494,7 +553,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}
-		if older := has && mark != "" && olderReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
+		if older := has && mark != "" && OlderReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
 			if r.known == nil { // of what an ajx that was killed wrote, only the second names tell
 				r.known = map[string]bool{}
 			}
@@ -515,8 +574,12 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				continue
 			}
 			madeHere()
+			r.Again = true
 			r.say(fmt.Sprintf("NOTE older reports stood in the place of those of %s: something put them there, maybe `git checkout` in a later attempt. ajx put back what it wrote last, and moved the others to `%s`.", id, aside))
 			continue
+		}
+		if has && mark != "" && archived(copied) && Resolve(there) == there {
+			r.edited(id, there, copied)
 		}
 		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
@@ -525,7 +588,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		switch {
 		case mark == "":
 		case err == nil && made > 0:
-			back = append(back, id)
+			back, r.Again = append(back, id), true
 			if missed {
 				madeHere()
 			}
@@ -536,6 +599,29 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		}
 	}
 	return back, gone, stays
+}
+
+// edited: a page in which the person wrote is theirs. When another version stands there now, the one from before is not dropped.
+func (r *Reports) edited(id, there, copied string) {
+	var names []string
+	aside := r.aside(id)
+	for _, name := range ownFiles {
+		if is, err := os.Lstat(there + "/" + name); err == nil && !util.WroteIt(is) && editedSince(copied+"/"+name, there+"/"+name) && r.moves(copied+"/"+name, aside+"/"+name) == nil {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		r.say(fmt.Sprintf("NOTE %s of %s changed while ajx was at work: you did it, or a command such as `git checkout`. The version from before, with what you wrote in it, lies in `%s`.", InputList(names), id, aside))
+	}
+}
+
+// editedSince: the copy is a page that the person changed after ajx wrote it, and something else is there now.
+func editedSince(copied, there string) bool {
+	if ext := filepath.Ext(copied); ext != ".md" && ext != ".html" || sameBytes(copied, there) {
+		return false
+	}
+	is, _ := util.EditedPage(copied)
+	return is
 }
 
 // second gives each file in from a second name in to, where nothing has that name. The state is the last: with it all is there.

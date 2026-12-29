@@ -464,7 +464,7 @@ func unplaced(out, run, what string) M {
 func askLeft(out string, rids []string, sure any) error {
 	var asked, workers []string
 	for _, rid := range rids {
-		state := readMap(filepath.Join(out, "runs", rid, "state.json"))
+		state := readMap(runner.StateOf(out, rid))
 		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
 			asked = append(asked, rid)
 			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
@@ -567,7 +567,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 	var named, unnamed, failed, ids []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
-		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
+		left := runner.AbandonedAttempt(d, readMap(runner.StateOf(out, rid)))
 		if !left.MayRun() {
 			continue
 		}
@@ -650,7 +650,7 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch, sure
 		return nil, Errorf("run %s not found", pyRepr(runID))
 	}
 	d := filepath.Join(out, "runs", rid)
-	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() && left.Older == "" { // it would end the worker
+	if left := runner.AbandonedAttempt(d, readMap(runner.StateOf(out, rid))); left.MayRun() && left.Older == "" { // it would end the worker
 		if err := askLeft(out, []string{rid}, sure); err != nil {
 			return nil, err
 		}

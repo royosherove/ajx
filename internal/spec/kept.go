@@ -1128,6 +1128,11 @@ func (l *lostFiles) find() {
 	}
 	l.findRefs(torn)
 	for name, state := range l.before.reports {
+		if at, copied := l.place(name), l.k.have[[2]string{name, state}]; copied != "" && l.there(name) && editedSince(copied, at[0]+"/"+at[1]) {
+			l.file(name, state, at)
+			l.now.Beside = append(l.now.Beside, ProjectName(name)+" (changed)")
+			continue
+		}
 		if l.there(name) || slices.ContainsFunc(append(slices.Clone(l.before.missing), l.now.missing...), func(dir string) bool { return dir == "." || inside(name, dir) }) {
 			continue
 		} else if state == noCopy {

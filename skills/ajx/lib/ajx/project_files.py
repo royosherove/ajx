@@ -530,9 +530,10 @@ def kept_reports_of(out, all=True):
 
 
 def state_folder(out, name):
-    """The folder of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it."""
+    """The folder of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what ajx
+    wrote last holds, and it puts that back."""
     folder, copy = Path(out) / "runs" / name, Path(kept_reports.place(out)) / "runs" / name
-    return copy if not os.path.lexists(folder / "state.json") and (copy / "state.json").is_file() else folder
+    return copy if (copy / "state.json").is_file() and (not os.path.lexists(folder / "state.json") or kept_reports.older(folder, copy)) else folder
 
 
 def gone_reports(out):

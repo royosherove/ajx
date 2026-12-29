@@ -785,7 +785,13 @@ class _Lost:
                     if repo[0] != "/":
                         self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
         unread = {*self.before.missing, *self.found.missing}
+        from .kept_reports import edited_since   # it imports this module
         for name, state in self.before.reports.items():
+            copy = self.store.have.get((name, state), "")
+            if copy and self.there(name) and edited_since(copy, "/".join(self.place(name))):
+                self.file(name, state)
+                self.found.beside[name] = "changed"
+                continue
             if self.there(name) or "." in unread or any(name.startswith(f"{folder}/") for folder in unread):
                 continue
             if state == NO_COPY:

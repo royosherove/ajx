@@ -230,6 +230,7 @@ func damagedRun(path string) error {
 // start and lost its state: that is damaged evidence, as it is for `ajx run`.
 func runStateOf(d string) (util.M, error) {
 	path := filepath.Join(d, "state.json")
+	out, id := filepath.Dir(filepath.Dir(d)), filepath.Base(d)
 	for try := 0; ; try++ {
 		// List first, read second: a runner saves the state before any other
 		// file, so a folder listed with other files had its state by then.
@@ -238,6 +239,9 @@ func runStateOf(d string) (util.M, error) {
 			return nil, spec.Errorf("cannot read the run folder %s: %v", d, dirErr)
 		}
 		st, err := util.ReadJSON(path, nil)
+		if now := runner.StateOf(out, id); st != nil && now != path {
+			st, err = util.ReadJSON(now, nil)
+		}
 		if state := util.Map(st); err == nil && state != nil && util.Map(state["stages"]) != nil {
 			return state, nil
 		}
@@ -501,10 +505,11 @@ func readRun(d string) (runRow, []string, error) {
 			}
 		}
 	}
-	verify := util.ReadMap(filepath.Join(d, "verify.json"))
+	seen := filepath.Dir(runner.StateOf(out, filepath.Base(d))) // where ajx still has what it wrote last
+	verify := util.ReadMap(filepath.Join(seen, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
-		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
+		outcome = util.ReadMap(filepath.Join(seen, "run.json"))["task_outcome_verified"]
 	}
 	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {

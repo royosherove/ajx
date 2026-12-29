@@ -72,6 +72,75 @@ func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && ! grep -q succeeded " + out + "/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
 }
 
+// What ajx wrote last holds until its last word: also right after the archive stage, and while the report of all attempts is made.
+func TestWhatAjxWroteLastHoldsUntilTheEnd(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 2)
+	k.run(path, false, withArchive...)
+	k.sh("sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/*/state.json " + out + "/*.json; sed -i.b s/succeeded/failed/ " + out + "/runs/*/verify.json; rm " + out + "/*.b " + out + "/runs/*/*.b; mv " + out + " old; mkdir -p " + out)
+	comes := "cd old; find . -type f | while read f; do mkdir -p '" + out + "'/$(dirname $f); rm -f '" + out + "'/$f; cp $f '" + out + "'/$f; done"
+	run := func(when, does string) string {
+		var said []string
+		for _, id := range []string{"a-r1", "a-r2"} {
+			if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: withArchive, Log: func(line string) {
+				if said = append(said, line); strings.HasSuffix(line, when) {
+					k.sh(does)
+				}
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return strings.Join(said, "\n")
+	}
+	said := run("[a-r2] stage archive: done", comes)
+	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && ! grep -q '\"2009-' " + out + "/matrix-plan.json " + out + "/input-files.json && grep -q '\"2009-' " + out + "/replaced/*/input-files.json")
+	if !strings.Contains(said, "NOTE older files stood in the output folder: matrix-plan.json, input-files.json. ") {
+		t.Fatal(said)
+	}
+	k.sh("rm -rf " + out)
+	run("[a-r2] stage archive: done", "rm -rf "+out+"/runs")
+	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && grep -A3 '\"archive\"' " + out + "/runs/a-r2/state.json | grep -q done")
+
+	r, _ := spec.ReportsOf(out, func(line string) { said += line })
+	r.Begin()
+	if r.Look(); r.Again {
+		t.Fatal("nothing came")
+	}
+	k.sh(comes)
+	if now := StateOf(out, "a-r1"); !strings.Contains(now, "/reports/runs/a-r1/") {
+		t.Fatal(now) // what `status` and the console show meanwhile
+	}
+	k.sh("rm -r " + out + "/runs/a-r2")
+	r.Keep("a-r2") // the copy stays when nothing is there
+	if r.End(); !r.Again {
+		t.Fatal("not seen")
+	}
+	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && ! grep -q '\"2009-' " + out + "/input-files.json && test ! -e state/ajx/kept/*/reports")
+}
+
+// A person writes in a page of a report that git tracks, and a command types `git checkout .`.
+func TestNotesInAReportAreNotDropped(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && cp p1 p2 && mv p2 '"+out+"/runs/a-r1/asks.md'; touch n", 2)
+	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{"a-r1"}, Stages: withArchive, Log: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WritePage(k.root+"/p1", "asks"); err != nil {
+		t.Fatal(err)
+	}
+	k.sh("cp p1 " + out + "/runs/a-r1/asks.md; echo my note >> " + out + "/runs/a-r1/asks.md")
+	var said string
+	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{"a-r2"}, Stages: withArchive, Log: func(line string) { said += line + "\n" }}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(said, "NOTE asks.md of a-r1 changed while ajx was at work") != 1 {
+		t.Fatal(said)
+	}
+	k.sh("grep -q 'my note' " + out + "/replaced/a-r1-*/asks.md")
+}
+
 // The same while an attempt is at work, in each stage: what it reads and what stays is its own.
 func TestOtherReportsInThePlaceOfAnAttemptAtWork(t *testing.T) {
 	for _, stage := range []string{"worker", "check", "cleanup"} {

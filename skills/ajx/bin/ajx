@@ -1688,8 +1688,9 @@ def cmd_status(args):
         elsewhere = elsewhere or bool(copied and container)
         if container and not copied:
             cleanup.append(f"{d.name}: {container}")
-        verify = read_json(d / "verify.json", {})
-        verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
+        seen = project_files.state_folder(out, d.name)   # where ajx still has what it wrote last
+        verify = read_json(seen / "verify.json", {})
+        verified = verify.get("outcome") or read_json(seen / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         elif envcheck.task_outcome(verified, st) == "check_cut":
@@ -1892,6 +1893,8 @@ def _run_state(run_dir):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
         try:
             st = read_json(path)
+            if st is not None:
+                st = read_json(project_files.state_folder(out, run.name) / "state.json")
         except (OSError, ValueError, RecursionError):
             raise damaged from None
         if isinstance(st, dict) and isinstance(st.get("stages"), dict):
