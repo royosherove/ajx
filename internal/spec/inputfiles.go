@@ -892,7 +892,7 @@ func CheckInputs(sp M) *InputCheck {
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times, isOutput, printed)
+			c.compareFiles(sp, r, base, fixture, own, times, isOutput, printed)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -1123,7 +1123,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
+func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -1172,6 +1172,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 	}
 	said := util.Strings(c.Record["doctor_said"])
+	older := olderRule(sp, r.path)
 	recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
 	if c.differ == nil {
 		c.differ = M{}
@@ -1249,7 +1250,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case (!there || !then && recorded.After(changedAt(f.info))) && nowLeftOut(path, r.path): // an older ajx took other reports for starting files
+		case (!there || !then && recorded.After(changedAt(f.info))) && older(path, there): // an older ajx took other reports for starting files
 			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue

@@ -60,7 +60,7 @@ func TestWhoseReports(t *testing.T) {
 	}
 
 	// The task is about these reports: the trial lies elsewhere and names the folder itself.
-	if FixtureLeavesOut(M{"path": top + "/t/trial.toml", "task": M{"fixture_dir": repo + "/cleaned-mv"}, "trial": sp["trial"]})(repo + "/cleaned-mv/runs/a-r1") {
+	if FixtureLeavesOut(M{"path": top + "/t/trial.toml", "task": M{"fixture_dir": repo + "/docs/results"}, "trial": sp["trial"]})(repo + "/docs/results/runs/a-r1") {
 		t.Error("the person's choice was left out")
 	}
 }
@@ -69,8 +69,8 @@ func TestWhoseReports(t *testing.T) {
 func TestAnUpdateOfAjxChangesNoStartingFiles(t *testing.T) {
 	top := Resolve(t.TempDir())
 	repo, out := top+"/repo", top+"/out"
-	laidOut(t, repo, map[string]string{"a.txt": "a", "old/runs/a-r1/state.json": `{"stages": {"archive": {}}}`, "old/runs/exp/own.csv": "own"})
-	for _, args := range []string{"init -q", "add -f old/runs/exp"} {
+	laidOut(t, repo, map[string]string{"a.txt": "a", "old/runs/a-r1/state.json": `{"stages": {"archive": {}}}`, "old/runs/exp/own.csv": "own", "old/note.txt": "own", "old/runs/exp-r1/run.json": "{}"})
+	for _, args := range []string{"init -q", "add -f old/runs/exp old/runs/exp-r1"} {
 		if said, err := exec.Command("git", append([]string{"-C", repo}, strings.Fields(args)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %s", args, said)
 		}
@@ -78,11 +78,11 @@ func TestAnUpdateOfAjxChangesNoStartingFiles(t *testing.T) {
 	laidOut(t, top, map[string]string{"t/trial.toml": "", "out/runs/a-r1/state.json": "{}"})
 	sp := M{"path": top + "/t/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": out, "workspace_root": top + "/ws"}, "cells": []any{}}
 	record := func(at time.Time) []string {
-		laidOut(t, out, map[string]string{InputsFile: `{"recorded_at": "` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `", "ajx_files": [], "files": {"trial": {}, "fixture": {"a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x"}}}`})
+		laidOut(t, out, map[string]string{InputsFile: `{"recorded_at": "` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `", "ajx_files": [], "files": {"trial": {}, "fixture": {"a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x", "old/note.txt": "x"}}}`})
 		return CheckInputs(sp).Changed
 	}
-	if got := record(time.Now().Add(time.Minute)); len(got) != 1 || !strings.Contains(got[0], "old/runs/exp/other (gone") {
-		t.Errorf("only what is gone counts: %q", got)
+	if got := record(time.Now().Add(time.Minute)); len(got) != 3 || !strings.Contains(got[0], "old/note.txt (gone") || !strings.Contains(got[1], "old/runs/exp/other (gone") || !strings.Contains(got[2], "old/runs/exp/own.csv (new") {
+		t.Errorf("the reports and exp-r1 are no change, the person's own files are: %q", got)
 	}
 	if got := record(time.Now().Add(-time.Hour)); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "own.csv (new") }) {
 		t.Errorf("a file that came later is new: %q", got)

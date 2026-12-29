@@ -35,7 +35,14 @@
   "reports/three/run.json": "{}",
   "reports/three/setup.json": "{}",
   "reports/three/report.html": "own",
-  "reports/three/scores.csv": "own"
+  "reports/three/scores.csv": "own",
+  "ci-out/matrix-plan.json": "{\"trial_file\": \"$OLD/trials/c/trial.toml\", \"output_dir\": \"$OLD/ci-out\"}",
+  "ci-out/runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
+  "reports/session/events.jsonl": "{\"tool_use_id\": 1}",
+  "reports/session/asks.md": "# Asks: mine",
+  "reports/runs/exp4/state.json": "",
+  "reports/runs/exp4/n.csv": "own",
+  "parts/runs/a-r1/verify.json": "{\"checks_with_auth_errors\": []}"
  },
  "elsewhere": {
   "runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
@@ -80,13 +87,19 @@
   "reports/runs/a-r7": true,
   "reports/bert-r1/scores.csv": false,
   "reports/bert-r1/run.json": false,
-  "reports/three/report.html": false
+  "reports/three/report.html": false,
+  "ci-out/runs": true,
+  "reports/session/events.jsonl": false,
+  "reports/runs/exp4/n.csv": false,
+  "parts/runs/a-r1/verify.json": false,
+  "ci-out": true
  },
  "named": [
   "$ELSE/",
+  "cleaned-mv/runs/",
   "cleaned/note.txt",
   "example/",
   "old-runs/a-r1/"
  ],
- "old": "docs/noplan/"
+ "old": "docs/noplan/, docs/results/, parts/"
 }

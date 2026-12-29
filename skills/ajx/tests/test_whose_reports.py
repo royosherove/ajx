@@ -59,16 +59,16 @@ class WhoseReportsTests(unittest.TestCase):
         self.assertIn("example/verify.json", marks)
         self.assertIn("cleaned/own.txt", marks)
         # The task is about these reports: the trial lies elsewhere and names the folder itself.
-        chosen = {**spec, "path": f"{top}/t/trial.toml", "task": {"fixture_dir": f"{repo}/cleaned-mv"}}
-        self.assertEqual(specmod.fixture_leaves_out(chosen)(f"{repo}/cleaned-mv/runs", ["a-r1"]), [])
+        chosen = {**spec, "path": f"{top}/t/trial.toml", "task": {"fixture_dir": f"{repo}/docs/results"}}
+        self.assertEqual(specmod.fixture_leaves_out(chosen)(f"{repo}/docs/results/runs", ["a-r1"]), [])
 
     def test_an_update_of_ajx_changes_no_starting_files(self):
         """An older ajx took the reports of another trial for starting files. That they are left out now, or the person's folder is
         not, is no change of theirs."""
         top, repo = self.top, self.repo
-        laid_out(repo, {"a.txt": "a", "old/runs/a-r1/state.json": '{"stages": {"archive": {}}}', "old/runs/exp/own.csv": "own"})
+        laid_out(repo, {"a.txt": "a", "old/runs/a-r1/state.json": '{"stages": {"archive": {}}}', "old/runs/exp/own.csv": "own", "old/note.txt": "own", "old/runs/exp-r1/run.json": "{}"})
         git(repo, "init", "-q")
-        git(repo, "add", "-f", "old/runs/exp")
+        git(repo, "add", "-f", "old/runs/exp", "old/runs/exp-r1")
         laid_out(top, {"t/trial.toml": "", "out/runs/a-r1/state.json": "{}"})
         spec = {"path": f"{top}/t/trial.toml", "task": {"fixture_dir": str(repo)}, "cells": [], "reporter": {"harness": "claude-code"}, "sha256": "",
                 "trial": {"output_dir": f"{top}/out", "workspace_root": f"{top}/ws", "order_seed": 0, "repetitions": 1}}
@@ -77,10 +77,12 @@ class WhoseReportsTests(unittest.TestCase):
             (top / "out" / inputfiles.INPUTS_FILE).write_text(json.dumps({
                 "recorded_at": datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ajx_files": [],
                 "files": {"trial": {}, "fixture": {
-                    "a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x"}}}))
+                    "a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x", "old/note.txt": "x"}}}))
             return inputfiles.check(spec).changed
-        only, = changed(time.time() + 60)
-        self.assertIn("old/runs/exp/other (gone", only)
+        note, other, own = changed(time.time() + 60)   # the reports and exp-r1 are no change, the person's own files are
+        self.assertIn("old/note.txt (gone", note)
+        self.assertIn("old/runs/exp/other (gone", other)
+        self.assertIn("old/runs/exp/own.csv (new", own)
         self.assertTrue(any("own.csv (new" in name for name in changed(time.time() - 3600)))
 
 
