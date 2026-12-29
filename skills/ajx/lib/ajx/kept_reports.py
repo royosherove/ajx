@@ -330,10 +330,9 @@ class Reports:
                 older = has and mark and _older(there, copy) and os.path.realpath(there) == there
                 if older and not _archived(copy):
                     self.known.add(name)   # of what an ajx that was killed wrote, only the second names tell
-                    self._own(name)
+                    self._own(name)   # what is not there at all comes back below
                     _made_here(there)
-                    continue
-                if older:
+                elif older:
                     aside = self._aside(name)   # nobody's file is written over
                     try:
                         self._moves(there, aside)

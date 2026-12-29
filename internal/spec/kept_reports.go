@@ -442,9 +442,8 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				r.known = map[string]bool{}
 			}
 			r.known[id] = true
-			r.own(id)
+			r.own(id) // what is not there at all comes back below
 			madeHere()
-			continue
 		} else if older {
 			aside := r.aside(id) // nobody's file is written over
 			if err = r.moves(there, aside); err == nil {
