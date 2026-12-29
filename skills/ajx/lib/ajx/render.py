@@ -21,7 +21,7 @@ from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite,
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
                    write_page, write_text)
 
 page = report_ui.page
@@ -1156,6 +1156,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     found = _foreign_pages(out)
     if found:
         raise ForeignFileError(found)
+    if note := own_output(out):   # `ajx report` before the first run makes the folder
+        log(note)
     write_json(out / "matrix.json", matrix)
 
     md = [f"# AJX matrix: {spec['trial']['product']} / {spec['trial']['id']}", "",

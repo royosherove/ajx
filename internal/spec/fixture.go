@@ -398,12 +398,19 @@ func special(path string) string {
 }
 
 // LeftOutNotes is one line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to,
-// and hookNotes.
+// and hookNotes. First util.TakenByGit.
 func LeftOutNotes(sp M) (notes []string) {
+	var attempts []string
+	for _, cell := range util.Maps(sp["cells"]) {
+		attempts = append(attempts, "runs/"+util.S(cell["id"])+"-r999")
+	}
+	if taken := util.TakenByGit(util.S(util.Get(sp, "trial", "output_dir")), attempts); taken != "" {
+		notes = append(notes, taken)
+	}
 	var found, own []string
 	_, shared, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) })
 	if err != nil {
-		return nil // said elsewhere, and nothing is copied
+		return notes // said elsewhere, and nothing is copied
 	}
 	if len(found) > 0 {
 		notes = append(notes, "the workspace gets a copy of files and folders only, so these of your starting files are not in it: "+InputList(found))

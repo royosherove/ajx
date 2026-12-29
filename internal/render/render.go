@@ -1968,6 +1968,11 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if found := foreignPages(out); len(found) > 0 {
 		return nil, &ForeignError{found}
 	}
+	if note, err := util.OwnOutput(out); err != nil { // `ajx report` before the first run makes the folder
+		return nil, err
+	} else if note != "" {
+		log(note)
+	}
 	if err := pyfmt.WriteJSON(filepath.Join(out, "matrix.json"), matrix); err != nil {
 		return nil, err
 	}
