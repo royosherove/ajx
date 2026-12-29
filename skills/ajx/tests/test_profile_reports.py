@@ -226,6 +226,22 @@ class ProfileReportsTest(unittest.TestCase):
         self.matrix()
         self.assertIn("- harness_versions: unknown unknown\n", (self.out / "matrix.md").read_text())
 
+    def test_matrix_cannot_tell_a_version_that_is_kept_in_part(self):
+        held, whole = "2.1.4 (the rest is not kept)", "2.1.4 (Claude Code)"
+        self.make_run()
+        for versions, told in (((held,), False), ((whole, whole), False), ((whole, held), True), ((whole, "not kept: this attempt"), True)):   # one run alone has nothing to be compared with
+            if len(versions) == 2 and not (self.out / "runs" / "sample-r2").exists():
+                self.make_run(rep=2)
+            for rep, version in enumerate(versions, 1):
+                path = self.out / "runs" / f"sample-r{rep}" / "run.json"
+                run = read_json(path)
+                run["agent"]["harness_version"] = version
+                write_json(path, run)
+            self.matrix()
+            with self.subTest(versions=versions):
+                self.assertEqual("harness_versions_note: For some run only a part of the harness version is on record" in (self.out / "matrix.md").read_text(), told)
+                self.assertEqual("<dt>harness versions note</dt>" in (self.out / "index.html").read_text(), told)
+
     def test_actual_report_and_declared_plan_remain_distinct(self):
         actual, manifest = environment("resolved-local"), configuration()
         plan = {"profile_id": "requested-local", "backend": "local", "ownership": "borrowed",

@@ -264,7 +264,10 @@ not copied, so they are not part of the plan and do not count toward its limit o
   worker already stopped. It never runs a finished or stopped attempt again.
 - **Run again.** Once attempts exist, **Run again here** adds one new attempt for each worker in the
   same folder with the same settings, so the results compare directly. It starts only those: attempts
-  that were left before stay left, and **Resume** starts them. **Run again in a fresh folder** points
+  that were left before stay left, and **Resume** starts them. The new attempt takes the first number above
+  your plan that is free for every worker, also one whose attempt you deleted or that never began. When
+  only some workers have that number free, a higher one is used, and the plan then holds the numbers in between
+  too: the page and the command say before your yes what the next Resume, `ajx run` or `ajx ci` starts for that. **Run again in a fresh folder** points
   `trial.output_dir` at a new, empty folder and starts the attempts you planned; the ones Run again
   added to the old folder are not repeated. Both check readiness first. When the check fails or needs
   your acceptance, nothing starts and `trial.toml` is not touched: it is changed only when the run starts.
@@ -453,7 +456,8 @@ Tell the user what needs their decision, and that you cannot see the page live. 
   launches. It refuses a plan that changed after the user saw it, and a quote without words
   (`--quote ""`): exit code 2, nothing started.
 - **Name the number of agents before you ask.** `since` lists the attempts that `console start` starts
-  a worker for in `output.to_start`, and those of `console again` in `output.run_again`. Each is paid
+  a worker for in `output.to_start`, and those of `console again` in `output.run_again`. When its `later`
+  is not empty, tell the user that too: it says what a later run starts because of `--same-folder`. Each is paid
   work, and so are the up to three model calls for each report. `output.start_calls` counts every model
   call that `console start` can make now, `text` in words, also when no agent starts and only a report
   is finished, after a stop or after AJX was killed. Name that number too.
@@ -489,7 +493,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `messages_for_agent` | The user's messages you have not answered with a `--reply-to` note |
 | `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the trial file has an error, a run is in progress or its runner died, the output folder's lock is another machine's or cannot be used, the output folder blocks a start, the plan is too large to fingerprint). At most ten warnings or problems are quoted, each clipped. Tell the user these reasons; do not call the trial ready. Not every reason stops a start: the user can still start when the only reasons are a setup that is not checked or failed its last check (a start checks it again first), warnings, or no success check. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready. `runs_as_you` names the trial's commands that can reach the user's own database, server or account (empty: none): show it before they start |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
-| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), the model calls it makes at most (`start_calls`: `workers`, `reports`, `compares` and `text`; `null` when a start is refused), those `console again` would start (`run_again`: `same_folder`, `fresh_folder`), and a model call that a killed ajx left at work and that blocks no start (`left_call`, with the command that ends it; else `null`); `unsure`: what changed or can have changed since the attempts were made, in words |
+| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), the model calls it makes at most (`start_calls`: `workers`, `reports`, `compares` and `text`; `null` when a start is refused), those `console again` would start (`run_again`: `same_folder`, `fresh_folder`, and `later`, in words: what a later run starts because of `same_folder`, or `""`), and a model call that a killed ajx left at work and that blocks no start (`left_call`, with the command that ends it; else `null`); `unsure`: what changed or can have changed since the attempts were made, in words |
 | `own_files` | What the user has to hear first: files in their own folder that an attempt changed or removed and that are not as before, also from an earlier output folder; and attempts whose reports are gone, in the words of `ajx status`, with the command that brings back what is gone. Empty when all is back |
 | `left_cleanups` | Earlier output folders that a restart or a fresh folder left with a cleanup that is not confirmed: `dir`, and for each attempt its `id`, `why`, the step that comes `first` (or `""`) and the `command` that goes on with it. Tell the user; empty when there is none |
 | `console` | Whether the server is running, and its `url` and `results_url` |

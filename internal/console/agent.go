@@ -149,9 +149,13 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		}
 		switch kind {
 		case "complete":
+			later := util.S(util.Get(output, "run_again", "later"))
+			if later != "" {
+				later = ". Tell them this of `--same-folder` too: " + later
+			}
 			doNot = append(doNot, fmt.Sprintf("start again: every planned attempt finished. To run it again, use `ajx console again %s "+
 				"--same-folder` (starts %s) or `--fresh-folder` (starts %s), with the user's approval of that number", where,
-				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder")))))
+				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder"))))+later)
 		case "changed":
 			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
 		case "worker", "left_worker":

@@ -60,5 +60,22 @@
 {"command": "cat a.txt", "output": "mount -o username=bob,password=-tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.txt", "output": "Login: `bob` / `tigermoon`", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.txt", "output": "User: bob (password `tigermoon`)", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
-{"command": "cat a.txt", "output": "password = os.getenv(\"PW\") or \"l’été\"\npassword: tiger£moon", "prose": "I typed l’été, then tiger£moon", "gone": [], "named": ["tiger£moon", "tiger", "moon", "l’été"]}
+{"command": "cat a.txt", "output": "password = os.getenv(\"PW\") or \"l’été\"\npassword: tiger£moon", "prose": "I typed l’été, then tiger£moon", "gone": [], "named": ["tiger£moon", "tiger", "moon", "l’été"]},
+{"command": "cat .env; printf 'admin\\ntigermoon\\n' | npx acme setup", "output": "DB_PASSWORD=tigermoon\nrefused", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env; echo -e \"admin\\r\\ntigermoon\\tx\"", "output": "DB_PASSWORD=tigermoon\nrefused", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env; acme connect -u admin -ptigermoon", "output": "DB_PASSWORD=tigermoon\nrefused", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env", "output": "DB_PASSWORD=tigermoon", "prose": "The page asks for /in/%0Atigermoon%0A and stops", "gone": [], "named": ["%0Atigermoon%0A", "tigermoon"]},
+{"command": "cat .env; docker logs app", "output": "DB_PASSWORD=tigermoon\n{\"level\":\"debug\",\"stdin\":\"admin\\ntigermoon\\n\"}", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env; docker logs app", "output": "DB_PASSWORD=tigermoon\n{\"log\":\"typed \\u001b[1;32mtigermoon\\u001b[0m\"}", "prose": "It was refused", "gone": [], "named": ["tigermoon", "32mtigermoon"]},
+{"command": "cat .env; acme login", "output": "DB_PASSWORD=tigermoon\ntyped: tigermoonError: refused", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env; printf 'admin\\nfalcon\\n' | npx acme setup", "output": "DB_PASSWORD=falcon\nrefused", "prose": "It was refused", "gone": [], "named": ["falcon"]},
+{"command": "cat .env; echo -e \"admin\\r\\nfalcon\\tx\"", "output": "DB_PASSWORD=falcon\nrefused", "prose": "It was refused", "gone": [], "named": ["falcon"]},
+{"command": "cat .env; acme connect -u admin -pfalcon", "output": "DB_PASSWORD=falcon\nrefused", "prose": "It was refused", "gone": [], "named": ["falcon"]},
+{"command": "cat .env", "output": "DB_PASSWORD=falcon", "prose": "The page asks for /in/%0Afalcon%0A and stops", "gone": [], "named": ["%0Afalcon%0A", "falcon"]},
+{"command": "cat .env; docker logs app", "output": "DB_PASSWORD=falcon\n{\"level\":\"debug\",\"stdin\":\"admin\\nfalcon\\n\"}", "prose": "It was refused", "gone": [], "named": ["falcon"]},
+{"command": "cat .env; docker logs app", "output": "DB_PASSWORD=falcon\n{\"log\":\"typed \\u001b[1;32mfalcon\\u001b[0m\"}", "prose": "It was refused", "gone": [], "named": ["falcon", "32mfalcon"]},
+{"command": "cat .env; acme login", "output": "DB_PASSWORD=falcon\ntyped: falconError: refused", "prose": "It was refused", "gone": [], "named": ["falcon"]},
+{"command": "cat .env; acme login", "output": "DB_PASSWORD=tigermoon\nadmintigermoon was refused", "prose": "It was refused", "gone": [], "named": ["tigermoon"]},
+{"command": "cat .env", "output": "DB_PASSWORD=falcon", "prose": "The falcons, a gyrfalcon and re-gyrfalcon", "gone": [], "named": []},
+{"command": "cat .env; acme start", "output": "DB_PASSWORD=tart\nDB_PASSWORD=postgres", "prose": "It did start and --restart; postgresql was up", "gone": [], "named": []}
 ]

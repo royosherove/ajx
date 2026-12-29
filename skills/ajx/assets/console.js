@@ -471,6 +471,7 @@
   const toStart = (s) => s.output.to_start || s.output.unstarted || [];
   // The same, once the run that works now is stopped.
   const afterStop = (s) => s.runs.filter((r) => r.planned && r.after_stop).map((r) => r.id);
+  const againLater = (s) => ((s.output.run_again || {}).later || "").replace(/`/g, "");
   const againIds = (s, where) => (s.output.run_again || {})[where] || [];
   // Attempts whose worker ended, or was cut, before the report was written: a start finishes that.
   const owedReports = (s) => (s.runs || []).filter((r) => r.planned && r.started && !r.complete && !r.to_start && !r.never_ran).map((r) => r.id);
@@ -1074,11 +1075,11 @@
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
-    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), starts: mode === "same-folder" ? same : fresh, accept_warnings: ui.acceptWarnings }, msg);
+    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), starts: mode === "same-folder" ? same : fresh, later: mode === "same-folder" ? (out.run_again || {}).later : undefined, accept_warnings: ui.acceptWarnings }, msg);
     const full = Boolean(s.output.run_again) && !same.length;
     const each = same.length > 1 ? ", one new attempt for each worker" : "";
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
-    const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
+    const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText, againLater(s),
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
     const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || r.cleanup_left || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
     const freshAsks = ["Run again in a new, empty output folder?", (s.own_files || []).some((part) => part.kept) ? "Files of yours are not as they were before an attempt. The new attempt gets your folder as it is now. To bring them back first, press Cancel: this page says how." : "", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
@@ -1086,7 +1087,7 @@
     return h("div", { class: "againbox" },
       h("h3", { text: "Run again" }),
       h("p", { class: "small", style: "margin:0 0 8px", "data-key": "again-says" }, s.output.run_again
-        ? [h("b", { text: "Here" }), ` starts ${agentsText(same)}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. ${leftText} The setup is checked first. Earlier attempts stay as they are.`]
+        ? [h("b", { text: "Here" }), ` starts ${agentsText(same)}. ${againLater(s) && `${againLater(s)} `}`, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. ${leftText} The setup is checked first. Earlier attempts stay as they are.`]
         : "This console was started by another version of AJX. Close it and open it again to run again from here."),
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: changed || blocked || full || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked || full ? "1" : null,
@@ -3703,7 +3704,7 @@
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
           + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
-          : ` starts ${agentsText(here)}${left.length ? `: the new attempt, and ${left.length} with no worker yet (${someIds(left)})` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. `
+          : ` starts ${agentsText(here)}${left.length ? `: the new attempt, and ${left.length} with no worker yet (${someIds(left)})` : ""}. ${againLater(s) && `${againLater(s)} `}`, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. `
           + callsPer(s)),
         s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current && s.readiness.status === "not_ready" ? "The last setup check of this plan did not pass." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
@@ -3714,7 +3715,7 @@
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, starts: here, later: (s.output.run_again || {}).later, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox row spread", "data-key": "restarting" },
