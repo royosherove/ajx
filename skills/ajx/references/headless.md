@@ -67,8 +67,9 @@ AJX did not write, such as another tool's `index.html` or `junit.xml` in a share
 its own files by their content. A new report replaces its pages; one that you
 changed, such as `asks.md` or `matrix.md` with your notes, is kept beside the new
 one as `asks.earlier.md` (the next one as `asks.earlier-2.md`), and standard error says so. So is a page of an older AJX
-when the new one differs. That holds for `digest.md`, `digest.narrator.md`, `journey.md`, the two `*.prompt.md` and `final-message.txt` of an attempt too.
-Not for `ci-summary.md`, `ci-doctor.txt`, `junit.xml`, the JSON files and what the programs printed: each is written anew, so keep your notes elsewhere. `ajx doctor` says this before a start, for the trial's own output
+when the new one differs. That holds for `digest.md`, `digest.narrator.md`, `journey.md`, the two `*.prompt.md` and `final-message.txt` of an attempt too,
+and for `ci-summary.md` and `ci-doctor.txt` of `ajx ci`.
+Not for `junit.xml`, the JSON files and what the programs printed: each is written anew, so keep your notes elsewhere. `ajx doctor` says this before a start, for the trial's own output
 folder; `ajx ci` checks its `--output` and its result files itself.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
 Keep the complete output directory as a CI artifact even when execution fails (it holds no file that git
