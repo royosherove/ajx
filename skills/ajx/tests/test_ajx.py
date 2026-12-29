@@ -1439,6 +1439,13 @@ class ReviewRegressionTest(unittest.TestCase):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(cli.main(["validate", str(trial)]), 0)
                 self.assertEqual(output.getvalue().count("max_budget_usd"), count, output.getvalue())
+            plugin = demo / "plugins" / "console_demo.py"  # edited, it can start an agent that costs money
+            plugin.write_text(plugin.read_text() + "# mine\n")
+            trial.write_text(capped)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["validate", str(trial)]), 0)
+            self.assertIn("WARNING ajx cannot tell whether console-demo enforces max_budget_usd", output.getvalue())
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
