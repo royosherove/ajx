@@ -443,7 +443,8 @@ puts a `.gitignore` into the folders it makes itself, and `git add .` takes
 nothing out of them: the output folder and the console's `.ajx-console`. When the
 output folder was there before AJX, AJX adds none to it. The attempts
 (`runs/<run_id>`), `synthesis` and `share` in it get one each, which comes back first when a command of the trial deletes the reports; the pages beside
-them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git. An
+them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git,
+and they can quote what the agent said: read them before you commit them. An
 `ajx-reports` folder counts as made by AJX.
 
 To commit reports, delete the last line (`*`) of that `.gitignore` and keep the
