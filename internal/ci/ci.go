@@ -437,7 +437,7 @@ func (s *Session) run(ctx context.Context) int {
 	s.result["reasons"] = []any{reason("incomplete", SevInconclusive,
 		"the evaluation has not finished; this file is replaced when it does", nil)}
 	doctorKey := s.pageKey(DoctorFile)
-	doctorSums := s.pages[doctorKey]
+	doctorSums := s.pagesLocked()[doctorKey]
 	delete(s.pages, doctorKey) // it is written before the next result: a kill in between must not make it a changed one
 	if err := s.writeLocked(ExitInvalid); err != nil {
 		s.done = true

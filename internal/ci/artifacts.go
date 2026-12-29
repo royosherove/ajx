@@ -90,11 +90,19 @@ func (s *Session) pageKey(name string) string {
 	return path
 }
 
+// pagesLocked are the digests of what ajx ci wrote last: first those that the last evaluation left in its result.
+func (s *Session) pagesLocked() util.M {
+	if s.pages == nil {
+		s.pages = util.MapOr(util.ReadMap(s.paths.result)["pages"])
+	}
+	return s.pages
+}
+
 // keepLocked moves a text file of ajx ci aside when it is not as ajx wrote it last, before text replaces it, and notes both digests:
 // ajx can be killed in between. The digests stand in the result (`pages`), for the bytes of the summary are those of the job page.
 func (s *Session) keepLocked(name, text string, own func([]byte) bool) error {
 	path, key := filepath.Join(s.paths.out, name), s.pageKey(name)
-	sums, now := util.List(s.pages[key]), []any{util.Sha256Bytes([]byte(text))}
+	sums, now := util.List(s.pagesLocked()[key]), []any{util.Sha256Bytes([]byte(text))}
 	if old, err := os.ReadFile(path); err == nil && !render.Foreign(path, own) && strings.TrimSpace(string(old)) != "" {
 		sum := any(util.Sha256Bytes(old))
 		if sum == now[0] || slices.Contains(sums, sum) {
