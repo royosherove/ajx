@@ -148,6 +148,40 @@ def warnings(spec):
     return out + _shared_repositories(spec, links)
 
 
+# The hooks that can refuse a commit, and how a script or a Python program asks for its real place.
+# shortcut: a hook that asks in another way, or that starts a program which asks, is not seen; so is a single hook that is a link.
+_COMMIT_HOOK = re.compile("pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg")
+_REAL_PLACE = re.compile(r"\b(?:readlink|realpath)\b|\b(?:pwd|cd) -P\b|\.resolve\(", re.A)
+
+
+def hook_notes(spec):
+    """Tell of a worktree whose main clone has its hooks folder as a link into the project's own files (.git/hooks -> ../.githooks).
+    The workspace has a copy of that folder in .git/hooks. A link to its own .githooks would be no cure: the hooks would come and
+    go with the branch, and what a tool installs would land among the tracked files."""
+    links, out = _LinksOut(spec), []
+    for name, top in links.repos:
+        gitdir, real = git_dir_of(top), os.path.realpath(top)
+        common = _git_common(gitdir) if gitdir else ""
+        link = f"{common}/hooks"
+        if not os.path.isfile(f"{top}/.git") or not gitdir or common == gitdir or _inside(common, links.fixture) or not os.path.islink(link):
+            continue
+        place = os.path.realpath(link)
+        what, rel = hooks_in(place, gitdir, links.fixture)
+        rel = (rel if what == "checkout" else place[len(real):] if _inside(place, real) else "").lstrip("/")
+        asks_place = [hook for hook in _entries(place) if _COMMIT_HOOK.fullmatch(hook) and os.access(f"{place}/{hook}", os.X_OK) and _REAL_PLACE.search(small_text(f"{place}/{hook}"))]
+        # The second: a shell takes the hook that git then starts for an option, so there is no way out to name.
+        if not rel or rel[0] == "-" or not asks_place or ask_git(top, None, "", "config", "-z", "--get", "core.hooksPath")[0]:
+            continue
+        git = f"git -C {shlex.quote(name)}" if name else "git"
+        way = f"./{rel}" if rel[0] == "~" else rel   # else git takes it for a home folder
+        now = "" if os.path.isdir(f"{top}/{rel}") else ", as in your project now"
+        out.append(f"this git worktree shares the hooks of its main repository, and {link} is a link to {os.readlink(link)}. The workspace has a copy of that folder "
+                   f"in .git/hooks. A hook that looks for its real place ({', '.join(asks_place)}) can miss its files there and refuse commits, so right work can read failed. To avoid that, type "
+                   f"`{git} config core.hooksPath {shlex.quote(way)}` in your project. That setting counts for the main repository and all its worktrees, for they share one git config: "
+                   f"each then runs the hooks of its own {rel} with its own files, and none where it has no such folder{now}. Try a commit after it; `{git} config --unset core.hooksPath` takes it back")
+    return out
+
+
 # A [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
 _MADE_OWN = {".jj": re.compile(r"""\brm\s[^;&|\n]*\.jj(?:/repo)?/?(?:["'\s;&|]|\Z)""", re.A),
              ".hg": re.compile(r"""\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg/?(?:["'\s;&|]|\Z)""", re.A)}

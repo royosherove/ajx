@@ -1943,13 +1943,14 @@ def _special(path):
 
 
 def left_out_notes(spec):
-    """One line for the starting files that no copy can hold, and one for the person's own files in a folder that ajx writes to."""
+    """One line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to, and
+    outside_links.hook_notes."""
     found, shared = [], {}
     try:
         fixture_filter(spec, special=found, shared=shared)
     except SpecError:
         return []   # said elsewhere, and nothing is copied
-    from . import inputfiles, project_files   # they import this module
+    from . import inputfiles, outside_links, project_files   # they import this module
     notes = [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {inputfiles.listing(found)}"] if found else []
     fixture, workspaces, own = os.path.realpath(spec["task"].get("fixture_dir") or "/"), _own_folders(spec)[3], set()
     for root, brought in shared.items():
@@ -1965,7 +1966,7 @@ def left_out_notes(spec):
     if own:
         notes.append("where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "
                      f"{inputfiles.listing(sorted(own, key=os.fsencode))}. If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
-    return notes
+    return notes + outside_links.hook_notes(spec)
 
 
 def fixture_filter(spec, dst=None, special=None, shared=None):

@@ -37,6 +37,9 @@ class OutsideLinksTests(unittest.TestCase):
                 self.assertEqual(len(warned), len(case["warn"]), warned)
                 for text, want in zip(warned, case["warn"]):
                     self.assertIn(want, text)
+                told = specmod.left_out_notes(self.spec)
+                self.assertEqual(len(told), bool(case.get("hooks")), told)
+                self.assertIn(case.get("hooks", ""), "".join(told))
                 outcome, notes = self.verdict()
                 self.assertEqual((outcome, bool(notes)), (case["outcome"], bool(case["note"])), notes)
                 self.assertIn(case["note"], notes)
