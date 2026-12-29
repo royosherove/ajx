@@ -434,11 +434,13 @@ func (r *Run) heldDocker(names string) M {
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
 }
 
-// workerSaid: the name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's.
-func (r *Run) workerSaid(name string) bool {
-	said := regexp.MustCompile(`(^|\\[nrt]|[^\w.-])` + regexp.QuoteMeta(name) + `([^\w.-]|$)`)
+// workerMade: the record of the worker of this attempt has a command that makes a volume or network of this name, or compose's word that it did. A
+// list that the worker read says nothing: a person's stand there too.
+func (r *Run) workerMade(name string) bool {
+	word := regexp.QuoteMeta(name)
+	made := regexp.MustCompile(`(?:\bcreate|\s-v|--volume|--mount)\b(?:[^\n"\\;|&]{0,200}[^\w.\n"\\;|&-])` + word + `(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+` + word + `[ \\"]+Creat`)
 	for _, file := range []string{"execute.raw.jsonl", "execute.stderr.txt"} {
-		if text, _ := os.ReadFile(filepath.Join(r.RunDir, file)); bytes.Contains(text, []byte(name)) && said.Match(text) { // the pattern alone takes seconds
+		if text, _ := os.ReadFile(filepath.Join(r.RunDir, file)); bytes.Contains(text, []byte(name)) && made.Match(text) { // the pattern alone takes seconds
 			return true
 		}
 	}
@@ -604,7 +606,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			ours[key] = true
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
-		if byWorker && notIts[key] && !theirs[key] && !others && (slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || r.workerSaid(name)) {
+		if byWorker && notIts[key] && !theirs[key] && !others && (slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || r.workerMade(name)) {
 			return // another attempt began while it was there, and met it
 		}
 		// An attempt made it. A volume that was there without a container the person can have used since.

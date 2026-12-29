@@ -235,12 +235,14 @@ def after(run):
         _look(run)
 
 
-def _worker_said(run, name):
-    """The name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's."""
-    said = re.compile(rb"(^|\\[nrt]|[^\w.-])" + re.escape(name.encode()) + rb"([^\w.-]|$)")
+def _worker_made(run, name):
+    """The record of the worker of this attempt has a command that makes a volume or network of this name, or compose's word that it did. A list that the
+    worker read says nothing: a person's stand there too."""
+    word = re.escape(name).encode()
+    made = re.compile(rb'(?:\bcreate|\s-v|--volume|--mount)\b(?:[^\n"\\;|&]{0,200}[^\w.\n"\\;|&-])' + word + rb'(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+' + word + rb'[ \\"]+Creat')
     for file in ("execute.raw.jsonl", "execute.stderr.txt"):
         with contextlib.suppress(OSError):
-            if name.encode() in (text := (run.run_dir / file).read_bytes()) and said.search(text):   # the pattern alone takes seconds
+            if name.encode() in (text := (run.run_dir / file).read_bytes()) and made.search(text):   # the pattern alone takes seconds
                 return True
     return False
 
@@ -339,7 +341,7 @@ def _look(run, first=False):
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_said(run, name)):
+        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_made(run, name)):
             return   # another attempt began while it was there, and met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
