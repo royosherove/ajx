@@ -68,6 +68,11 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 			if _, note := spec.ReporterKeyProblem(sp, nil); strings.HasPrefix(note, builtin.PayerChanges) {
 				log("WARNING " + note)
 			}
+			if plan, err := spec.RunPlan(sp, nil); err == nil {
+				if note := spec.ReportPayer(sp, plan); note != "" {
+					log("NOTE " + note)
+				}
+			}
 		}
 		log(m)
 	}

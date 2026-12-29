@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -179,7 +180,7 @@ func (s stoppable) Read(p []byte) (int, error) {
 }
 
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
-// (default 1); contains = "<regex>" (optional). Every component beneath the
+// (default 1); contains = "<regex>" (optional). A [part] of path stands for its own name too. Every component beneath the
 // workspace is opened without following worker-created links; a link that the
 // starting files have counts as what it leads to in the workspace.
 func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
@@ -225,8 +226,52 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if len(long) > 0 && len(hits) < minCount {
 		detail += fmt.Sprintf("; only the first %d MB were looked at of %s", fileLimit/1_000_000, newScope().repr(anyList(long[:min(len(long), 5)])))
 	}
+	if len(nameParts(pattern)) > 0 {
+		detail += LookedFor + pattern + " by this name, and with each [ ] as one character of those in it"
+	}
 	return M{"passed": len(hits) >= minCount, "detail": detail,
 		"started_at": started, "stopped_at": util.Now()}, nil
+}
+
+// LookedFor begins what a file check says of a path with a [name] in it.
+const LookedFor = "; looked for "
+
+var namePart = regexp.MustCompile(`\[\[?(?:\.\.\.)?(?:[A-Za-z_]|[A-Za-z_]{2}[\w.=+-]*)\]\]?`)
+
+// nameParts are where pattern has a [slug], as Next.js, SvelteKit, Nuxt and Astro name the files of a route. Not [0-9], and not [Mm]akefile.
+func nameParts(pattern string) (out [][]int) {
+	letter := func(c byte) bool { return 'a' <= c|0x20 && c|0x20 <= 'z' }
+	for _, at := range namePart.FindAllStringIndex(pattern, -1) {
+		if (at[0] == 0 || !letter(pattern[at[0]-1]) && pattern[at[0]-1] != ']') && (at[1] == len(pattern) || !letter(pattern[at[1]]) && pattern[at[1]] != '[') {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// ReadAsSet is what to know before the start of a file check on a [name]: the starting files pass it already, by a file that has one of the
+// letters there and not the name. "" when they do not.
+func ReadAsSet(sp, check M) string {
+	pattern, fixture := util.S(check["path"]), util.S(util.Get(sp, "task", "fixture_dir"))
+	parts := nameParts(pattern)
+	if check["type"] != "file_exists" || fixture == "" || len(parts) == 0 {
+		return ""
+	}
+	name, end := "", 0
+	for _, at := range parts {
+		name, end = name+pattern[end:at[0]]+strings.ReplaceAll(pattern[at[0]:at[1]], "[", "[[]"), at[1]
+	}
+	name += pattern[end:]
+	ctx, alone := &plugin.Ctx{Workspace: fixture, Spec: sp}, maps.Clone(check)
+	alone["path"] = name
+	now, err := FileExistsCheck(check, ctx)
+	byName, err2 := FileExistsCheck(alone, ctx)
+	if err != nil || err2 != nil || now["passed"] != true || byName["passed"] == true {
+		return ""
+	}
+	found, _, _ := strings.Cut(util.S(now["detail"]), LookedFor)
+	return fmt.Sprintf("the check %s passes on the starting files as they are, whatever the worker does: %s. It takes %s by this name, and also with each [ ] as one character of those in it. "+
+		"For the name alone write path = '%s'", newScope().repr(util.S(check["name"])), found, pattern, name)
 }
 
 // throughLinks is the place in the workspace that rel leads to, "" when a link
@@ -410,7 +455,7 @@ func globRelative(ctx *plugin.Ctx, pattern string) []string {
 	return out
 }
 
-// fnmatchRegexp translates one glob path segment like Python's fnmatch.
+// fnmatchRegexp translates one glob path segment like Python's fnmatch, but a [part] also stands for itself: [slug] is the name of a folder too.
 func fnmatchRegexp(pat string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString(`^(?s:`)
@@ -442,7 +487,7 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 				b.WriteString(`\[`)
 				continue
 			}
-			stuff := r[i:j]
+			stuff, itself := r[i:j], regexp.QuoteMeta(string(r[i-1:j+1]))
 			i = j + 1
 			neg := false
 			if len(stuff) > 0 && stuff[0] == '!' {
@@ -457,22 +502,25 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 				}
 				continue
 			}
-			b.WriteByte('[')
+			set := "["
 			if neg {
-				b.WriteByte('^')
+				set += "^"
 			}
 			for k, ch := range stuff {
 				switch {
 				case ch == '-' && k > 0 && k < len(stuff)-1:
-					b.WriteByte('-')
+					set += "-"
 				case ch < 0x80 && !('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9'):
-					b.WriteByte('\\')
-					b.WriteRune(ch)
+					set += `\` + string(ch)
 				default:
-					b.WriteRune(ch)
+					set += string(ch)
 				}
 			}
-			b.WriteByte(']')
+			if _, err := regexp.Compile(set + "]"); err != nil { // [...sign-in] is no set: n comes after i
+				b.WriteString(itself)
+				continue
+			}
+			b.WriteString("(?:" + itself + "|" + set + "])")
 		default:
 			b.WriteString(regexp.QuoteMeta(string(c)))
 		}
