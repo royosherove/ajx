@@ -63,14 +63,28 @@ def _archived(folder):
     return False
 
 
+STAGES = "prepare execute verify teardown normalize narrate release extract measure render archive".split()   # runner.STAGES
+
+
+def attempt_in(folder):
+    """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name."""
+    with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
+        state = read_json(f"{folder}/state.json", {}) if os.path.isfile(f"{folder}/state.json") else {}
+        if all(name in STAGES and isinstance(stage, dict) for name, stage in state["stages"].items()):
+            return state
+    return None
+
+
+def last_time(folder):
+    """The newest one in the state of an attempt, as it is written there."""
+    from .owncopy import small_text   # it imports this module
+    return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(f"{folder}/state.json")), default="")
+
+
 def _older(there, copy):
     """The state that is there was written before the one of the copy: `git checkout` can bring back reports that were committed. What an
     ajx did since for the attempt has newer times."""
-    from .owncopy import small_text   # it imports this module
-
-    def last(folder):
-        return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(f"{folder}/state.json")), default="")
-    return os.path.lexists(f"{there}/state.json") and last(there) < last(copy)
+    return os.path.lexists(f"{there}/state.json") and last_time(there) < last_time(copy)
 
 
 def _cut_off(folder):
@@ -126,7 +140,7 @@ class Reports:
         """Keeps what is there before the first command."""
         began, runs = time.monotonic(), f"{self.kept.out}/runs"
         for name in sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ():
-            if not os.path.lexists(f"{runs}/{name}/state.json"):
+            if "stages" not in (attempt_in(f"{runs}/{name}") or {}):   # none, or a folder of the person
                 continue
             if not _archived(f"{runs}/{name}"):
                 self.keep_output(name)

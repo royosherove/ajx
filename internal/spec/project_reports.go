@@ -22,8 +22,10 @@ var (
 	madeAnew = regexp.MustCompile(`^(?:index|matrix|input-files|task-prompt)`)
 	// what comes and goes while ajx works
 	passing     = regexp.MustCompile(`^(?:\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*)$`)
-	attemptName = regexp.MustCompile(`-r[0-9]+$`)
-	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`) // runner.randHex
+	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`)       // runner.randHex
+	begins      = regexp.MustCompile(`^state\.json\..*tmp$`) // all that the folder of an attempt holds before its state
+	// ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
+	noNote = regexp.MustCompile(`^(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|$)`)
 )
 
 const manyMore = 5000 // files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
@@ -53,21 +55,44 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 			if keep && real != output {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
+		case (base == "auth.json" || holdsSignIns.MatchString("/"+base)) && filepath.Base(filepath.Dir(dir)) == "runs" && (isFile(dir+"/execute.process.json") || isFile(dir+"/setup-left.json")):
+			if keep { // an attempt that lost its state: a sign-in can lie there, so no copy of that
+				p.reports[name+"/"+base] = noCopy
+			}
 		case passing.MatchString(base), real == workspaces && e.IsDir() && workspaceID.MatchString(base):
 		case out && base == "runs" && e.IsDir():
 			for _, e := range p.list(dir+"/runs", name+"/runs") {
 				run := dir + "/runs/" + e.Name()
-				if !e.IsDir() || !isFile(run+"/state.json") && !attemptName.MatchString(e.Name()) {
+				var state M
+				if e.IsDir() {
+					state = attemptIn(run)
+				}
+				if state == nil {
+					if e.IsDir() && !slices.ContainsFunc(p.list(run, name+"/runs/"+e.Name()), func(e os.DirEntry) bool {
+						return !begins.MatchString(e.Name()) && !(e.Name() == ".gitignore" && util.IgnoreMarked(run))
+					}) {
+						continue
+					}
 					other(e, dir+"/runs", name+"/runs")
 					continue
 				}
-				for _, at := range util.MapOr(util.ReadMap(run + "/state.json")["paths"]) {
+				for _, at := range util.MapOr(state["paths"]) {
 					if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
 						p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
 					}
 				}
+				done := util.Get(state, "stages", "archive", "status") == "done"
 				if keep && real != output { // of this trial kept_reports.go keeps them
-					p.report(run, name+"/runs/"+e.Name(), archived(run))
+					p.report(run, name+"/runs/"+e.Name(), done)
+				}
+				if keep && !done && !cutOff(run) { // the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
+					p.more, p.notes = p.notes, p.more
+					p.below(run, name+"/runs/"+e.Name(), func(at, name string) {
+						if !noNote.MatchString(at[len(run)+1:]) {
+							p.reports[name] = noCopy
+						}
+					})
+					p.more, p.notes = p.notes, p.more
 				}
 			}
 		case out && matrixFile.MatchString(base):
@@ -78,6 +103,21 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 			other(e, dir, name)
 		}
 	}
+}
+
+var stageNames = strings.Fields("prepare execute verify teardown normalize narrate release extract measure render archive") // runner.Stages
+
+// attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.
+func attemptIn(folder string) M {
+	if !isFile(folder + "/state.json") {
+		return nil
+	}
+	state := util.ReadMap(folder + "/state.json")
+	stages := util.Map(state["stages"])
+	if stages == nil || slices.ContainsFunc(util.SortedKeys(stages), func(name string) bool { return util.Map(stages[name]) == nil || !slices.Contains(stageNames, name) }) {
+		return nil
+	}
+	return state
 }
 
 // report takes up what ajx wrote. whole: else a sign-in can lie there, and only the files that ajx itself writes count.
@@ -93,9 +133,13 @@ func (p *ProjectFiles) report(path, name string, whole bool) {
 			take(path + "/" + file)
 		}
 	}
-	if !whole || !isDir(path) {
-		return
+	if whole && isDir(path) {
+		p.below(path, name, func(at, _ string) { take(at) })
 	}
+}
+
+// below calls with the files in the folder of an attempt that are not of ownFiles.
+func (p *ProjectFiles) below(path, name string, take func(at, name string)) {
 	for _, e := range p.list(path, name) { // the workspace, for one
 		top := path + "/" + e.Name()
 		if slices.Contains(ownFiles, e.Name()) || holdsSignIns.MatchString(top) || strings.HasSuffix(top, ".process.json") { // the last says what runs now
@@ -108,11 +152,36 @@ func (p *ProjectFiles) report(path, name string, whole bool) {
 				return filepath.SkipAll
 			} else if err == nil && !d.IsDir() {
 				p.more++
-				take(at)
+				take(at, name+at[len(path):])
 			}
 			return nil
 		})
 	}
+}
+
+// wentOn: an ajx worked on the attempt that this file lay in since the first look, and takes files away itself, or moved it to replaced/.
+func (l *lostFiles) wentOn(name string) bool {
+	at := l.place(name)
+	for up := filepath.Dir(at[0] + "/" + at[1]); len(up) > len(at[0]); up = filepath.Dir(up) {
+		if filepath.Dir(up) == l.k.out+"/runs" {
+			moved, _ := os.ReadDir(l.k.out + "/replaced")
+			if slices.ContainsFunc(moved, func(e os.DirEntry) bool {
+				return strings.HasPrefix(e.Name(), filepath.Base(up)+"-") && lexistsThere(l.k.out+"/replaced/"+e.Name()+(at[0] + "/" + at[1])[len(up):])
+			}) {
+				return true
+			}
+		}
+		if attemptIn(up) != nil {
+			return lastTime(up) > `"`+l.before.At
+		}
+	}
+	return false
+}
+
+// comesAgain: the folder of an attempt of this trial. kept_reports.go puts it back, without what ajx did not write there.
+func (l *lostFiles) comesAgain(name string) bool {
+	at := l.place(name)
+	return filepath.Dir(at[0]+"/"+at[1]) == l.k.out+"/runs"
 }
 
 func (p *ProjectFiles) list(dir, name string) []os.DirEntry {

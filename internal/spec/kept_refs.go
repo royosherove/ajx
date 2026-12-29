@@ -448,16 +448,22 @@ func (u keptUnit) hasStaged() bool {
 	return false
 }
 
+// git begins a command for the repository. The folder of its files can be moved or gone when it is typed.
+func (u keptUnit) git() string {
+	if filepath.Base(u.repo) == ".git" {
+		return "git -C " + util.ShellQuote(filepath.Dir(u.repo))
+	}
+	git := "git --git-dir=" + util.ShellQuote(u.repo)
+	if u.text != "" {
+		git += " --work-tree=." // a stash asks for one, and that of a submodule can be gone
+	}
+	return git
+}
+
 // bringsRef is the command that names the commit again, "" when there is none. A name that is taken now, or that a screen cannot
 // show, gets another form.
 func (u keptUnit) bringsRef(there map[string]lostRef) string {
-	git, short := "git --git-dir="+util.ShellQuote(u.repo), u.kept[:7]
-	if filepath.Base(u.repo) == ".git" {
-		git = "git -C " + util.ShellQuote(filepath.Dir(u.repo))
-	}
-	if top, _, _ := strings.Cut(u.text, "\n"); isStaged(u.ref) {
-		git = "git -C " + util.ShellQuote(top)
-	}
+	git, short := u.git(), u.kept[:7]
 	if _, problem := askGit(u.repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", u.kept); problem != "" { // git cleaned it up since
 		if _, problem = askGit(u.own, time.Now().Add(20*time.Second), "", "--git-dir=.", "cat-file", "-e", u.kept); problem != "" {
 			return ""
@@ -465,11 +471,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git
 	}
 	if isStaged(u.ref) {
-		_, again := there[u.text]
-		return git + lostRef{ref: u.ref, id: u.kept, text: u.text}.stagesAgain(again)
-	}
-	if u.text != "" && filepath.Base(u.repo) != ".git" {
-		git += " --work-tree=." // it asks for one
+		return git + " -c tag.gpgSign=false tag " + stagedTag(u.kept) + " " + u.kept // to sign it git would ask for a message
 	}
 	if u.text != "" {
 		return git + " stash store -m " + util.ShellQuote(ProjectName(u.text)) + " " + u.kept
@@ -489,7 +491,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 	case name[0] == '-': // git would take it for an option; '': only when there is none
 		return git + " update-ref " + util.ShellQuote("refs/"+kind+"/"+name) + " " + u.kept + " ''"
 	case kind == "tags":
-		return git + " tag " + util.ShellQuote(name) + " " + u.kept
+		return git + " -c tag.gpgSign=false tag " + util.ShellQuote(name) + " " + u.kept
 	}
 	return git + " branch " + util.ShellQuote(name) + " " + u.kept
 }

@@ -73,14 +73,18 @@ func fileHas(path, id string, content func() string) bool {
 	return err == nil && (blobID(data, id) == id || blobID([]byte(text), id) == id || strings.Contains(content(), fmt.Sprintf("oid sha256:%x\n", sha256.Sum256(data))))
 }
 
-// stands: the content of a lostRef that was only staged is in an index, in the file, or in a commit that something leads to.
-func (one lostRef) stands(copied string) bool {
+// stands: the content of a lostRef that was only staged is in an index, in the file, or in a commit that something leads to. where: the
+// repository, for git; else the folder of the files tells.
+func (one lostRef) stands(copied string, where ...string) bool {
 	top, path, _ := strings.Cut(one.text, "\n")
 	content := func() string { said, _ := askNow(top, "cat-file", "blob", one.id); return said }
 	if said, _ := askNow(top, "ls-files", "-s", "-z"); strings.Contains(said, " "+one.id+" ") || fileHas(top+"/"+path, one.id, content) || copied != "" && fileHas(copied, one.id, content) {
 		return true
 	}
-	said, _ := askNow(top, "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")
+	if len(where) == 0 {
+		where = []string{top}
+	}
+	said, _ := askNow(where[0], append(where[1:], "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")...)
 	return strings.Contains("\n"+said, "\n"+one.id)
 }
 
@@ -146,11 +150,5 @@ func (one lostRef) now() (is, head string) {
 	return is, strings.TrimSpace(said)
 }
 
-// stagesAgain is the end of the command that brings it back: a tag has it when what is staged there now can stand nowhere else.
-func (one lostRef) stagesAgain(taken bool) string {
-	top, path, _ := strings.Cut(one.text, "\n")
-	if is, head := one.now(); !taken && ProjectName(path) == path && (is == "" || is == head || fileHas(top+"/"+path, is, func() string { return "" })) {
-		return " update-index --add --cacheinfo " + util.ShellQuote(strings.Split(one.ref, "/")[1]+","+one.id+","+path)
-	}
-	return " tag staged-" + one.id[:7] + " " + one.id
-}
+// stagedTag is the tag that brings it back. Not the index: what is staged there when the person types the command can stand nowhere else.
+func stagedTag(id string) string { return "staged-" + id[:7] }

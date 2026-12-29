@@ -92,10 +92,12 @@ var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
 // olderReports: the state that is there was written before the one of the copy: `git checkout` can bring back reports that were
 // committed. What an ajx did since for the attempt has newer times.
 func olderReports(there, copied string) bool {
-	last := func(folder string) string {
-		return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
-	}
-	return lexistsThere(there+"/state.json") && last(there) < last(copied)
+	return lexistsThere(there+"/state.json") && lastTime(there) < lastTime(copied)
+}
+
+// lastTime is the newest one in the state of an attempt, as it is written there.
+func lastTime(folder string) string {
+	return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
 }
 
 // archived: the attempt is finished.
@@ -326,7 +328,7 @@ func DropReports(out string) {
 func (r *Reports) Begin() {
 	runs, _ := os.ReadDir(r.kept.out + "/runs")
 	for began := time.Now(); len(runs) > 0; runs = runs[1:] {
-		if id := runs[0].Name(); !lexistsThere(r.kept.out + "/runs/" + id + "/state.json") {
+		if id := runs[0].Name(); attemptIn(r.kept.out + "/runs/" + id)["stages"] == nil { // none, or a folder of the person
 			continue
 		} else if !archived(r.kept.out + "/runs/" + id) {
 			r.KeepOutput(id, false)
