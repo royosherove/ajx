@@ -925,7 +925,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if !o.DryRun {
 			notes := spec.CheckPlaceNotes(sp, starts)
 			if len(starts) > 0 {
-				notes = append(notes, spec.LeftOutNotes(sp)...)
+				notes = append(append(notes, spec.LeftOutNotes(sp)...), spec.FileCheckNotes(sp)...)
 			}
 			for _, n := range notes {
 				log("NOTE " + n)
@@ -948,7 +948,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				return r.RunID == fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) && r.done("prepare") && plugin.OlderCommands(r.State)
 			})
 		})
-		for _, n := range append(spec.OwnNotes(due, items), spec.CommandKeyNotes(due, newer)...) {
+		reported := []spec.PlanItem{}
+		for i, r := range runs {
+			if (len(o.Stages) == 0 || util.Contains(o.Stages, "narrate") || util.Contains(o.Stages, "extract")) && ReportCalls(r.Harness, r.State, r.RunDir, r.canStart(o.Stages)) > 0 {
+				reported = append(reported, plan[i])
+			}
+		}
+		for _, n := range append(spec.OwnNotes(due, items), spec.PayerNotes(due, newer, reported)...) {
 			log("NOTE " + n)
 		}
 		if slices.ContainsFunc(runs, func(r *Run) bool { return r.canStart(o.Stages) && !r.done("prepare") }) {

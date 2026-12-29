@@ -6274,7 +6274,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 warnings += prepared_inside(spec, plan) if not dry_run else []
             for warning in warnings:
                 log(f"WARNING {warning}")
-            for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) if starts else []) if not dry_run else ():
+            for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) + specmod.file_check_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
@@ -6282,7 +6282,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not dry_run:
             due = _named_now(spec, plan, runs, stages)
             older = {run.run_id for run in runs if run.done("prepare") and payers.older_commands(run.state)}
-            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(due[0], [(c, r) for c, r in due[1] if f"{c['id']}-r{r}" not in older]):
+            reported = [item for item, run in zip(plan, runs) if (not stages or {"narrate", "extract"} & {*stages}) and report_calls(run.harness, run.state, run.run_dir, run._can_start(stages))]
+            for note in unrun_setup.own_notes(*due) + unrun_setup.payer_notes(due[0], [(c, r) for c, r in due[1] if f"{c['id']}-r{r}" not in older], reported):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")

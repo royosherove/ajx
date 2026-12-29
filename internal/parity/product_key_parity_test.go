@@ -166,7 +166,7 @@ func TestParityTheProductsKeyReachesTheCommandsAlone(t *testing.T) {
 // TestParityTheKeyOfTheCommandsIsSaidOnce: before anything starts, for a check that asks the agent itself is paid with that key from now on.
 func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 	const says = "NOTE cells c, d: setup, checks and cleanup get ANTHROPIC_API_KEY of your shell, the agent does not (auth claude-subscription). If one of them starts an agent itself, that call can be paid with it: " +
-		"to keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it\n"
+		"to keep it on your sign-in, write `env -u ANTHROPIC_API_KEY` before it. The report calls are paid with ANTHROPIC_API_KEY of your shell, "
 	for _, c := range []struct {
 		check, auth, key, token string
 		said                    bool
@@ -202,7 +202,7 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 				out, _ := cmd.CombinedOutput()
 				says := says
 				if c.token != "" {
-					says = strings.NewReplacer("ANTHROPIC_API_KEY of", "ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN of", "ANTHROPIC_API_KEY`", "ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN`").Replace(says)
+					says = strings.NewReplacer("cleanup get ANTHROPIC_API_KEY of", "cleanup get ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN of", "with ANTHROPIC_API_KEY of", "with ANTHROPIC_AUTH_TOKEN of", "ANTHROPIC_API_KEY`", "ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN`").Replace(says)
 				}
 				if n := strings.Count(string(out), says); n != map[bool]int{true: 1}[c.said] || !c.said && strings.Contains(string(out), "setup, checks and cleanup get") {
 					t.Errorf("%s %v %q %s: said %d times\n%s", argv[0], args, c.check, c.auth, n, out)

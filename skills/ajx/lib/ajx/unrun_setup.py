@@ -14,6 +14,7 @@ from . import asks, compose_name, erroroutput, payers, root_inside, spec as spec
 from .base import withheld
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
+from .util import env_name_matches
 
 STAYS = "touch -t 0102030405"   # what the person types for a workspace that a teardown may use as it is: a date that nothing else gives a folder
 _BIG = 1 << 20
@@ -208,6 +209,29 @@ def command_key_notes(spec, plan):
             cells.setdefault(f"setup, checks and cleanup get {', '.join(names)} of your shell, the agent does not (auth {auth.profile}). If one of them starts an agent itself, that call can be paid with it: "
                              f"to keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]
+
+
+def report_payer(spec, plan):
+    """The cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else."""
+    rep = spec["reporter"]
+    payer, cells = payers.shell_payer(specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})), {}
+    for cell, _ in plan if payer else ():
+        if cell["harness"] != rep["harness"] or cell["id"] in cells:
+            continue
+        auth = specmod.auth_for(spec, cell)
+        env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
+        if payer not in env and (env_name_matches(payer, auth.unset()) or payer in withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None)):
+            cells[cell["id"]] = auth.profile
+    if not cells:
+        return ""
+    return (f"The report calls are paid with {payer} of your shell, the agent of {'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is not. "
+            f'To put them on that sign-in too, write `auth = "{next(iter(cells.values()))}"` under [reporter]')
+
+
+def payer_notes(spec, plan, reported):
+    """command_key_notes, and in the same line who pays the report calls of the attempts in reported."""
+    out, said = command_key_notes(spec, plan), report_payer(spec, reported)
+    return [*out[:-1], f"{out[-1]}. {said}"] if out and said else out or [said] * bool(said)
 
 
 def own_notes(spec, plan):

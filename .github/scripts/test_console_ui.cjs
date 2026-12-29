@@ -509,6 +509,8 @@ test("the Restart box names the model calls that Restart here makes first", () =
   assert.doesNotMatch(ui.processCard(s).textContent, /run as you/);
   s.trial = { runs_as_you: "These commands run as you: [[teardown]] `sh reset.sh`. Give each its own." };
   assert.match(ui.processCard(s).textContent, /These commands run as you: \[\[teardown\]\] `sh reset\.sh`\./, "also one that was added since the run began");
+  s.trial.report_payer = "The report calls are paid with ANTHROPIC_API_KEY of your shell, the agent of cell c is not.";
+  assert.match(ui.processCard(s).textContent, /sh reset\.sh.*The report calls are paid with ANTHROPIC_API_KEY of your shell/s, "before a restart too");
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 with no worker yet \(a-r2\)\./, "the attempt that runs now is stopped, not started");
   s.runs[0].current = "prepare";
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\)/, "in [[setup]]: never prepared again");

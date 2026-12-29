@@ -452,6 +452,48 @@ func CommandKeyNotes(sp M, plan []PlanItem) (out []string) {
 	return out
 }
 
+// ReportPayer: the cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else.
+func ReportPayer(sp M, plan []PlanItem) string {
+	rep := util.MapOr(sp["reporter"])
+	auth, err := AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, "")
+	if err != nil {
+		return ""
+	}
+	payer, cells, way := plugin.ShellPayer(auth), []string{}, ""
+	for _, item := range plan {
+		id := util.S(item.Cell["id"])
+		if payer == "" || item.Cell["harness"] != rep["harness"] || slices.Contains(cells, id) {
+			continue
+		}
+		own, err := AuthFor(sp, item.Cell, "")
+		if err != nil {
+			continue
+		}
+		env := WorkerEnv(sp, item.Cell, own)
+		kept := plugin.Withheld(own, sp, item.Cell, env, nil, plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"]))))
+		if _, given := env[payer]; !given && (util.Dropped(payer, own.Unset()) || slices.Contains(kept, payer)) {
+			cells, way = append(cells, id), util.OrStr(way, own.Base().Profile)
+		}
+	}
+	if len(cells) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The report calls are paid with %s of your shell, the agent of %s is not. To put them on that sign-in too, write `auth = \"%s\"` under [reporter]", payer, namedCells(cells), way)
+}
+
+// PayerNotes is CommandKeyNotes, and in the same line who pays the report calls of the attempts in reported.
+func PayerNotes(sp M, plan, reported []PlanItem) []string {
+	out, said := CommandKeyNotes(sp, plan), ReportPayer(sp, reported)
+	if said == "" {
+		return out
+	}
+	if len(out) == 0 {
+		return []string{said}
+	}
+	out[len(out)-1] += ". " + said
+	return out
+}
+
 const runToken = "AJX_RUN_TOKEN"
 
 // OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge

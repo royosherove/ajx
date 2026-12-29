@@ -833,8 +833,13 @@ class ShellCheck(Check):
 
 @register("check", "file_exists")
 class FileExistsCheck(Check):
-    """path = "<glob relative to workspace>"; min_count (default 1); contains = "<regex>" (optional)."""
+    """path = "<glob relative to workspace>"; min_count (default 1); contains = "<regex>" (optional).
+    A [part] of path stands for its own name too."""
 
+    LOOKED_FOR = "; looked for "   # begins what the detail says of a path with a [name] in it
+    # [slug], as Next.js, SvelteKit, Nuxt and Astro name the files of a route. Not [0-9], and not [Mm]akefile.
+    _NAME_PART = re.compile(r"(?<![A-Za-z\]])\[\[?(?:\.\.\.)?(?:[A-Za-z_]|[A-Za-z_]{2}[\w.=+-]*)\]\]?(?![A-Za-z\[])", re.A)
+    _SET = re.compile(r"\[(!?(?:\][^\]]*|[^\]]+))\]")
     LIMIT = 1_000_000_000  # how much of a file, in bytes, `contains` is looked for in; the Go CLI has the same limit
 
     @classmethod
@@ -896,6 +901,50 @@ class FileExistsCheck(Check):
             at = real[len(root) + 1:]
         return Path(at)
 
+    @classmethod
+    def _glob(cls, workspace, pattern):
+        """pathlib's glob, but a [part] also stands for itself: [slug] is the name of a folder too."""
+        parts = [part for part in pattern.split("/") if part not in ("", ".")]
+        if pattern.endswith("/") or not any(map(cls._SET.search, parts)):
+            yield from workspace.glob(pattern)
+            return
+        regex = "/".join(".*" if part == "**" else cls._part(part) for part in parts).replace(".*/", "(?:[^/]+/)*")
+        wide = "/".join(re.sub(r"\*+", "*", cls._SET.sub("*", part)) if cls._SET.search(part) else part for part in parts)
+        yield from (path for path in workspace.glob(wide) if re.fullmatch(regex, path.relative_to(workspace).as_posix(), re.S))
+
+    @classmethod
+    def _part(cls, text):
+        out, end = "", 0
+        for found in [*cls._SET.finditer(text), None]:
+            out += "".join({"*": "[^/]*", "?": "[^/]"}.get(c) or re.escape(c) for c in text[end:found.start() if found else None])
+            if found:
+                body, end = found[1], found.end()
+                no, body = body[0] == "!" and len(body) > 1, body[1:] if body[0] == "!" and len(body) > 1 else body
+                chars = re.escape(body[0]) + re.sub(r"\\-(.[^-]?)", r"-\1", re.escape(body[1:]), flags=re.S)   # a dash between two is a range
+                out += f"(?:{re.escape(found[0])}|(?!/)[{'^' * no}{chars}])"
+                try:
+                    re.compile(out)
+                except re.error:   # [...sign-in] is no set: n comes after i
+                    out = out[:out.rindex("(?:")] + re.escape(found[0])
+        return out
+
+    @classmethod
+    def read_as_set(cls, spec, check):
+        """What to know before the start of a file check on a [name]: the starting files pass it already, by a file that has one of the letters
+        there and not the name. "" when they do not."""
+        fixture, pattern = spec["task"].get("fixture_dir"), check.get("path")
+        if check.get("type") != "file_exists" or not fixture or not cls._NAME_PART.search(pattern):
+            return ""
+        name, ctx = cls._NAME_PART.sub(lambda m: m[0].replace("[", "[[]"), pattern), {"workspace": str(fixture), "spec": spec}
+        try:
+            now, by_name = (cls().run({**check, "path": path}, ctx) for path in (pattern, name))
+        except (ValueError, re.error):   # a wrong setting: the check itself says it
+            return ""
+        if not now["passed"] or by_name["passed"]:
+            return ""
+        return (f"the check {check.get('name')!r} passes on the starting files as they are, whatever the worker does: {now['detail'].partition(cls.LOOKED_FOR)[0]}. "
+                f"It takes {pattern} by this name, and also with each [ ] as one character of those in it. For the name alone write path = '{name}'")
+
     def run(self, check, ctx):
         from ..util import now
         started = now()
@@ -909,7 +958,7 @@ class FileExistsCheck(Check):
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                for path in workspace.glob(pattern):
+                for path in dict.fromkeys(self._glob(workspace, pattern)):   # with two ** pathlib finds one file twice
                     relative = path.relative_to(workspace)
                     place = self._through_links(ctx, relative)
                     match, note = self._matches(root_fd, place, regex) if place else (False, "")
@@ -926,6 +975,8 @@ class FileExistsCheck(Check):
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
             detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"
+        if self._NAME_PART.search(pattern):
+            detail += f"{self.LOOKED_FOR}{pattern} by this name, and with each [ ] as one character of those in it"
         return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 

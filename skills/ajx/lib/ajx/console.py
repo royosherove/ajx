@@ -1908,6 +1908,7 @@ def _trial_view(trial, spec, error, out):
         "setup": [c.get("name") for c in spec["setup"]], "teardown": [c.get("name") for c in spec["teardown"]],
         "preflight": [c.get("name") for c in spec["preflight"]],
         "runs_as_you": "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])),   # before any check, for one press checks and starts
+        "report_payer": unrun_setup.report_payer(spec, [(c, 1) for c in spec["cells"]]),
         "cells": cells, "reporter": {"harness": rep.get("harness"), "model": rep.get("model"), "auth": rep.get("auth"),
                                      "model_suggestions": KNOWN_MODELS.get(rep.get("harness"), []) + seen.get(rep.get("harness"), []),
                                      "model_hint": model_catalog.hint(rep.get("harness"))},
@@ -2304,7 +2305,8 @@ def since(trial, cursor=0, touch=True):
                      "text": _entry_text(e)} for e in entries],
         "messages_for_agent": messages,
         "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
-                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"], "runs_as_you": snap["trial"].get("runs_as_you") or ""},
+                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"], "runs_as_you": snap["trial"].get("runs_as_you") or "",
+                 "report_payer": snap["trial"].get("report_payer") or ""},
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],

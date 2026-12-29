@@ -67,6 +67,18 @@ def _is_on(value):
     return (value or "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def shell_payer(auth):
+    """The variable of the shell with which an agent whose sign-in names none pays, "" for none or for a sign-in that names one."""
+    orders = PAYERS.get(agent_of(auth), ())
+    env = auth.env() if auth.plugin_name == "inherit" and orders else {}
+    for name in "|".join(orders[0]).split("|") if auth.plugin_name == "inherit" and orders else ():
+        if str(env.get(name) or "").strip():
+            return ""
+        if name not in env and _is_on(os.environ.get(name)) and not env_name_matches(name, auth.unset()):
+            return name
+    return ""
+
+
 def ask_aws(argv, env):
     """argv for a question to aws about Claude Code on Bedrock: its SDK takes AWS_PROFILE before the keys beside it, aws only a
     --profile."""

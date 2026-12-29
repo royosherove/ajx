@@ -346,8 +346,10 @@ required_env = ["KIRO_API_KEY"]
 ### The sign-in that the trial names pays
 
 Each agent takes its credentials in an order of its own, and a variable of your shell can stand before the one that your trial names. AJX
-keeps such a variable from every call of that agent: the worker, its own account and the report calls, with an environment profile or
-without. Setup, preflight, checks and cleanup still get it, so a product that calls Claude or Gemini itself can be tested beside any sign-in.
+keeps such a variable from every call that has this sign-in: the worker and its own account, with an environment profile or without, and the
+report calls when `[reporter]` names a sign-in too. A `[reporter]` with a `harness` and no `auth` goes on with what your shell has: beside a cell on your plan
+an `ANTHROPIC_API_KEY` of your shell pays the report calls. `validate`, `run`, `ci` and the page say so before the start; to put them on your
+plan too, write `auth = "claude-subscription"` under `[reporter]`. Setup, preflight, checks and cleanup still get it, so a product that calls Claude or Gemini itself can be tested beside any sign-in.
 `ajx doctor` says it in one line: "the agent does not get ANTHROPIC_API_KEY of your shell; setup, checks and cleanup do ...".
 
 | The trial names | AJX keeps from the agent, when only your shell has it |
@@ -543,7 +545,9 @@ Shell checks can explicitly select either location. A cell with a legacy
 `"host"` or to use an environment profile. `ajx status` and the cleanup stages
 still read such a trial. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
-globs must stay beneath the workspace. Only regular files can satisfy a file
+globs must stay beneath the workspace. `*`, `?` and `**` are patterns, and `[0-9]` is one of these characters. A part in brackets also counts
+as the name that it is, so `app/[slug]/page.tsx` finds that file of Next.js. It finds `app/s/page.tsx` too: when the starting files pass
+the check by such a file, `validate` and `run` say it before the start, with the path for the name alone (`app/[[]slug]/page.tsx`). Only regular files can satisfy a file
 check, reached without symlinks; a symlink that the starting files have counts
 as what it leads to in the workspace, one that the worker made never does. `**`
 goes into no linked folder.
