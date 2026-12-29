@@ -49,8 +49,17 @@ def left(out):
     runs, there = f"{place(out)}/runs", kept.store(out).runs()
     with suppress(OSError):
         if kept.home():
-            return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}")]
+            return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}") and not _gave_up(out, name)]
     return []
+
+
+def _gave_up(out, name):
+    """A person deleted this attempt after its ajx had ended by itself or by a stop, and its cleanup had run to its end. That it failed was told, and who
+    works on a [[teardown]] deletes the reports to begin anew. One whose cleanup was cut comes back, as after a kill."""
+    if not os.path.lexists(f"{place(out)}/ended") or os.path.lexists(f"{kept.store(out).runs()}/{name}"):
+        return False
+    teardown = _record(f"{place(out)}/runs/{name}/state.json").get("teardown")
+    return isinstance(teardown, dict) and teardown.get("status") in ("failed", "auth_errors")
 
 
 def _same_state(copy, there):
@@ -115,6 +124,8 @@ def other_reports(there, copy):
         return now < was or bool(mine) and _record(f"{there}/state.json").get("run_token") != mine
     if not _archived(copy):
         return False
+    if not _record(f"{there}/state.json"):
+        return True
     for file in VERDICT_FILES:
         is_there, is_copy = _info(f"{there}/{file}"), _info(f"{copy}/{file}")
         if is_there and is_copy and (is_there.st_size, is_there.st_mtime_ns) != (is_copy.st_size, is_copy.st_mtime_ns):
@@ -124,7 +135,7 @@ def other_reports(there, copy):
     return False
 
 
-# They say how an attempt ended. A finished attempt's copy of them, and of its state, has bytes of its own: `cp` writes into each name of a file.
+# They say how an attempt ended.
 VERDICT_FILES = ("verify.json", "run.json", "report.html")
 
 
@@ -183,14 +194,20 @@ class Reports:
         self.kept, self.say, self.room, self.ids, self.back = kept.store(out), say, ROOM, left(out) if bring else [], []
         self.looked = self.ended = False   # the run has seen to it, and for the last time
         self.again = False   # something came back at the last look
-        self.killed = os.path.isdir(place(out))   # an ajx before this one was killed, or left them for what is owed
         self.owed = lambda name: False   # this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
         self.begun = False   # this run has kept what was there before its first command
+        self.first = None    # the folders in runs/ that held something then; None: not known
         self.known = set()   # attempts of which this process knows each file that is their own
         self.came = set()    # the attempts of which something came back before the end
-        if bring and os.path.isdir(place(out)):
+        if bring and os.path.isdir(place(out)):   # an ajx before this one was killed, or left them for what is owed
             with suppress(OSError):   # what a person wrote in a page can be in the copy alone
+                for name in os.listdir(f"{place(out)}/runs"):
+                    if _gave_up(out, name):
+                        kept._drop(f"{place(out)}/runs/{name}")
                 self.ids = sorted({*self.ids, *os.listdir(f"{place(out)}/runs")}, key=os.fsencode)
+            with suppress(OSError):
+                if not os.path.lexists(f"{place(out)}/ended"):
+                    self.first = os.fsdecode(Path(f"{place(out)}/first").read_bytes()).split("\n")
             self.back, *_ = self._bring()   # the second names stay: this run can be refused
         for name in self.back:
             path = f"{self.kept.runs()}/{name}/state.json"
@@ -203,6 +220,7 @@ class Reports:
     def begin(self):
         """Keeps what is there before the first command."""
         began, runs = time.monotonic(), self.kept.runs()
+        self.first = self._filled()
         with self.kept.lock, suppress(OSError, ValueError):
             if kept.home() and runs != f"{self.kept.out}/runs":
                 self.kept._begin(self.say)
@@ -222,7 +240,29 @@ class Reports:
                 self.kept._begin(self.say)
                 os.makedirs(f"{self.kept.dir}/reports", 0o700, exist_ok=True)
                 self._keep_files(self.kept.out, f"{self.kept.dir}/reports", OUT_FILES)
+                Path(f"{self.kept.dir}/reports/first").write_bytes(os.fsencode("\n".join(self.first)))
+                Path(f"{self.kept.dir}/reports/ended").unlink(missing_ok=True)
         self.begun = True
+
+    def _filled(self):
+        """The folders in runs/ that hold something now."""
+        runs = self.kept.runs()
+        return ["", *(name for name in (sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ())
+                      if not os.path.islink(f"{runs}/{name}") and os.path.isdir(f"{runs}/{name}") and not nothing_began(os.listdir(f"{runs}/{name}")))]
+
+    def _strangers(self):
+        """Attempts that were not there when the run began, and that no run made, go aside, whole or a few files of one. The record of the starting files is the one of this run, so
+        nobody could tell any more that they are of other files."""
+        from .spec import _of_person   # it imports this module
+        for name in self._filled()[1:] if self.first is not None else ():
+            if name in self.first or name in self.ids or name in self.known or _of_person(self.kept.out, None, name):
+                continue
+            aside = self._aside(name)
+            with suppress(OSError):
+                self._moves(f"{self.kept.runs()}/{name}", aside)
+                self.again = True
+                self.say(f"NOTE {name} came into the output folder while ajx worked: something put it there, maybe `git checkout`. No run of this trial made it "
+                         f"from the files that ajx has on record, so it does not count, and ajx moved it to `{aside}`.")
 
     def keep_output(self, name, begins=False):
         """For an attempt that is not finished, at each stage and each time that its state is saved: what is gone of its OWN_FILES and
@@ -423,10 +463,12 @@ class Reports:
         runs = f"{self.kept.dir}/reports/runs"
         names = os.listdir(runs) if os.path.isdir(runs) else []
         if not stays and not any(_cut_off(f"{self.kept.runs()}/{name}") for name in names):
-            done = [name for name in names if not (self.killed and self.owed(name))]
+            done = [name for name in names if not self.owed(name)]
             if len(done) == len(names):
                 self.drop()
             else:
+                with suppress(OSError):
+                    Path(f"{self.kept.dir}/reports/ended").touch(0o600)
                 for name in done:   # a person who deletes one of these means it
                     kept._drop(f"{runs}/{name}")
         return sorted({*back, *self.came}, key=os.fsencode), gone
@@ -488,6 +530,7 @@ class Reports:
                     gone[name], stays = copy, True
                 elif mark and missed:
                     gone[name] = ""
+            self._strangers()
         return back, gone, stays
 
     def _edited(self, name, there, copy):
@@ -537,7 +580,7 @@ class Reports:
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
             for name in sorted(os.listdir(path), key=lambda name: (name != ".gitignore", os.fsencode(name))):
                 if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
-                    self._give(f"{path}/{name}", f"{at}/{name}", made, own=bool(but) and name in VERDICT_FILES)
+                    self._give(f"{path}/{name}", f"{at}/{name}", made, own=bool(but) and not _grows(name))
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
             return
         elif stat.S_ISLNK(info.st_mode):
@@ -546,7 +589,7 @@ class Reports:
         else:
             made.append((at, info))
             try:
-                kept._bring(path, at) if own and info.st_size <= 10 << 20 else os.link(path, at)   # its own bytes cost no room
+                kept._bring(path, at) if own and info.st_size <= 10 << 20 else os.link(path, at)   # bytes of its own: `cp` writes into each name of a file
             except OSError:
                 with suppress(OSError):
                     os.unlink(at)
@@ -567,20 +610,29 @@ def other(file, path, copy):
     return last_time_in(path) < last_time_in(copy) or not _same(copy, path) and _record(path).get(key) != _record(copy).get(key)
 
 
-# The pages of an attempt that ajx writes without its mark. `pages` in its state has the page_sum of each.
+# The pages of an attempt that ajx writes without its mark. `pages` in its state has the page_sums of each.
 PLAIN_PAGES = ("digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md")
-_VERDICT = b"\n## Reporter verification "   # evidence.VERIFICATION_HEADING
 
 
-def page_sum(path):
-    """What tells what ajx wrote from what a person changed in it. The verdict in a digest does not count: `ajx report` writes it anew.
-    shortcut: so words of the person in that section are not known as theirs."""
+def page_sums(path):
+    """What tells what ajx wrote from what a person changed in it: all, and a digest without its verdict, which `ajx report` writes anew."""
+    from .evidence import VERIFICATION_HEADING
     text = b""
     with suppress(OSError):
         text = Path(path).read_bytes()
-    start = text.rfind(_VERDICT)
+    start = text.rfind(f"\n{VERIFICATION_HEADING}".encode())
     end = text.find(b"\n\n## ", start + 1)
-    return hashlib.sha256(text[:start] + text[end:] if start >= 0 and end >= 0 else text).hexdigest()
+    return [hashlib.sha256(one).hexdigest() for one in (text, *([text[:start] + text[end:]] if start >= 0 and end >= 0 else []))]
+
+
+def _ajx_wrote(path, sums):
+    """The copy of a page is as ajx wrote it. sums: as its state has them."""
+    from .evidence import with_verification
+    now, folder = page_sums(path), os.path.dirname(path)
+    if now[0] == sums[0]:
+        return True
+    text = Path(path).read_bytes().decode("utf-8", "replace")
+    return len(now) > 1 and now[1:] == sums[1:] and with_verification(text, _record(f"{folder}/verify.json"), _record(f"{folder}/state.json")) == text
 
 
 def edited_in(there, copy):
@@ -602,20 +654,26 @@ def edited_in(there, copy):
             plain = file in PLAIN_PAGES
             if plain and not (pages or {}).get(file) or not plain and pages is None and not page_marked(path):
                 unknown.append(file)
-            elif not plain or pages[file] != page_sum(path):
+            elif not plain or not _ajx_wrote(path, pages[file]):
                 theirs.append(file)
     return theirs, unknown
 
 
+def _made_again(path):
+    """`ajx report` wrote this page anew."""
+    return not edited_page(path)[0] and page_marked(path)
+
+
 def other_copies(out):
-    """{an attempt of which an ajx that was killed still has a file that is not as it is there now: where}. A person can have taken a secret
+    """{an attempt of which ajx still has a file that is not as it is there now: where}. A person can have taken a secret
     out of it."""
     found, runs, at = {}, f"{place(out)}/runs", kept.store(out).runs()
     for name in sorted(os.listdir(runs), key=os.fsencode) if kept.home() and os.path.isdir(runs) else ():
-        for file in os.listdir(f"{runs}/{name}") if not _miss(f"{runs}/{name}", f"{at}/{name}") else ():   # else that is told
+        files = [os.path.relpath(f"{folder}/{file}", f"{runs}/{name}") for folder, _, files in os.walk(f"{runs}/{name}") for file in files]
+        for file in files if not _miss(f"{runs}/{name}", f"{at}/{name}") else ():   # else that is told
             copy, there = _info(f"{runs}/{name}/{file}"), _info(f"{at}/{name}/{file}")
-            if (copy and there and stat.S_ISREG(copy.st_mode) and stat.S_ISREG(there.st_mode) and file != "state.json" and not os.path.samestat(copy, there)
-                    and (copy.st_size, copy.st_mtime_ns) != (there.st_size, there.st_mtime_ns) and not _same(f"{runs}/{name}/{file}", f"{at}/{name}/{file}")):
+            if (copy and there and stat.S_ISREG(copy.st_mode) and stat.S_ISREG(there.st_mode) and file not in ("state.json", "run.json") and not os.path.samestat(copy, there)
+                    and (copy.st_size, copy.st_mtime_ns) != (there.st_size, there.st_mtime_ns) and not _same(f"{runs}/{name}/{file}", f"{at}/{name}/{file}") and not _made_again(f"{at}/{name}/{file}")):
                 found[name] = f"{runs}/{name}"
                 break
     return found

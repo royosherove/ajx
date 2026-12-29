@@ -4319,7 +4319,7 @@ class Run(held_sign_in.Holder):
 
     def _wrote_pages(self, *names):
         """Notes in the state how ajx wrote these pages: they have no mark, and the person can write in them later."""
-        self.state.setdefault("pages", {}).update({name: kept_reports.page_sum(self.run_dir / name) for name in names})
+        self.state.setdefault("pages", {}).update({name: kept_reports.page_sums(self.run_dir / name) for name in names})
 
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
@@ -6069,7 +6069,6 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, re
     cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
     if not cut:
         return None
-    reports.killed = True   # whatever could be read of the copy
     for run in cut:
         run.ends_only, run.cleaned_by_hand, run.reports = True, cleaned_by_hand, reports   # else what comes back later says that it still runs
     try:

@@ -572,13 +572,13 @@ def gone_reports(out):
 
 
 def _other_copies(out):
-    """Parts of not_back for copies that a killed ajx left and that are not as the reports are now."""
+    """Parts of not_back for copies that a killed ajx left, or that wait for an owed cleanup, and that are not as the reports are now."""
     from . import runner   # it imports this module
     copies, said = kept_reports.other_copies(out), []
     for name in copies if not runner.at_work(out) else ():
         now = kept.Now()
-        now.lines = [f"ajx was stopped before its end and still has a copy of these reports in `{copies[name]}`, not as they are now. "
-                     "It goes when the next `ajx run` of this trial ends. If you took a secret out of a report, delete that folder too."]
+        now.lines = [f"ajx still has a copy of these reports in `{copies[name]}`, not as they are now. "
+                     "It goes when an `ajx run` of this trial has ended and no cleanup is owed. If you took a secret out of a report, delete that folder too."]
         said.append(_part(name, "", now, [], False, False))
     return said
 

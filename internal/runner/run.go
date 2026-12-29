@@ -2791,7 +2791,7 @@ func (r *Run) stageNormalize() error {
 func (r *Run) wrotePages(names ...string) {
 	pages := util.MapOr(r.State["pages"])
 	for _, name := range names {
-		pages[name] = spec.PageSum(filepath.Join(r.RunDir, name))
+		pages[name] = spec.PageSums(filepath.Join(r.RunDir, name))
 	}
 	r.State["pages"] = pages
 }

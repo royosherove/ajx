@@ -275,8 +275,8 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		parts = append(parts, GoneReports(out)...)
 		if copies := spec.OtherCopies(out); len(copies) > 0 && LockError(out) == nil {
 			for _, id := range util.SortedKeys(copies) {
-				parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"ajx was stopped before its end and still has a copy of these reports in `" + copies[id] +
-					"`, not as they are now. It goes when the next `ajx run` of this trial ends. If you took a secret out of a report, delete that folder too."}}, nil, false, false))
+				parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"ajx still has a copy of these reports in `" + copies[id] +
+					"`, not as they are now. It goes when an `ajx run` of this trial has ended and no cleanup is owed. If you took a secret out of a report, delete that folder too."}}, nil, false, false))
 			}
 		}
 	}
