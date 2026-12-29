@@ -6172,7 +6172,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.refuse(spec)
         for note in second_run(out, named):
             log(note)
-    note = util.own_folder(out, ours=util.default_output(out), siblings=True)
+    note = util.own_output(out)
     if note:
         log(note)
     unknown = [s for s in (stages or []) if s not in STAGES]

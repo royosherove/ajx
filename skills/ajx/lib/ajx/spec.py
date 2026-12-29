@@ -14,7 +14,7 @@ from pathlib import Path
 from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
-from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
+from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file, taken_by_git
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -1944,12 +1944,12 @@ def _special(path):
 
 def left_out_notes(spec):
     """One line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to, and
-    outside_links.hook_notes."""
-    found, shared = [], {}
+    outside_links.hook_notes. First util.taken_by_git."""
+    found, shared, taken = [], {}, [line for line in (taken_by_git(spec["trial"]["output_dir"]),) if line]
     try:
         fixture_filter(spec, special=found, shared=shared)
     except SpecError:
-        return []   # said elsewhere, and nothing is copied
+        return taken   # said elsewhere, and nothing is copied
     from . import inputfiles, outside_links, project_files   # they import this module
     notes = [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {inputfiles.listing(found)}"] if found else []
     fixture, workspaces, own = os.path.realpath(spec["task"].get("fixture_dir") or "/"), _own_folders(spec)[3], set()
@@ -1966,7 +1966,7 @@ def left_out_notes(spec):
     if own:
         notes.append("where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "
                      f"{inputfiles.listing(sorted(own, key=os.fsencode))}. If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
-    return notes + outside_links.hook_notes(spec)
+    return taken + notes + outside_links.hook_notes(spec)
 
 
 def fixture_filter(spec, dst=None, special=None, shared=None):

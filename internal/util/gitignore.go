@@ -31,13 +31,13 @@ type OwnFolder struct {
 	Ours     bool        // its name or its records say that ajx made it, also when it was there already
 	Top      string      // the output folder it lies in; the choice made for that one counts
 	Mode     fs.FileMode // 0: 0o755
-	Siblings bool        // reports tracked in a folder beside it are a person's choice too
+	Siblings bool        // attempts tracked in a folder beside it are a person's choice too
 }
 
 // Make makes folder and has git leave it out. A folder that was there already
 // stays as it is, unless Ours. A .gitignore that is there is never changed, and
-// a folder git tracks files of is a person's choice. It returns what a person
-// should hear, or "".
+// attempts that git tracks are a person's choice (trackedByGit). It returns what
+// a person should hear, or "".
 func (o OwnFolder) Make(folder string) (string, error) {
 	if o.Mode == 0 {
 		o.Mode = 0o755
@@ -58,11 +58,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 	}
 	tracked, asked := trackedByGit(OrStr(o.Top, folder), o.Siblings)
 	if tracked {
-		if !made {
-			return "", nil
-		}
-		return fmt.Sprintf("git tracks reports in or beside %s, so ajx does not keep it out of git; look for secrets in it "+
-			"before you commit it", folder), nil
+		return "", nil // TakenByGit says it before a start
 	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) { // another ajx was faster
@@ -83,6 +79,41 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		return "", nil
 	}
 	return fmt.Sprintf("git leaves %s out, as reports can hold secrets. To commit them, see the .gitignore in it", folder), nil
+}
+
+// OwnOutput is Make for an output folder: each command that makes one asks
+// this. A folder that was there already is the person's, unless it is in the
+// place ajx names itself: ajx-reports/<product>/<id>, and that is no repository.
+func OwnOutput(output string) (string, error) {
+	place := filepath.Dir(filepath.Dir(output))
+	_, err := os.Lstat(filepath.Join(place, ".git"))
+	return OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && err != nil, Siblings: true}.Make(output)
+}
+
+// TakenByGit is one line when `git add` takes the attempts that a run would now
+// make in this output folder, or "".
+func TakenByGit(output string) string {
+	top, why := RealPath(output), "the .gitignore in it lets them in"
+	if !InRepository(top) {
+		return ""
+	}
+	if !IgnoreMarked(top) {
+		if tracked, _ := trackedByGit(top, true); !tracked {
+			return "" // Make closes each of them
+		}
+		why = "earlier ones in it or beside it are committed"
+	}
+	there := thereIs(top)
+	_, err := askGit(there, "check-ignore", "-q", "--no-index", "--", filepath.Join(top, "runs", "new", "execute.raw.jsonl"))
+	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 1 { // 0: a rule leaves them out
+		return ""
+	}
+	mkdir := ""
+	if there != top {
+		mkdir = "mkdir -p " + ShellQuote(output) + " && "
+	}
+	return fmt.Sprintf("`git add` takes the reports of new attempts in %s, as %s. They can hold secrets, such as what the agent printed. To keep new ones "+
+		`out of git, type: %sprintf '\n/runs/\n/synthesis/\n/share/\n' >> %s`, output, why, mkdir, ShellQuote(output+"/.gitignore"))
 }
 
 var ignoreLock sync.Mutex
@@ -146,36 +177,62 @@ func InRepository(folder string) bool {
 	}
 }
 
-// trackedByGit: git tracks a file in folder, or with siblings the reports in a
-// folder beside it. asked is false when git was not asked or gave no answer, as
-// outside a repository.
+// trackedByGit: git tracks the plan and an attempt in folder, or with siblings
+// in a folder beside it: somebody committed what a run keeps. A file of the
+// person's there, or a page of ajx's, says nothing about attempts. asked is false
+// when git was not asked or gave no answer, as outside a repository.
 func trackedByGit(folder string, siblings bool) (tracked, asked bool) {
 	folder = RealPath(folder)
 	parent, name := filepath.Dir(folder), filepath.Base(folder)
 	if !InRepository(parent) {
 		return false, false // and no question: on a Mac without its developer tools `git` opens a window
 	}
+	there := thereIs(parent) // git still tracks a folder that somebody deleted
+	listed, err := askGit(there, "ls-files", "-z")
+	if err != nil {
+		return false, false
+	}
+	way := ""
+	if parent != there {
+		way = strings.TrimPrefix(strings.TrimPrefix(parent, there), "/") + "/"
+	}
+	plans, attempts := map[string]bool{}, map[string]bool{}
+	for _, path := range bytes.Split(listed, []byte{0}) {
+		rest, below := strings.CutPrefix(string(path), way)
+		n := strings.Split(rest, "/")
+		if !below || !siblings && n[0] != name {
+			continue
+		}
+		plans[n[0]] = plans[n[0]] || len(n) == 2 && n[1] == "matrix-plan.json"
+		attempts[n[0]] = attempts[n[0]] || len(n) == 4 && n[1] == "runs" && n[3] == "state.json"
+		if plans[n[0]] && attempts[n[0]] {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// thereIs is folder, or the nearest one above it that is there.
+func thereIs(folder string) string {
+	for st, err := os.Stat(folder); err != nil || !st.IsDir(); st, err = os.Stat(folder) {
+		folder = filepath.Dir(folder)
+	}
+	return folder
+}
+
+// askGit asks the person's git in folder.
+func askGit(folder string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "ls-files", "-z")
-	cmd.Dir = parent
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Dir = folder
 	cmd.WaitDelay = time.Second
 	for _, kv := range os.Environ() {
 		if !hookVariable.MatchString(kv) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	listed, err := cmd.Output()
-	if err != nil {
-		return false, false
-	}
-	for _, path := range bytes.Split(listed, []byte{0}) {
-		first, rest, below := strings.Cut(string(path), "/")
-		if below && (first == name || siblings && rest == "matrix-plan.json") {
-			return true, true
-		}
-	}
-	return false, true
+	return cmd.Output()
 }
 
 // RealPath is Path.resolve() (non-strict): absolute, links of the part that

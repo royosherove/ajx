@@ -1617,9 +1617,9 @@ _IGNORE_LOCK = threading.Lock()
 
 def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     """Make a folder of ajx's own, and have git leave it out. A folder that was there already stays as it is, unless
-    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, and a folder
-    git tracks files of is a person's choice. `top`: the output folder it lies in; the choice made for that one counts.
-    `siblings`: reports tracked in a folder beside it are that choice too. Returns what a person should hear, or ""."""
+    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, and attempts that
+    git tracks are a person's choice (_tracked_by_git). `top`: the output folder it lies in; the choice made for that one counts.
+    `siblings`: attempts tracked in a folder beside it are that choice too. Returns what a person should hear, or ""."""
     folder, made = Path(folder), False
     folder.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1632,8 +1632,7 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
         return ""
     tracked = _tracked_by_git(top or folder, siblings)
     if tracked:
-        return (f"git tracks reports in or beside {folder}, so ajx does not keep it out of git; look for secrets in it "
-                "before you commit it" if made else "")
+        return ""   # taken_by_git says it before a start
     try:
         fh = open(folder / ".gitignore", "x", encoding="ascii")
     except FileExistsError:   # another ajx was faster
@@ -1648,10 +1647,31 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
             if tracked is False else "")
 
 
-def default_output(out):
-    """`ajx-reports/<product>/<id>` is ajx's own place, also when an older ajx made it. A repository of that name is not."""
+def own_output(out):
+    """own_folder for an output folder: each command that makes one asks this. `ajx-reports/<product>/<id>` is ajx's own
+    place, also when an older ajx made it. A repository of that name is not."""
     place = Path(out).parent.parent
-    return place.name == "ajx-reports" and not os.path.lexists(place / ".git")
+    return own_folder(out, ours=place.name == "ajx-reports" and not os.path.lexists(place / ".git"), siblings=True)
+
+
+def taken_by_git(out):
+    """One line when `git add` takes the attempts that a run would now make in this output folder, or ""."""
+    top = Path(os.path.realpath(out))
+    if not in_repository(top):
+        return ""
+    if ignore_marked(top):
+        why = "the .gitignore in it lets them in"
+    elif _tracked_by_git(top, True):
+        why = "earlier ones in it or beside it are committed"
+    else:
+        return ""   # own_folder closes each of them
+    there = _there(top)
+    asked = _git(there, "check-ignore", "-q", "--no-index", "--", str(top / "runs" / "new" / "execute.raw.jsonl"))
+    if asked is None or asked.returncode != 1:   # 0: a rule leaves them out
+        return ""
+    make = "" if there == top else f"mkdir -p {shlex.quote(str(out))} && "
+    return (f"`git add` takes the reports of new attempts in {out}, as {why}. They can hold secrets, such as what the agent printed. To keep new ones "
+            f"out of git, type: {make}printf '\\n/runs/\\n/synthesis/\\n/share/\\n' >> {shlex.quote(f'{out}/.gitignore')}")
 
 
 def agent_folders(root, folders):
@@ -1680,22 +1700,34 @@ def in_repository(folder):
 
 
 def _tracked_by_git(folder, siblings):
-    """Whether git tracks a file in folder, or with `siblings` the reports in a folder beside it. None: git was not
+    """Whether git tracks the plan and an attempt in folder, or with `siblings` in a folder beside it: somebody committed
+    what a run keeps. A file of the person's there, or a page of ajx's, says nothing about attempts. None: git was not
     asked or gave no answer, as outside a repository."""
     folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
     if not in_repository(folder.parent):
         return None   # and no question: on a Mac without its developer tools `git` opens a window
+    there = _there(folder.parent)   # git still tracks a folder that somebody deleted
+    listed = _git(there, "ls-files", "-z")
+    if listed is None or listed.returncode != 0:
+        return None
+    way = "".join(f"{part}/" for part in folder.parent.relative_to(there).parts)
+    names = [name[len(way):].split("/") for name in map(os.fsdecode, listed.stdout.split(b"\0")) if name.startswith(way)]
+    plans = {n[0] for n in names if n[1:] == ["matrix-plan.json"] and (siblings or n[0] == folder.name)}
+    return any(len(n) == 4 and n[0] in plans and n[1] == "runs" and n[3] == "state.json" for n in names)
+
+
+def _there(folder):
+    return next(place for place in (folder, *folder.parents) if place.is_dir())
+
+
+def _git(folder, *args):
+    """The person's git, asked in folder. None: it did not run to an end."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     try:
-        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z"], cwd=folder.parent, env=env,
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=folder, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
-    if listed.returncode != 0:
-        return None
-    names = [os.fsdecode(name).split("/") for name in listed.stdout.split(b"\0")]
-    return any(len(n) > 1 and n[0] == folder.name or siblings and len(n) == 2 and n[1] == "matrix-plan.json"
-               for n in names)
 
 
 def _drain(stream, tail, over):

@@ -151,7 +151,9 @@ class FixtureCopyTests(unittest.TestCase):
                            ("docs/moved", False), ("docs/moved/runs/a-r1/state.json", False), ("docs/loose", True), ("t3/ajx-reports/p/x", True)):
             with self.subTest(name):
                 self.assertEqual(bool(leave_out(str((self.repo / name).parent), [os.path.basename(name)])), want)
-        self.assertEqual(specmod.left_out_notes(spec), [
+        taken, *notes = specmod.left_out_notes(spec)
+        self.assertTrue(taken.startswith(f"`git add` takes the reports of new attempts in {self.repo}/reports, as earlier ones"), taken)
+        self.assertEqual(notes, [
             "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md. "
             "If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it"])
         (self.repo / "reports/input-files.json").write_text('{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"trial": {"task-prompt.md": "x"}, "fixture": null}}')
