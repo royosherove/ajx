@@ -172,9 +172,13 @@ func (r *Reports) Own(id string) {
 
 func (r *Reports) aside(id string) string { return r.kept.out + "/replaced/" + id + "-" + randomName() }
 
-// moves puts what stands at path aside, where git leaves it out too.
+// moves puts what stands at path aside, where git leaves it out too: by a .gitignore in that folder, as `replaced` can be a person's.
 func (r *Reports) moves(path, aside string) error {
-	if _, err := (util.OwnFolder{Ours: true, Top: r.kept.out, Siblings: true}).Make(r.kept.out + "/replaced"); err != nil {
+	folder := filepath.Dir(aside)
+	if isDir(path) {
+		folder = path
+	}
+	if _, err := (util.OwnFolder{Ours: true, Top: r.kept.out, Siblings: true}).Make(folder); err != nil {
 		return err
 	} else if err = os.MkdirAll(filepath.Dir(aside), 0o755); err != nil {
 		return err

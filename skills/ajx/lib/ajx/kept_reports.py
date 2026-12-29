@@ -190,8 +190,8 @@ class Reports:
         return f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"
 
     def _moves(self, path, aside):
-        """Puts what stands at path aside, where git leaves it out too."""
-        own_folder(f"{self.kept.out}/replaced", ours=True, top=self.kept.out, siblings=True)
+        """Puts what stands at path aside, where git leaves it out too: by a .gitignore in that folder, as `replaced` can be a person's."""
+        own_folder(path if os.path.isdir(path) else os.path.dirname(aside), ours=True, top=self.kept.out, siblings=True)
         os.makedirs(os.path.dirname(aside), exist_ok=True)
         os.rename(path, aside)
 

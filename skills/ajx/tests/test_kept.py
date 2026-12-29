@@ -764,7 +764,7 @@ class KeptTests(unittest.TestCase):
                         f"rm -rf old/a-r3/[a-z]*; rm -rf {out}; mkdir {out}{store}")
                 self.said.clear()
                 self.run_reports()
-                self.sh(f"grep -c theirs {out}/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test -e {out}/replaced/.gitignore && test -e {out}/replaced/a-r1-*/state.json && ! ls -d {out}/replaced/a-r1-*/.gitignore")
+                self.sh(f"grep -c theirs {out}/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test ! -e {out}/replaced/.gitignore && test -e {out}/replaced/a-r1-*/state.json && test -e {out}/replaced/a-r1-*/.gitignore && ! grep theirs {out}/replaced/a-r1-*/.gitignore")
                 self.sh("! git -C trial add -An . | grep reports/r")
                 said = "\n".join(self.said)
                 self.assertEqual((said.count("NOTE a folder of a-r2 came back"), said.count("a folder of a-r3")), (1, 0), said)

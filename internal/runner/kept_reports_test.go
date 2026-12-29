@@ -370,7 +370,7 @@ func TestAGitignoreIsNeverTakenForAnotherReport(t *testing.T) {
 		k.sh("for i in 1 2 3; do echo '# theirs' >> " + out + "/runs/a-r$i/.gitignore; done; sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/*/state.json; rm " + out + "/runs/*/*.b; mv " + out + "/runs old; rm -rf old/a-r3/[a-z]*; rm -rf " + out + "; mkdir " + out + store)
 		k.said = nil
 		k.run(path, false, withArchive...)
-		k.sh("grep -c theirs " + out + "/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test -e " + out + "/replaced/.gitignore && test -e " + out + "/replaced/a-r1-*/state.json && ! ls -d " + out + "/replaced/a-r1-*/.gitignore")
+		k.sh("grep -c theirs " + out + "/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test ! -e " + out + "/replaced/.gitignore && test -e " + out + "/replaced/a-r1-*/state.json && test -e " + out + "/replaced/a-r1-*/.gitignore && ! grep theirs " + out + "/replaced/a-r1-*/.gitignore")
 		if left := k.sh("git -C trial add -An . | grep reports/r || true"); left != "" {
 			t.Error(left)
 		}
