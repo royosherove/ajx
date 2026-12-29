@@ -1518,7 +1518,7 @@ func TestAfterAStopNoAttemptStartsThatThePageDidNotName(t *testing.T) {
 		d.plan(), func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() }); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(runDirs(d.out()), ","); got != "demo-r2" {
+	if got := strings.Join(runDirs(d.out(), nil), ","); got != "demo-r2" {
 		t.Fatalf("started %s; the page had named demo-r2", got)
 	}
 }

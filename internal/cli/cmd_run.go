@@ -217,6 +217,11 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		return 2, spec.Errorf("--cleaned-by-hand needs --runs with the attempts you cleaned up, and --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
 	}
+	if !ns.Bool("dry_run") && (len(stages) == 0 || util.Contains(stages, "execute")) {
+		if err := lostOutside(sp); err != nil {
+			return 2, err
+		}
+	}
 	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), OnlyRuns: onlyRuns, Stages: stages,
 		KeepWorkspace: ns.Bool("keep_workspace"), CleanedByHand: ns.Bool("cleaned_by_hand"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
 	if err != nil {

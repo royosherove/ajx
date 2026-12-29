@@ -442,7 +442,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 				if err == nil {
 					whole := util.Copy(sp) // the folder may hold attempts of the other cells
 					whole["cells"] = allCells
-					err = runner.DoctorOutputError(whole)
+					if err = runner.DoctorOutputError(whole); err == nil {
+						err = lostOutside(whole)
+					}
 					if err == nil && !offline {
 						err = runner.RefuseToday(r.ctx, whole, func(line string) { r.line("    NOTE %s", line) })
 					}
