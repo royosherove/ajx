@@ -52,7 +52,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
 | `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
-| `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of this attempt's checks and cleanup, and of each later attempt's commands, reads `not kept: ...`. `given_before`: the same of a try whose `[[preflight]]` failed, with its token. Missing: an older ajx made the attempt |
+| `state.json` | `execute.error_text` | How a worker that ended with an error began to say why: its last message, else the first line of its error output, with known values hidden or `not kept: ...`. The console shows it. "" when it said nothing |
+| `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of this attempt's checks and cleanup, and of each later attempt's commands (also in `doctor`), reads `not kept: ...`. `given_before`: the same of a try whose `[[preflight]]` failed, with its token. Missing: an older ajx made the attempt |
 | `state.json` | `shell_values` | A keyed digest of each variable of the shell that began the attempt, by its name (`values`), never the value, and when (`at`). Owed checks and cleanups wait while one differs that no terminal sets anew. Without `.ajx-console/settings.key` there is no digest (`key` is empty, each value `unknown`), and they wait in every later call |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
@@ -444,14 +445,21 @@ puts a `.gitignore` into the folders it makes itself, and `git add .` takes
 nothing out of them: the output folder and the console's `.ajx-console`. When the
 output folder was there before AJX, AJX adds none to it. The attempts
 (`runs/<run_id>`), `synthesis` and `share` in it get one each, which comes back first when a command of the trial deletes the reports; the pages beside
-them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git. An
+them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git,
+and they can quote what the agent said: read them before you commit them. An
 `ajx-reports` folder counts as made by AJX.
 
 To commit reports, delete the last line (`*`) of that `.gitignore` and keep the
 file; look for secrets first. AJX never changes a `.gitignore` that is there. It
-also adds none when git already tracks a file in the output folder, or the
-`matrix-plan.json` of an output folder beside it: such reports are committed on
-purpose, and new ones stay open to git as before.
+also adds none when git already tracks attempts in the output folder or in one
+beside it (`state.json` and `run.json` of a `runs/<run_id>`): new ones stay
+open to git as before. A file of your own that git tracks there, or a page such as
+`index.html`, opens nothing: git keeps what it tracks, and new attempts stay out.
+To commit one file more, use `git add -f`.
+
+Where git takes new attempts, `validate`, `doctor` and `run` say so before the
+start, with the command that keeps new ones out. It changes nothing that git
+tracks already.
 
 The same holds for a `workspace_root` that AJX makes inside a repository: git
 leaves out the agent's home and configuration folders there. It does not leave

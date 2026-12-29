@@ -244,7 +244,7 @@ func stderrTailN(text string, lines, limit int) string {
 // dockerFailure is a durable record of a failed Docker command: exit code,
 // bounded stderr tail, known-engine hint.
 func dockerFailure(result DockerResult) util.M {
-	record := util.M{"exit_code": int64(result.Code), "stderr_tail": stderrTail(result.Stderr)}
+	record := util.M{"exit_code": int64(result.Code), "stderr_tail": stderrTail(util.Hide(result.Stderr))}
 	if vmMountError.MatchString(util.S(record["stderr_tail"])) {
 		record["hint"] = VMMountHint
 	}

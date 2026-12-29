@@ -623,6 +623,7 @@ def refuse_version(spec, log):
         log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({known_values.hide(inputfiles.listing(versions))}): "
             f"product_version_cmd is gone from {Path(spec['path']).name}. {REUSE}")
         return
+    marks = given.Outside(spec, log)
     known, unsure, changed = {}, {}, []   # known: environment -> version, so that equal cells ask once
 
     def ask(cell, again=False):
@@ -646,6 +647,7 @@ def refuse_version(spec, log):
             then, gone = known_values.hide(before), known_values.hide(after or "")   # an older ajx recorded what is hidden now
             if raw or known_values.REDACTED in (today or "") and known_values.REDACTED not in then:
                 then = gone = known_values.REDACTED
+            shown = given.version(marks, today, line, before, create=False)
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
             elif before.startswith(NO_VERSION):
@@ -661,15 +663,15 @@ def refuse_version(spec, log):
             elif today == before:
                 doubt(f"it was {gone!r} after the worker, and is {then!r} again", rid)
             elif outside is None:
-                doubt(f"it was {then!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
+                doubt(f"it was {then!r} then, product_version_cmd prints {shown!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
             elif today in folder["versions"] or any(same_version(spec, v, line) for v in folder["versions"]):
-                doubt(f"it was {then!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
+                doubt(f"it was {then!r} then and is {shown!r} now, and attempts in this folder met both: the trial itself may install them", rid)
             elif folder["cut_versions"] or after != before:
-                doubt(f"it was {then!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
+                doubt(f"it was {then!r} then and is {shown!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
             elif ask(cell, again=True)[0] != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
-                changed.append(f"{rid}: {before!r} -> {today!r}")
+                changed.append(f"{rid}: {known_values.hide(before)!r} -> {shown!r}")
     if changed:
         raise specmod.SpecError(
             f"the attempts in this output folder were made with another version of the product ({inputfiles.listing(changed)}), so "
@@ -2604,11 +2606,14 @@ class Run(held_sign_in.Holder):
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
         other_shell.record(self)
+        given.add(self)
         if self.environment_profile:
             self.state["environment"], self.state["commands_started"] = self.runner.plan(ctx), True
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
+            for tool in (self.state["environment_report"].get("inventory") or {}).get("tools") or ():
+                tool.update({key: given.program_version(self, tool[key]) for key in ("stdout", "stderr") if tool.get(key)})
             owncopy.own_copy(self.spec, paths["workspace"], rest=False)
             self._links_changed(paths["workspace"])
             write_record(self.run_dir / "environment.json",
@@ -2707,9 +2712,12 @@ class Run(held_sign_in.Holder):
         else:
             probes = {k: _probe(v) for k, v in DEFAULT_PROBES.items()}
             probes["os"] = f"{platform.system()} {platform.release()} {platform.machine()}"
-            harness_facts = {"version_before": self.harness.version(), "available": self.harness.available()}
+            harness_facts = {"version_before": given.program_version(self, self.harness.version()), "available": self.harness.available()}
+        specmod.note_workspace(self.spec, ctx["workspace"])   # a [[setup]] can have brought it
         checks, view = envcheck.inspect_cell(self.spec, self.cell, self.harness, self.auth, self.runner,
                                              ctx["workspace"], ctx, identities=True)
+        default_identity = envcheck.default_identity_warning(checks, lambda text: given.answer(self, text))
+        checks.update({key: given.identity(self, checks[key]) for key in ("task_identity", "default_aws_identity")}, auth_identity=given.answer(self, checks["auth_identity"]))
         snapshot = {
             "taken_at": now(), "probes": probes,
             "harness": {"name": self.harness.name, **harness_facts, "verified_live": self.harness.verified_live,
@@ -2737,7 +2745,7 @@ class Run(held_sign_in.Holder):
         write_record(self.run_dir / "environment.json", snapshot)
         if problems:
             self.log(f"[{self.run_id}] auth warnings: {problems}")
-        for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks),
+        for warning in envcheck.warnings(checks, self.auth, view) + [default_identity,
                                                                      self._image_user(ctx)]:
             if warning:
                 self.log(f"[{self.run_id}] env warning: {warning}")
@@ -2827,7 +2835,7 @@ class Run(held_sign_in.Holder):
                        else "cd / && " + shlex.join(argv))
             result = context_shell(command, ctx, timeout=20, location="environment")
             text = (result["stdout"] or result["stderr"]).strip()
-            version = text.splitlines()[0][:160] if result["exit_code"] == 0 and text else None
+            version = given.program_version(self, text.splitlines()[0][:160]) if result["exit_code"] == 0 and text else None
         return {"available": available["exit_code"] == 0, "version_before": version,
                 "checked_in": "agent environment"}
 
@@ -2879,6 +2887,8 @@ class Run(held_sign_in.Holder):
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
                                  **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
+        if proc["exit_code"] and not proc["timed_out"]:
+            self.state["execute"]["error_text"] = given.worker_error(self, self.harness, None)
         if proc.get("argument_problem"):
             self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not worker_owner.launched(self.process_record):
@@ -4271,7 +4281,7 @@ class Run(held_sign_in.Holder):
             except (RuntimeError, ValueError):
                 env["harness_version_after"] = None
         else:
-            env["harness_version_after"] = self.harness.version()
+            env["harness_version_after"] = given.program_version(self, self.harness.version(), (env.get("harness") or {}).get("version_before"))
         if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
             env["product_version_after"] = given.version(self, *self._product_version(ctx), env.get("product_version_before")) if Path(ctx["workspace"]).exists() else None
         try:
@@ -4295,6 +4305,9 @@ class Run(held_sign_in.Holder):
         if self.status("execute") != "done":
             tel["limitations"].append(f"execute stage status {self.status('execute')}: evidence may be partial")
         write_json(self.run_dir / "telemetry.execute.json", tel)
+        ex = self.state.get("execute") or {}
+        if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
+            ex["error_text"] = given.worker_error(self, self.harness, tel)
         write_text(self.run_dir / "events.jsonl", "".join(
             json.dumps({k: v for k, v in ev.items() if k != "input_raw"}, ensure_ascii=False) + "\n" for ev in tel["events"]))
         verify = read_json(self.run_dir / "verify.json", {})
@@ -6172,7 +6185,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.refuse(spec)
         for note in second_run(out, named):
             log(note)
-    note = util.own_folder(out, ours=util.default_output(out), siblings=True)
+    note = util.own_output(out)
     if note:
         log(note)
     unknown = [s for s in (stages or []) if s not in STAGES]
