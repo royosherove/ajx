@@ -70,23 +70,26 @@ func TestWhoseReports(t *testing.T) {
 func TestAnUpdateOfAjxChangesNoStartingFiles(t *testing.T) {
 	top := Resolve(t.TempDir())
 	repo, out := top+"/repo", top+"/out"
-	laidOut(t, repo, map[string]string{"a.txt": "a", "old/runs/a-r1/state.json": `{"stages": {"archive": {}}}`, "old/runs/exp/own.csv": "own", "old/runs/a-r1/x": "own", "old/runs/exp-r1/run.json": "{}"})
-	for _, args := range []string{"init -q", "add -f old/runs/exp old/runs/exp-r1"} {
+	laidOut(t, repo, map[string]string{"a.txt": "a", "old/runs/a-r1/state.json": `{"stages": {"archive": {}}}`, "old/runs/exp/own.csv": "own", "old/runs/a-r1/x": "x", "b/matrix-plan.json": `{"trial_file": "` + repo + `/t.toml"}`, "b/runs/exp-r1/run.json": "{}"})
+	for _, args := range []string{"init -q", "add -f old/runs/exp b/runs/exp-r1"} {
 		if said, err := exec.Command("git", append([]string{"-C", repo}, strings.Fields(args)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %s", args, said)
 		}
 	}
 	laidOut(t, top, map[string]string{"t/trial.toml": "", "out/runs/a-r1/state.json": "{}"})
 	sp := M{"path": top + "/t/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": out, "workspace_root": top + "/ws"}, "cells": []any{}}
-	record := func(at time.Time) []string {
-		laidOut(t, out, map[string]string{InputsFile: `{"recorded_at": "` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `", "ajx_files": [], "files": {"trial": {}, "fixture": {"a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x", "old/runs/a-r1/x": "x"}}}`})
+	record := func(at time.Time, more string) []string {
+		laidOut(t, out, map[string]string{InputsFile: `{"recorded_at": "` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `", ` + more + `"ajx_files": [], "files": {"trial": {}, "fixture": {"a.txt": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 1", "old/runs/a-r1/state.json": "x", "old/runs/exp/other": "x", "old/runs/a-r1/x": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 1"}}}`})
 		return CheckInputs(sp).Changed
 	}
-	if got := record(time.Now().Add(time.Minute)); len(got) != 2 || !strings.Contains(got[0], "old/runs/exp/other (gone") || !strings.Contains(got[1], "old/runs/exp/own.csv (new") {
+	if got := record(time.Now().Add(time.Minute), ""); len(got) != 2 || !strings.Contains(got[0], "old/runs/exp/other (gone") || !strings.Contains(got[1], "old/runs/exp/own.csv (new") {
 		t.Errorf("the reports and exp-r1 are no change, the person's own files are: %q", got)
 	}
-	if got := record(time.Now().Add(-time.Hour)); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "own.csv (new") }) {
+	if got := record(time.Now().Add(-time.Hour), ""); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "own.csv (new") }) {
 		t.Errorf("a file that came later is new: %q", got)
+	}
+	if got := record(time.Now().Add(time.Minute), `"reports_by": "content", `); len(got) != 4 {
+		t.Errorf("with a record of this ajx each change counts: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "old/runs/a-r1/state.json")); err != nil {
 		t.Error(err)

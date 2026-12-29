@@ -223,7 +223,7 @@ class InputCheck:
         if self.record is not None:
             if self.record.get("adopted_at") is not None:
                 record["adopted_at"] = self.record["adopted_at"]
-            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -823,7 +823,7 @@ def check(spec):
         c.older, c.unknown = True, _OLDER_ATTEMPTS
     if c.started:
         _compare_agent_folders(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said, "reports_by": "content",
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -1022,7 +1022,7 @@ def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times,
         starting = bool(fixture) and specmod._inside(path, fixture)
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
-        if (not there or not then and info.st_mtime_ns < (times.recorded or 0)) and older(path, there):
+        if c.record.get("reports_by") is None and (not there or not then and _changed_at(info) < (times.recorded or 0)) and older(path, there):
             continue
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))

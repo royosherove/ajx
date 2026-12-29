@@ -939,7 +939,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths), "reports_by": byContent}
 	return c
 }
 
@@ -1249,7 +1249,7 @@ func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own m
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case (!there || !then && recorded.After(f.info.ModTime())) && older(path, there):
+		case c.Record["reports_by"] == nil && (!there || !then && recorded.After(changedAt(f.info))) && older(path, there):
 			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue
@@ -1439,7 +1439,7 @@ func (c *InputCheck) Save(sp M) error {
 			record["adopted_at"] = at
 		}
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]

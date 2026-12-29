@@ -129,7 +129,7 @@ its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own);
 Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and Mill's `out` folder when git does not track it, which each builds anew;
 Gradle's configuration cache (`.gradle/configuration-cache`: with it a build in a workspace can work in the user's own folder), when git does not track it; the
 output folder of any other trial whose `trial.toml` is inside the fixture
-(known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one), and the folder of an attempt and each report file of AJX anywhere else
+(known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one), and what AJX wrote for an attempt, and each report file of AJX, anywhere else
 (known by what is in them, also after the project was moved or copied and when `matrix-plan.json` is gone); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
 folder outside the fixture is left out; a link to a folder inside them is
