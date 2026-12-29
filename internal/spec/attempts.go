@@ -18,15 +18,15 @@ func AttemptsIn(out string, sp M) ([]string, error) {
 	entries, err := os.ReadDir(out + "/runs")
 	var ids []string
 	for _, e := range entries {
-		if isDir(out+"/runs/"+e.Name()) && !ofPerson(out, sp, e.Name()) {
+		if isDir(out+"/runs/"+e.Name()) && !OfPerson(out, sp, e.Name()) {
 			ids = append(ids, e.Name())
 		}
 	}
 	return ids, err
 }
 
-// ofPerson: the folder id in runs/ is no attempt. An attempt that lost its state stays one: it is in the plan, or ajx left something in it.
-func ofPerson(out string, sp M, id string) bool {
+// OfPerson: the folder id in runs/ is no attempt. An attempt that lost its state stays one: it is in the plan, or ajx left something in it.
+func OfPerson(out string, sp M, id string) bool {
 	dir := out + "/runs/" + id
 	if attemptIn(dir) != nil {
 		return false

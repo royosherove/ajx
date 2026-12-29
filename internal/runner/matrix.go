@@ -956,6 +956,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				log("WARNING " + why)
 			}
 		}
+		if why := MarksLost(sp); why != "" {
+			log("WARNING " + why)
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))
@@ -998,6 +1001,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		if checked.inputs.Started && checked.inputs.Record == nil && meta[spec.OlderTrial] == nil {
 			meta[spec.OlderTrial], meta[spec.OlderPlan] = meta["trial_sha256"], meta["planned_at"]
+		}
+		if o.DryRun { // it says nothing of marks that it would drop
+			util.Map(update["met"])["given"] = util.List(util.Get(meta, "met", "given"))
 		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
 		for k, v := range update {
@@ -1085,6 +1091,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+	} else if len(meta) > 0 { // a cleanup can have been given another key
+		meta["met"] = util.Copy(util.MapOr(meta["met"]))
+		util.Map(meta["met"])["given"] = marksToKeep(sp, out)
 		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
 	reports.Hold()

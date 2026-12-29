@@ -527,7 +527,7 @@ def _changed_the_machine(state):
 def met(spec):
     """What attempts of the folder met or may have left on the machine, also those that are out of the plan or whose run
     folder was deleted since (matrix-plan.json keeps it): "versions" of the product; "images", [name, id], in which
-    workers ran; and the attempts that were cut or failed before ajx asked for them, "cut_versions" and "cut_images"."""
+    workers ran; and the attempts that were cut or failed before ajx asked for them, "cut_versions" and "cut_images"; and "given" (given.marks_to_keep)."""
     out = Path(spec["trial"]["output_dir"])
     try:
         saved = inputfiles._dict(inputfiles._dict(read_json(out / "matrix-plan.json", {})).get("met"))
@@ -556,7 +556,7 @@ def met(spec):
         elif state.get("setup_started") and not state.get("preflight_made") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
             cut_images.add(run.name)
     return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
-            "cut_images": sorted(cut_images)}
+            "cut_images": sorted(cut_images), "given": given.marks_to_keep(spec, out)}
 
 
 @functools.lru_cache(maxsize=None)
@@ -6286,8 +6286,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")
+            if why := given.marks_lost(spec):
+                log(f"WARNING {why}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
+            here = met(spec)
+            if dry_run:   # it says nothing of marks that it would drop
+                here["given"] = inputfiles._dict(meta.get("met")).get("given") or []
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))
             contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
@@ -6300,7 +6305,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
-                "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
+                "met": here, "cells_contract": contract, "task_inputs": task_inputs(spec),
                 "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
@@ -6391,9 +6396,14 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
                 try:   # a person can delete a failed attempt's folder before the next run
-                    write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
+                    meta["met"] = met(spec)
+                    write_json(out / "matrix-plan.json", meta)
                 except OSError:
                     pass
+            elif meta:   # a cleanup can have been given another key
+                meta["met"] = {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}
+                with suppress(OSError):
+                    write_json(out / "matrix-plan.json", meta)
             reports.hold()
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)

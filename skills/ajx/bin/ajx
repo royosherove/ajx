@@ -604,6 +604,8 @@ def cmd_doctor(args):
     if spec:
         specmod.note_secrets({**spec, "cells": all_cells})
         marks = given.Outside(spec, lambda text: print(f"NOTE {text}"))
+        if why := given.marks_lost(spec):
+            print(f"NOTE {why}")
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
