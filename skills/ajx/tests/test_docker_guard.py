@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 import _guard  # noqa: F401
-from ajx import docker_guard, util
 
 HERE = Path(__file__).resolve().parent
 TABLE = json.loads((HERE / "docker_guard.json").read_text(encoding="utf-8"))
@@ -108,11 +107,6 @@ class DockerGuardTest(unittest.TestCase):
         for since, want in (("2026-01-01T00:00:00Z", ""), ("2026-01-01T01:30:00+02:00", ""), ("2025-12-31T00:00:00Z", ""), ("2026-01-01T00:00:01Z", "container shop-db-1, volume shop_data"), ("2025-12-31T23:30:00-01:00", "container shop-db-1, volume shop_data")):
             with self.subTest(since=since):   # the age tells where a docker may be another one, or is on only now
                 self.assertEqual(self.run_it("docker -H unix:///x compose -p shop down -v", since=since)[1], want)
-
-    def test_docker_made_it_while_a_command_of_the_worker_ran(self):
-        for case in TABLE["calls"]:
-            with self.subTest(case["name"]):
-                self.assertEqual(docker_guard._worker_made(case["calls"], util.parse_ts(case["made"]).timestamp(), "w1", ""), case["want"])
 
 
 if __name__ == "__main__":

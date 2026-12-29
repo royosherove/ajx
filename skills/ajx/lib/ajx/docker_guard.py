@@ -235,24 +235,6 @@ def after(run):
         _look(run)
 
 
-def _worker_made(calls, made, name, project):
-    """docker made this while a shell command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
-    nothing: lists and manuals have the person's too. A call that was asked for beside others can have waited for them, so it counts from the end of
-    those before it; one without an end can have run at any time, and does not count. calls: the events of the worker."""
-    named = re.compile(rf"(?:^|\\[nrt]|[^\w./-])(?:{re.escape(name)}|{re.escape(project or name)})(?:[^\w./-]|$)", re.ASCII)
-    calls = [(call, compose_name._seconds(call.get("at")), compose_name._seconds(call.get("end"))) for call in calls if call.get("kind") == "tool"]
-    for call, asked, ended in calls:
-        raw = inputfiles._dict(call.get("input_raw"))
-        typed = raw.get("command") or raw.get("cmd")
-        text = json.dumps(typed, ensure_ascii=False) + "\n" + (call.get("output") or "")
-        if not typed or asked is None or ended is None or ended < made or not re.search("docker|compose|Creat", text) or not named.search(text):
-            continue
-        before = [(start, end) for other, start, end in calls if other is not call and (start is None or start <= asked)]
-        if all(None not in each for each in before) and max([asked, *(end for _, end in before if end <= ended)]) < made + 1:
-            return True
-    return False
-
-
 def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME", "network NAME"]; None when docker gives no answer.
     first: before the first command of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's."""
@@ -336,10 +318,8 @@ def _look(run, first=False):
     execute = inputfiles._dict(run.state.get("execute"))
     start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
 
-    calls = None   # of the worker, read when it is asked for
-
     def look(kind, name, project, key, made):
-        nonlocal used, calls
+        nonlocal used
         new.add(key)
         if project and project == own:
             used = True
@@ -349,13 +329,8 @@ def _look(run, first=False):
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key in not_its and key not in theirs and not others:   # another attempt began while it was there, and met it
-            if calls is None:
-                calls = []
-                with contextlib.suppress(Exception):   # a plugin can parse by itself; without an answer it is held
-                    calls = run.harness.normalize(run.ctx(), "execute")["events"]
-            if any(home and home in name for home in homes) or _worker_made(calls, made, name, project):
-                return
+        if by_worker and key not in theirs and not others and any(home and home in name for home in homes):
+            return   # its worker named it after its workspace: another attempt that began meanwhile can have met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
