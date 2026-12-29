@@ -80,7 +80,7 @@ class FixtureCopyTests(unittest.TestCase):
 
     def test_other_trials_of_the_same_repo_are_left_out(self):
         # Their output is known by its plan file, a console's state folder by its name; an output folder
-        # kept as data is the person's when git tracks it, and nothing here is in git (test_whose_reports.py).
+        # kept as data (its trial is elsewhere) is the person's and is copied.
         def plan(folder, trial):
             (self.repo / folder / "runs").mkdir(parents=True)
             (self.repo / folder / "matrix-plan.json").write_text(json.dumps({"trial_file": trial}))
@@ -101,12 +101,12 @@ class FixtureCopyTests(unittest.TestCase):
         (self.repo / "docs/nan-report/matrix-plan.json").write_text('{"trial_file": "%s", "x": NaN}' % self.trial)
         leave_out = specmod.fixture_filter(self.load(self.elsewhere))
         self.assertEqual(leave_out(str(self.repo / "links"), ["runs", "key.json", "ci-runs"]), ["runs", "key.json", "ci-runs"])
-        self.assertEqual(leave_out(str(self.repo / "docs"), ["example-report", "relative-report", "nan-report"]), ["example-report"])
+        self.assertEqual(leave_out(str(self.repo / "docs"), ["example-report", "relative-report", "nan-report"]), [])
         shutil.rmtree(self.repo / "pipes")   # the copy itself cannot read a pipe, as before
         runner.run_matrix(self.load(self.elsewhere), stages=["prepare", "teardown", "release", "archive"],
                           synthesize=False, log=lambda _: None)
         self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + [
-            "docs/relative-report/matrix-plan.json",
+            "docs/example-report/matrix-plan.json", "docs/relative-report/matrix-plan.json",
             "docs/nan-report/matrix-plan.json"]))
 
     def test_only_files_and_folders_are_copied(self):
@@ -128,8 +128,8 @@ class FixtureCopyTests(unittest.TestCase):
                            "reports/matrix-plan.json": plan("trials/x/trial.toml", "reports"), "reports/matrix.md": "ajx",
                            "reports/runs/a-r1/state.json": '{"stages": {"archive": {}}}', "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "<title>demo: product asks</title>",
                            "reports/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x"}}}',
-                           "reports/late.md": "a note on the first attempt", "reports/aside/a-r1-old/state.json": "{}", "reports/aside/a-r1-old/report.html": "ajx",
-                           "reports/aside/a-r1-old/run.json": '{"journey_provenance": 1}', "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
+                           "reports/late.md": "a note on the first attempt", "reports/aside/a-r1-old/state.json": '{"stages": {"archive": {}}}', "reports/aside/a-r1-old/report.html": "ajx",
+                           "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
                            "results/own.txt": "o", "results/notes-r1/.gitignore": "*.tmp", "results/notes-r1/x.txt": "x", "results/share/issue.md": "ajx", "results/replaced/a-r1-0a1b2c3d/verify.json": "ajx",
                            "results/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": ["../results/share/issue.md"], "files": {}}', "results/matrix-plan.json": plan("t4/trial.toml", "before"), "results/runs/a-r1/state.json": '{"stages": {"archive": {}}}',
                            "trials/x/ajx-reports/p/old/matrix-plan.json": plan("trials/x/trial.toml", "trials/x/ajx-reports/p/old"), "trials/x/ajx-reports/mine.txt": "m",

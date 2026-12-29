@@ -529,8 +529,8 @@ func nestedWrites(repo string) []struct {
 		{"ajx-reports/mine.txt", "yours", true},
 		{"trials/x/expected.csv", "other", true},
 		{"trials/y/ajx-reports-old/r.txt", "r", true},
-		{"docs/kept/matrix-plan.json", `{"trial_file": "/elsewhere/trial.toml"}`, false}, // no git tracks it
-		{"docs/kept/runs/r1/state.json", "{}", false},
+		{"docs/kept/matrix-plan.json", `{"trial_file": "/elsewhere/trial.toml"}`, true},
+		{"docs/kept/runs/r1/state.json", "{}", true},
 		{"src/.ajx-console", "a file, not a console's folder", true},
 		{"../data/d.txt", "through a link", true},
 		{"../data/sub/new.txt", "through a link", true},

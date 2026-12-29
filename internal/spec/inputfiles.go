@@ -1171,8 +1171,7 @@ func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own m
 			key256 = key
 		}
 	}
-	said := util.Strings(c.Record["doctor_said"])
-	older := olderRule(sp, r.path)
+	said, older := util.Strings(c.Record["doctor_said"]), olderRule(sp, r.path)
 	recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
 	if c.differ == nil {
 		c.differ = M{}
@@ -1250,7 +1249,7 @@ func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own m
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case (!there || !then && recorded.After(changedAt(f.info))) && older(path, there): // an older ajx took other reports for starting files
+		case (!there || !then && recorded.After(f.info.ModTime())) && older(path, there):
 			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue

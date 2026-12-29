@@ -257,9 +257,9 @@ class TrialInsideItsFixtureTest(DemoCase):
                 "trials/y/out/matrix-plan.json": plan_of(self.repo / "trials/y/trial.toml"),
                 "trials/y/out/runs/r1/state.json": "{}",
                 "ci-out/build-1/matrix-plan.json": plan_of(self.trial),
-                "docs/kept/matrix-plan.json": plan_of("/elsewhere/trial.toml"), "docs/kept/runs/r1/state.json": "{}",   # no git tracks it
                 "src/a.txt": "b", "src/new.txt": "", "ajx-reports/mine.txt": "yours", "trials/x/expected.csv": "other",
-                "trials/y/ajx-reports-old/r.txt": "r", "src/.ajx-console": "a file, not a console's folder",
+                "trials/y/ajx-reports-old/r.txt": "r", "docs/kept/matrix-plan.json": plan_of("/elsewhere/trial.toml"),
+                "docs/kept/runs/r1/state.json": "{}", "src/.ajx-console": "a file, not a console's folder",
                 "../data/d.txt": "through a link", "../data/sub/new.txt": "through a link", "../one.txt": "2",
                 "trials/x/trial.toml": self.trial.read_text() + "# edited\n"}.items():
             with self.subTest(name):
@@ -268,7 +268,7 @@ class TrialInsideItsFixtureTest(DemoCase):
                 self.assertEqual(now != plan, holds != copied)
                 outcomes.append(now != plan)
                 plan, copied = now, holds
-        self.assertEqual(outcomes, [False] * 9 + [True] * 10)
+        self.assertEqual(outcomes, [False] * 7 + [True] * 12)
         # Two folders in the repo hold the same link text; a way to one of them, outside the repo, is swapped.
         for folder, text in (("v1", "one"), ("v2", "two")):
             self.write(self.repo / folder / "g", text)

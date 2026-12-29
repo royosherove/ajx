@@ -16,8 +16,6 @@
   "cleaned/runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}, \"place\": {\"run_dir\": \"$REPO/cleaned/runs/a-r1\"}}",
   "cleaned/own.txt": "own",
   "cleaned/note.txt": "own",
-  "cleaned-mv/runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}, \"place\": {\"run_dir\": \"$OLD/cleaned-mv/runs/a-r1\"}}",
-  "cleaned-mv/own.txt": "own",
   "old-runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
   "example/execute.raw.jsonl": "ajx",
   "example/verify.json": "{}",
@@ -42,7 +40,13 @@
   "reports/session/asks.md": "# Asks: mine",
   "reports/runs/exp4/state.json": "",
   "reports/runs/exp4/n.csv": "own",
-  "parts/runs/a-r1/verify.json": "{\"checks_with_auth_errors\": []}"
+  "parts/runs/a-r1/verify.json": "{\"checks_with_auth_errors\": []}",
+  "docs/report.html": "<title>demo: product asks</title>",
+  "docs/spec.csv": "own",
+  "docs/README.md": "own",
+  "reports/share/report.html": "<title>demo: product asks</title>",
+  "reports/share/review.csv": "own",
+  "ci-out/matrix.md": "# AJX matrix: x\n\nTask prompt sha256 `"
  },
  "elsewhere": {
   "runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
@@ -55,10 +59,11 @@
   "reports/runs/a-r1",
   "cleaned/runs",
   "cleaned/note.txt",
-  "cleaned-mv/runs",
   "old-runs",
   "example",
-  "ml"
+  "ml",
+  "docs/report.html",
+  "docs/spec.csv"
  ],
  "left_out": {
   "trials/b/ajx-reports/p/b": true,
@@ -70,11 +75,7 @@
   "reports/runs/exp-r2/n.csv": false,
   "cleaned": false,
   "cleaned/own.txt": false,
-  "cleaned/note.txt": true,
-  "cleaned/runs": true,
-  "cleaned-mv": false,
-  "cleaned-mv/own.txt": false,
-  "cleaned-mv/runs": true,
+  "cleaned/note.txt": false,
   "old-runs": false,
   "old-runs/a-r1": true,
   "example": true,
@@ -82,7 +83,7 @@
   "docs/noplan/runs/a-r1/state.json": false,
   "ml/runs/seed-r1/state.json": false,
   "ml/runs/seed-r2": false,
-  "to-old": true,
+  "to-old": false,
   "to-own": false,
   "reports/runs/a-r7": true,
   "reports/bert-r1/scores.csv": false,
@@ -92,14 +93,20 @@
   "reports/session/events.jsonl": false,
   "reports/runs/exp4/n.csv": false,
   "parts/runs/a-r1/verify.json": false,
-  "ci-out": true
+  "ci-out": true,
+  "cleaned/runs/a-r1": true,
+  "docs/report.html": true,
+  "docs/spec.csv": false,
+  "reports/share/report.html": true,
+  "reports/share/review.csv": false,
+  "to-old/runs/a-r1": true
  },
  "named": [
-  "$ELSE/",
-  "cleaned-mv/runs/",
-  "cleaned/note.txt",
+  "$ELSE/runs/a-r1/",
+  "cleaned/runs/a-r1/",
+  "docs/report.html",
   "example/",
   "old-runs/a-r1/"
  ],
- "old": "docs/noplan/, docs/results/, parts/"
+ "old": "docs/noplan/runs/a-r1/, docs/results/runs/a-r1/, parts/runs/a-r1/verify.json"
 }
