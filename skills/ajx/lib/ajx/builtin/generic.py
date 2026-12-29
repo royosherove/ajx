@@ -909,7 +909,12 @@ class FileExistsCheck(Check):
             yield from workspace.glob(pattern)
             return
 
+        seen = set()
+
         def walk(folder, parts):
+            if (folder, len(parts)) in seen:   # with two ** one folder is reached in many ways
+                return
+            seen.add((folder, len(parts)))
             try:
                 names = sorted(os.listdir(folder))
             except OSError:
@@ -922,9 +927,9 @@ class FileExistsCheck(Check):
             for path in (folder / one for one in names if deep or name.fullmatch(one)):
                 if not rest:
                     yield path
-                if deep and path.is_dir() and not path.is_symlink():
+                if deep and os.path.isdir(path) and not os.path.islink(path):   # path.is_dir() raises where the folder cannot be entered
                     yield from walk(path, parts)
-                elif not deep and rest and path.is_dir() and (not path.is_symlink() or cls._through_links(ctx, path.relative_to(workspace))):
+                elif not deep and rest and os.path.isdir(path) and (not os.path.islink(path) or cls._through_links(ctx, path.relative_to(workspace))):
                     yield from walk(path, rest)
         yield from walk(workspace, parts)
 
@@ -954,7 +959,7 @@ class FileExistsCheck(Check):
         name, ctx = cls._NAME_PART.sub(lambda m: m[0].replace("[", "[[]"), pattern), {"workspace": str(fixture), "spec": spec}
         try:
             now, by_name = (cls().run({**check, "path": path}, ctx) for path in (pattern, name))
-        except (ValueError, re.error):   # a wrong setting: the check itself says it
+        except (TypeError, ValueError, re.error):   # a wrong setting: the check itself says it
             return ""
         if not now["passed"] or by_name["passed"]:
             return ""

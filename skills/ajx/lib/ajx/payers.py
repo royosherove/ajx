@@ -72,7 +72,7 @@ def shell_payer(auth):
     orders = PAYERS.get(agent_of(auth), ())
     env = auth.env() if auth.plugin_name == "inherit" and orders else {}
     for name in "|".join(orders[0]).split("|") if auth.plugin_name == "inherit" and orders else ():
-        if str(env.get(name) or "").strip():
+        if name == "login" or str(env.get(name) or "").strip():   # ajx cannot see whether a login is saved
             return ""
         if name not in env and _is_on(os.environ.get(name)) and not env_name_matches(name, auth.unset()):
             return name

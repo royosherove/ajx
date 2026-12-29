@@ -88,7 +88,7 @@ func ShellPayer(auth Auth) string {
 	}
 	env := auth.Env()
 	for _, name := range strings.Split(strings.Join(orders[0], "|"), "|") {
-		if strings.TrimSpace(env[name]) != "" {
+		if name == "login" || strings.TrimSpace(env[name]) != "" { // ajx cannot see whether a login is saved
 			return ""
 		}
 		if _, given := env[name]; !given && isOn(os.Getenv(name)) && !util.Dropped(name, auth.Unset()) {

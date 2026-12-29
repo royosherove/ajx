@@ -200,6 +200,21 @@ class Lines(unittest.TestCase):
             self.assertIn("1 match(es): ['app/[slug]/page.tsx']", res["detail"])
             self.assertFalse([call for call in asked.call_args_list if str(call.args[0]).endswith(("/s", "/own"))])
 
+    @unittest.skipIf(os.geteuid() == 0, "root enters every folder")
+    def test_a_folder_that_cannot_be_entered_hides_no_other_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("a", "b/[slug]"):
+                (Path(folder) / name).mkdir(parents=True)
+            (Path(folder) / "a" / "sub").mkdir()
+            (Path(folder) / "b" / "[slug]" / "page1.tsx").write_text("x")
+            (Path(folder) / "a").chmod(0o444)
+            try:
+                for path in ("**/[slug]/*.tsx", "[a-z]*/**/page1.tsx", "**/page[0-9].tsx", "**/**/**/**/**/**/[slug]/*.tsx"):
+                    res = FileExistsCheck().run({"path": path}, {"workspace": folder})
+                    self.assertIn("1 match(es): ['b/[slug]/page1.tsx']", res["detail"], path)
+            finally:
+                (Path(folder) / "a").chmod(0o755)
+
     def test_a_mark_in_the_first_piece_alone(self):
         pieces = [b"\xef\xbb", b"\xbfid", b"\n", b""]
         self.assertEqual(outsearch.search("^id$", lambda size: pieces.pop(0)), outsearch.FOUND)
