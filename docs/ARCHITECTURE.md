@@ -114,7 +114,8 @@ shows and its journal keeps ("the worker could not start: ..."), is taken by the
 shell does not know the value. A key that a `[[setup]]` writes into the workspace (`.claude/settings.json`) is found again there; when it is another one each time and that file is gone, later texts are not kept. The worker's raw output (`execute.raw.jsonl`, `execute.stderr.txt`) stays as it came, and so do the texts that are made of the agent's own words (the live feed, the transcript, the reports). What docker, git and `ps` answer to a question of ajx's own has only the known values hidden.
 A sign-in that another attempt's worker renewed just before a stop or a kill is read from its copy. In one call, or in the same shell, nothing is held back, unless Codex's sign-in was renewed or made anew meanwhile.
 After a change, set the old value under any name too. An attempt that is prepared again keeps the marks of the try before (`given_before`). The marks of all attempts are in `matrix-plan.json` too (`met`, `given`): one that lost its
-`state.json`, or whose folder was moved or deleted, still counts. When both are gone, `doctor` and `run` say it before the first command. ajx cannot know what an attempt was given that an
+`state.json`, or whose folder was moved or deleted, still counts. When both are gone, `doctor` and `run` say it before the first command. When the attempt was deleted and `settings.key` too,
+they say it once, and the next run drops those marks. A key that a `[[setup]]` brings is known again after the next attempt when the earlier one was deleted. ajx cannot know what an attempt was given that an
 older ajx made, or one in a trial folder where `settings.key` cannot be written (it says that once); nor in a new output folder (`ajx ci` makes one), where no earlier attempt lies: clean such a log first.
 
 An `http` check that cannot make its request names the url as the trial file has it. When an auth plugin's own
