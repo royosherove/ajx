@@ -247,7 +247,7 @@ def _stderr_tail(text, *, lines=6, limit=600):
 
 def _docker_failure(result):
     """A durable record of a failed Docker command: exit code, bounded stderr tail, known-engine hint."""
-    record = {"exit_code": result.get("code"), "stderr_tail": _stderr_tail(result.get("stderr"))}
+    record = {"exit_code": result.get("code"), "stderr_tail": _stderr_tail(known_values.hide(result.get("stderr")))}
     if _VM_MOUNT_ERROR.search(record["stderr_tail"]):
         record["hint"] = _VM_MOUNT_HINT
     return record
@@ -2208,7 +2208,7 @@ class EnvironmentRunner(Runner):
                 observed = {"name": tool["name"], "required": tool["required"], "argv": list(tool["argv"]),
                             **{k: result[k] for k in ("exit_code", "timed_out", "stdout", "stderr")}}
                 for stream in ("stdout", "stderr"):
-                    observed[stream] = _redact_env_output(observed[stream], self._worker_env(ctx))
+                    observed[stream] = known_values.hide_tail(_redact_env_output(observed[stream], self._worker_env(ctx)), 8000 if stream == "stdout" else 4000)
                 observed["argv"] = [_redact_env_output(arg, self._worker_env(ctx)) for arg in observed["argv"]]
                 observed["status"] = "observed" if result["exit_code"] == 0 and not result["timed_out"] else "unavailable"
                 report["inventory"]["tools"].append(observed)

@@ -758,10 +758,10 @@ func TestDisplayShortensHomeAndPlanIDs(t *testing.T) {
 }
 
 func TestHasProgressSeesDeclaredMethodsOnly(t *testing.T) {
-	if !hasProgress(&demoHarness{}) {
+	if !runner.HasProgress(&demoHarness{}) {
 		t.Fatal("declared Progress not seen")
 	}
-	if hasProgress(&plainHarness{}) {
+	if runner.HasProgress(&plainHarness{}) {
 		t.Fatal("inherited Progress counted as live progress")
 	}
 	d := newDemo(t, "0")
@@ -2372,7 +2372,7 @@ func TestTheConsoleShowsHowTheWorkersTextEnds(t *testing.T) {
 	if said := util.S(util.Maps(snap["runs"])[0]["declared"]); !strings.HasSuffix(said, end) || util.RuneLen(said) != 400 {
 		t.Errorf("declared: %q", said)
 	}
-	if why := util.S(executionUncached(nil, rd, M{"execute": M{"exit_code": int64(1)}})["error"]); !strings.HasSuffix(why, end) || util.RuneLen(why) != 300 {
+	if why := util.S(util.Get(util.Maps(snap["runs"])[0], "result", "error")); !strings.HasSuffix(why, end) || util.RuneLen(why) != 300 {
 		t.Errorf("error: %q", why)
 	}
 }

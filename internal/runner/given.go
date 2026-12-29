@@ -3,6 +3,7 @@ package runner
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -30,7 +33,7 @@ var onlyHere = rand.Text()
 // keyless begins their sign.
 const keyless = "no key "
 
-var toldOlder, toldKeyless sync.Once
+var toldOlder, toldKeyless, toldBeside sync.Once
 
 // marks is how a value is marked, and a sign of the key.
 func (r *Run) marks(create bool) (mark func(string) string, sign string) {
@@ -144,12 +147,12 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 		dev, ino := util.FileID(path)
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
 		if givenElsewhere.runs[path].stamp != stamp {
-			found := lookGiven(util.ReadMap(path), known) // a damaged one is told elsewhere
+			found := lookGiven(util.ReadMap(path), known, filepath.Dir(path)) // a damaged one is told elsewhere
 			found.stamp = stamp
 			givenElsewhere.runs[path] = found
 		}
 	}
-	before := lookGiven(util.MapOr(r.State["given_before"]), known)
+	before := lookGiven(util.MapOr(r.State["given_before"]), known, "")
 	givenElsewhere.Unlock()
 	for _, found := range append(r.lookedElsewhere(), before) {
 		names, unread = append(names, found.names...), unread || found.unread
@@ -169,12 +172,24 @@ func (r *Run) lookedElsewhere() (all []givenThere) {
 	return all
 }
 
-func lookGiven(state M, known map[string]bool) (found givenThere) {
+func lookGiven(state M, known map[string]bool, runDir string) (found givenThere) {
 	if copied := util.S(util.Get(state, "paths", "config_dir")) + "/auth.json"; isFile(copied) { // that worker can have renewed its sign-in just before ajx was killed or stopped
 		util.SignInFile(copied)
 		known = maps.Clone(known)
 		for value := range util.Given() {
 			known[value] = true
+		}
+	}
+	for _, workspace := range []string{util.S(util.Get(state, "paths", "workspace")), util.S(util.Get(state, "archived", "workspace")), filepath.Join(runDir, "workspace")} {
+		if !filepath.IsAbs(workspace) {
+			continue
+		}
+		// A [[setup]] brings the settings of the project, and with them the value: nothing here has it before that.
+		known = maps.Clone(known)
+		for _, layer := range (&builtin.ClaudeCode{}).SettingsEnv(nil, workspace) {
+			for _, value := range layer.Env {
+				known[value] = true
+			}
 		}
 	}
 	for sign, marks := range util.MapOr(state["given"]) {
@@ -200,7 +215,7 @@ func lookGiven(state M, known map[string]bool) (found givenThere) {
 		}
 	}
 	if before := util.MapOr(state["given_before"]); len(before) > 0 { // the tries before, see stagePrepare
-		older := lookGiven(before, known)
+		older := lookGiven(before, known, "")
 		found.names, found.unread, found.keyless = append(found.names, older.names...), found.unread || older.unread, found.keyless || older.keyless
 	}
 	return found
@@ -276,15 +291,175 @@ func (r *Run) keepBack(res M, errs []string) []string {
 }
 
 func (r *Run) tellGone(why, more string) {
-	if !r.toldGone {
+	if r.RunID == "" {
+		toldBeside.Do(func() { r.Log("what the trial's commands print is " + why + more) })
+	} else if !r.toldGone {
 		r.toldGone = true
 		r.Log(fmt.Sprintf("[%s] what its commands print is %s%s", r.RunID, why, more))
 	}
 }
 
+// Beside stands for the attempt where none is at work (doctor, the question for
+// the product's version, the console), so that whyNotKept asks the marks of all
+// attempts of the output folder. Made before the first command: what the shell
+// has under another name is hidden from then on.
+func Beside(sp M, log func(string)) *Run {
+	return beside(sp, filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "-"), M{}, log)
+}
+
+func beside(sp M, dir string, state M, log func(string)) *Run {
+	r := &Run{Spec: sp, State: state, RunDir: dir, Log: log}
+	r.whyNotKept()
+	return r
+}
+
+// Answer is what an identity command, a tool or the worker's error output said,
+// by the same rule as a check's output.
+func (r *Run) Answer(text string) string {
+	if text == "" {
+		return ""
+	}
+	why, more := r.whyNotKept()
+	if why == "" {
+		return util.Hide(text) // an environment has hidden nothing yet
+	}
+	r.tellGone(why, more)
+	return ourIdentityWords.FindString(text) + withheld(text, why)
+}
+
+// ourIdentityWords begin what BaseAuth.IdentityOf says of a command that failed.
+var ourIdentityWords = regexp.MustCompile(`^identity check failed \([^()\n]*\)(?:: )?`)
+
+func withheld(text, why string) string {
+	var out []string
+	for _, line := range util.PlainLines(text) { // whole: AuthErrorLines cuts a line, and the verdict needs the words
+		if len(out) < 5 && len(util.AuthErrorLines(line)) > 0 {
+			out = append(out, errorWords(line, why))
+		}
+	}
+	return util.OrStr(strings.Join(out, "\n"), why)
+}
+
+// identityGiven is an envcheck.IdentityResult for a record.
+func (r *Run) identityGiven(v any) any {
+	res := util.Map(v)
+	if res == nil {
+		return v
+	}
+	res = util.Copy(res)
+	res["output"] = r.Answer(util.S(res["output"]))
+	errs := []any{}
+	for _, line := range util.Strings(res["auth_errors"]) {
+		errs = append(errs, r.Answer(line))
+	}
+	res["auth_errors"] = errs
+	return res
+}
+
+// ourUnavailable is what VersionOf says where it got no version.
+var ourUnavailable = regexp.MustCompile(`^unavailable \((?:timed out|exit -?\d+|[*\w.]*Error)\)$`)
+
+var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
+
+// ProgramVersion is what an agent or a tool says of its version: the number stays.
+// before: what this attempt has on record.
+func (r *Run) ProgramVersion(text string, before any) string {
+	if text == "" || text == before || ourUnavailable.MatchString(text) {
+		return util.Hide(text)
+	}
+	why, more := r.whyNotKept()
+	if why == "" {
+		return util.Hide(text)
+	}
+	if m := versionNumber.FindStringSubmatch(text); m != nil {
+		return m[1] + " (the rest is not kept)"
+	}
+	r.tellGone(why, more)
+	return why
+}
+
+// KeepBack is keepBack for a record that has its sign-in errors.
+func (r *Run) KeepBack(rec M) {
+	rec["auth_errors"] = util.List(r.keepBack(rec, util.Strings(rec["auth_errors"])))
+}
+
+// workerError is how a worker began to say why it failed, for the console: its
+// last message, else the first line of its error output. It is recorded while the
+// values are known (state.json, execute.error_text), and read out by who never
+// opens the raw files, which stay as they are.
+func (r *Run) workerError(h plugin.Harness, tel M) string {
+	why, _ := r.whyNotKept()
+	type part struct{ file, text string }
+	texts := []part{{"execute.raw.jsonl", util.S(tel["final_text"])}}
+	if HasProgress(h) {
+		var items []M
+		func() {
+			defer func() { _ = recover() }() // a summary must not fail on a half-written stream
+			items = h.Progress(r.RunDir, "execute", 0)
+		}()
+		for _, i := range slices.Backward(items) {
+			if i != nil && i["kind"] == "text" {
+				texts = append(texts, part{"execute.raw.jsonl", util.S(i["text"])})
+				break
+			}
+		}
+	}
+	if f, err := os.Open(filepath.Join(r.RunDir, "execute.stderr.txt")); err == nil {
+		data, _ := io.ReadAll(io.LimitReader(f, 1<<16))
+		_ = f.Close()
+		texts = append(texts, part{"execute.stderr.txt", strings.ToValidUTF8(string(data), "\uFFFD")})
+	}
+	for _, p := range texts {
+		text, dots := strings.CutSuffix(p.text, "...") // each can end inside a value: Progress cuts, and so does a worker that was ended
+		if text = util.HideCut(text); dots {
+			text += "..."
+		}
+		if p.file == "execute.stderr.txt" {
+			for _, line := range util.SplitLines(text) {
+				if line = strings.TrimSpace(line); line != "" {
+					text = util.WithoutSaid(line)
+					break
+				}
+			}
+		}
+		if text = strings.Join(strings.Fields(text), " "); text == "" {
+			continue
+		}
+		if why != "" {
+			first, _, _ := strings.Cut(withheld(text, why), "\n")
+			return first + "; it is in " + p.file
+		}
+		if p.file != "execute.stderr.txt" && util.RuneLen(text) > 300 {
+			return util.Clip(text, 100) + " […] " + util.Tail(text, 195)
+		}
+		return util.Clip(text, 301)
+	}
+	return ""
+}
+
+// noteWorkerError records it for a worker that ended with an error, unless this shell knows less than the one that did.
+func (r *Run) noteWorkerError(tel M) {
+	ex := r.execState()
+	if ex["exit_code"] == nil || exitZero(ex) || util.Truthy(ex["timed_out"]) {
+		return
+	}
+	if why, _ := r.whyNotKept(); why == "" || ex["error_text"] == nil {
+		ex["error_text"] = r.workerError(r.Harness, tel)
+	}
+}
+
+// WorkerError is what the console says of a worker that an ajx ran which recorded no such words.
+func WorkerError(sp M, dir string, state M, h plugin.Harness, tel M) string {
+	return beside(sp, dir, state, func(string) {}).workerError(h, tel)
+}
+
 // versionGiven is for the product's version, which a command prints too, and its line. One that is on record already, of before or of another
 // attempt, is no news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (sameVersion).
 func (r *Run) versionGiven(version, line string, before any) any {
+	return r.versionKept(version, line, before, true)
+}
+
+func (r *Run) versionKept(version, line string, before any, create bool) any {
 	if line == "" || version == before {
 		return version
 	}
@@ -300,5 +475,5 @@ func (r *Run) versionGiven(version, line string, before any) any {
 		}
 	}
 	r.tellGone(why, more)
-	return util.Redacted + hiddenVersion(r.Spec, line, true)
+	return util.Redacted + hiddenVersion(r.Spec, line, create)
 }

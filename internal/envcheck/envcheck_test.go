@@ -374,7 +374,7 @@ func TestDefaultAWSIdentityShowsWhatACommandWithoutProfileActsAs(t *testing.T) {
 	if checks["auth_identity"] != "acct-model-prof" {
 		t.Fatalf("auth identity %v", checks["auth_identity"])
 	}
-	w := DefaultIdentityWarning(checks)
+	w := DefaultIdentityWarning(checks, strings.TrimSpace)
 	if !strings.Contains(w, "omits the task's --profile acts as acct-model-prof (the model's account)") {
 		t.Fatalf("warning %q", w)
 	}
