@@ -2713,6 +2713,7 @@ class Run(held_sign_in.Holder):
             probes = {k: _probe(v) for k, v in DEFAULT_PROBES.items()}
             probes["os"] = f"{platform.system()} {platform.release()} {platform.machine()}"
             harness_facts = {"version_before": given.program_version(self, self.harness.version()), "available": self.harness.available()}
+        specmod.note_workspace(self.spec, ctx["workspace"])   # a [[setup]] can have brought it
         checks, view = envcheck.inspect_cell(self.spec, self.cell, self.harness, self.auth, self.runner,
                                              ctx["workspace"], ctx, identities=True)
         default_identity = envcheck.default_identity_warning(checks, lambda text: given.answer(self, text))

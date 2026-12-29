@@ -110,6 +110,7 @@ func VersionOf(argv []string) string { return versionOf(nil, argv) }
 
 func versionOf(ctx context.Context, argv []string) string {
 	out, err := util.Output(ctx, argv, 20*time.Second, nil)
+	out = util.Hide(out)
 	if err != nil && out == "" {
 		return fmt.Sprintf("unavailable (%T)", err)
 	}

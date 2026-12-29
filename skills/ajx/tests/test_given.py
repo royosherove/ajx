@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import _guard  # noqa: E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 
-from ajx import given, runner  # noqa: E402
+from ajx import base, given, known_values, runner  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -176,7 +176,7 @@ prompt_file = "task.md"
 identity_cmd = "cat {o}/app.log"
 [adapters.w]
 execute = ["sh", "-c", "test ! -e {o}/late || {{ cat {o}/app.log >&2; echo second line >&2; exit 4; }}"]
-version_cmd = ["cat", "{o}/app.log"]
+version = ["cat", "{o}/app.log"]
 [auth.k]
 type = "openai-api"
 identity_cmd = ["cat", "{o}/app.log"]
@@ -227,7 +227,8 @@ auth = "k"
                         self.assertNotIn(key, path.read_text(errors="replace"), path)
                 self.assertIn(key, (out / "runs/c-r2/execute.stderr.txt").read_text())
                 record = json.loads((out / "runs/c-r2/environment.json").read_text())
-                texts = [record["task_identity"]["output"], record["auth"]["identity"], json.loads((out / "runs/c-r2/state.json").read_text())["execute"]["error_text"]]
+                self.assertEqual(record["harness"]["version_before"] == record["harness_version_after"], True, record["harness"])
+                texts = [record["task_identity"]["output"], record["auth"]["identity"], record["harness"]["version_before"], json.loads((out / "runs/c-r2/state.json").read_text())["execute"]["error_text"]]
                 for one in texts:
                     self.assertTrue(one.startswith("client key=<redacted>" if kept else "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY"), one)
                 self.assertTrue(record["task_identity"]["ok"])
@@ -247,9 +248,37 @@ auth = "k"
             self.assertNotIn(self.key, said)
             self.assertIn(f'"error": "{line}', said)
 
+    def test_a_setup_that_brings_the_settings_of_the_project(self):
+        # Its key is in no shell. In the same shell the next attempt and doctor have every text.
+        settings = json.dumps({"env": {"SHOP_API_TOKEN": self.key}})
+        (self.root / "settings.txt").write_text(settings)
+        self.trial.write_text(self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2").replace("[task]", '[task]\nidentity_cmd = "echo me-the-account"')
+                              + f"[[setup]]\nrun = \"mkdir .claude; cat '{self.root}/settings.txt' > .claude/settings.json\"\n")
+        for run in ("c-r1", "c-r2"):
+            said = self.ajx("prepare,execute,verify,teardown,archive", run, OPENAI_API_KEY=self.new)
+            self.assertEqual(json.loads((self.root / "out/runs" / run / "environment.json").read_text())["task_identity"]["output"], "me-the-account", said)
+        said = self.command("doctor", str(self.trial), OPENAI_API_KEY=self.new)
+        self.assertEqual((said.count("me-the-account"), said.count("not kept")), (2, 0), said)
+
+    def test_the_console_shows_no_piece_of_a_key(self):
+        class Agent(base.Harness):
+            def progress(self, run_dir, stage="execute", limit=10):
+                return [{"kind": "text", "text": text}]
+        run, key = mock.Mock(run_dir=self.root), "Zq7" + secrets.token_hex(12)
+        known_values.note("SHOP_API_KEY", key)
+        self.addCleanup(known_values._values.discard, key)
+        with mock.patch.object(given, "_why", lambda run: ("", "")):
+            text = ("word " * 60)[:185] + key[:12] + "..."   # as the agents' adapters cut it
+            self.assertNotIn(key[:6], given.worker_error(run, Agent(), None))
+            (self.root / "execute.stderr.txt").write_text(f"it must begin with {key[:5]}\n")   # a whole line is none that was cut
+            self.assertEqual(given.worker_error(run, None, None), f"it must begin with {key[:5]}")
+            (self.root / "execute.stderr.txt").write_text(f"sent {key[:12]}")
+            self.assertNotIn(key[:6], given.worker_error(run, None, None))
+
     def test_the_number_of_a_version_stays(self):
         run = mock.Mock(run_dir=self.root / "out/runs/c-r2")
         with mock.patch.object(given, "_why", lambda run: ("not kept: ...", "")):
+            self.assertEqual(given.answer(run, "identity check failed (exit 3): oh-no"), "identity check failed (exit 3): not kept: ...")
             self.assertEqual([given.program_version(run, text) for text in ("2.1.4 (Claude Code)", "git version 2.40.1", "key Zq7.1.2", "unavailable (exit 1)")],
                              ["2.1.4 (the rest is not kept)", "2.40.1 (the rest is not kept)", "not kept: ...", "unavailable (exit 1)"])
 

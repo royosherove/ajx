@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -146,12 +147,12 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 		dev, ino := util.FileID(path)
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
 		if givenElsewhere.runs[path].stamp != stamp {
-			found := lookGiven(util.ReadMap(path), known) // a damaged one is told elsewhere
+			found := lookGiven(util.ReadMap(path), known, filepath.Dir(path)) // a damaged one is told elsewhere
 			found.stamp = stamp
 			givenElsewhere.runs[path] = found
 		}
 	}
-	before := lookGiven(util.MapOr(r.State["given_before"]), known)
+	before := lookGiven(util.MapOr(r.State["given_before"]), known, "")
 	givenElsewhere.Unlock()
 	for _, found := range append(r.lookedElsewhere(), before) {
 		names, unread = append(names, found.names...), unread || found.unread
@@ -171,12 +172,24 @@ func (r *Run) lookedElsewhere() (all []givenThere) {
 	return all
 }
 
-func lookGiven(state M, known map[string]bool) (found givenThere) {
+func lookGiven(state M, known map[string]bool, runDir string) (found givenThere) {
 	if copied := util.S(util.Get(state, "paths", "config_dir")) + "/auth.json"; isFile(copied) { // that worker can have renewed its sign-in just before ajx was killed or stopped
 		util.SignInFile(copied)
 		known = maps.Clone(known)
 		for value := range util.Given() {
 			known[value] = true
+		}
+	}
+	for _, workspace := range []string{util.S(util.Get(state, "paths", "workspace")), util.S(util.Get(state, "archived", "workspace")), filepath.Join(runDir, "workspace")} {
+		if !filepath.IsAbs(workspace) {
+			continue
+		}
+		// A [[setup]] brings the settings of the project, and with them the value: nothing here has it before that.
+		known = maps.Clone(known)
+		for _, layer := range (&builtin.ClaudeCode{}).SettingsEnv(nil, workspace) {
+			for _, value := range layer.Env {
+				known[value] = true
+			}
 		}
 	}
 	for sign, marks := range util.MapOr(state["given"]) {
@@ -202,7 +215,7 @@ func lookGiven(state M, known map[string]bool) (found givenThere) {
 		}
 	}
 	if before := util.MapOr(state["given_before"]); len(before) > 0 { // the tries before, see stagePrepare
-		older := lookGiven(before, known)
+		older := lookGiven(before, known, "")
 		found.names, found.unread, found.keyless = append(found.names, older.names...), found.unread || older.unread, found.keyless || older.keyless
 	}
 	return found
@@ -311,8 +324,11 @@ func (r *Run) Answer(text string) string {
 		return text
 	}
 	r.tellGone(why, more)
-	return withheld(text, why)
+	return ourIdentityWords.FindString(text) + withheld(text, why)
 }
+
+// ourIdentityWords begin what BaseAuth.IdentityOf says of a command that failed.
+var ourIdentityWords = regexp.MustCompile(`^identity check failed \([^()\n]*\)(?:: )?`)
 
 func withheld(text, why string) string {
 	var out []string
@@ -340,9 +356,8 @@ func (r *Run) identityGiven(v any) any {
 
 var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
 
-// ProgramVersion is what an agent or a tool says of its version. One that is on
-// record already, of before or of another attempt, is no news; of another one
-// the number stays.
+// ProgramVersion is what an agent or a tool says of its version: the number stays.
+// before: what this attempt has on record.
 func (r *Run) ProgramVersion(text string, before any) string {
 	if text == "" || text == before || strings.HasPrefix(text, noVersion) {
 		return text
@@ -350,17 +365,6 @@ func (r *Run) ProgramVersion(text string, before any) string {
 	why, more := r.whyNotKept()
 	if why == "" {
 		return text
-	}
-	for _, path := range util.GlobIn(filepath.Dir(r.RunDir), "*/environment.json") {
-		record := util.ReadMap(path)
-		if text == util.Get(record, "harness", "version_before") || text == record["harness_version_after"] {
-			return text
-		}
-		for _, tool := range util.Maps(util.Get(record, "execution_environment", "inventory", "tools")) {
-			if text == tool["stdout"] || text == tool["stderr"] {
-				return text
-			}
-		}
 	}
 	if m := versionNumber.FindStringSubmatch(text); m != nil {
 		return m[1] + " (the rest is not kept)"
@@ -401,7 +405,10 @@ func (r *Run) workerError(h plugin.Harness, tel M) string {
 		texts = append(texts, part{"execute.stderr.txt", strings.ToValidUTF8(string(data), "\uFFFD")})
 	}
 	for _, p := range texts {
-		text := util.HideCut(p.text) // Progress and the read can end inside a value
+		text, dots := strings.CutSuffix(p.text, "...") // each can end inside a value: Progress cuts, and so does a worker that was ended
+		if text = util.HideCut(text); dots {
+			text += "..."
+		}
 		if p.file == "execute.stderr.txt" {
 			for _, line := range util.SplitLines(text) {
 				if line = strings.TrimSpace(line); line != "" {

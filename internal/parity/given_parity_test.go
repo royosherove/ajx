@@ -148,7 +148,7 @@ prompt_file = "task.md"
 identity_cmd = "cat DIR/outside/app.log"
 [adapters.w]
 execute = ["sh", "-c", "test ! -e DIR/outside/late || { cat DIR/outside/app.log >&2; echo second line >&2; exit 4; }"]
-version_cmd = ["cat", "DIR/outside/app.log"]
+version = ["cat", "DIR/outside/app.log"]
 [auth.k]
 type = "openai-api"
 identity_cmd = ["cat", "DIR/outside/app.log"]

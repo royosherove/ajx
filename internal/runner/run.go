@@ -1328,6 +1328,7 @@ func (r *Run) stagePrepare() error {
 		probes["os"] = platformText()
 		harnessFacts = M{"version_before": r.ProgramVersion(r.Harness.Version(), nil), "available": r.Harness.Available()}
 	}
+	spec.NoteWorkspace(r.Spec, ctx.Workspace) // a [[setup]] can have brought it
 	checks, view := envcheck.InspectCell(r.Spec, r.Cell, r.Harness, r.Auth, r.Runner, ctx.Workspace, ctx,
 		envcheck.InspectOpts{Identities: true})
 	checks, view = util.MapOr(checks), util.MapOr(view)

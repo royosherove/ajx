@@ -117,7 +117,7 @@ def _gone_elsewhere(run):
             info = os.stat(path)
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if path.parent != run.run_dir and _elsewhere.get(path, ("",))[0] != stamp:
-                _elsewhere[path] = stamp, _look(read_json(path, {}), known)
+                _elsewhere[path] = stamp, _look(read_json(path, {}), known, path.parent)
     found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]
     return sorted({name for names, *_ in found for name in names}), any(unread for _, unread, _ in found)
 
@@ -126,7 +126,8 @@ def _elsewhere_of(run):
     return [gone for path, (_, gone) in list(_elsewhere.items()) if path.parent.parent == run.run_dir.parent and path.parent != run.run_dir]
 
 
-def _look(state, known):
+def _look(state, known, run_dir=None):
+    from .builtin.claude_code import ClaudeCode   # it imports this module
     names, unread, keyless = set(), False, False
     with contextlib.suppress(AttributeError, TypeError):
         while state:   # and the tries before, see Run.stage_prepare
@@ -135,6 +136,9 @@ def _look(state, known):
                 known_values.sign_in(copy)
                 _take_sign_ins()
                 known = {*known, *_values}
+            for workspace in {str(place) for place in ((state.get("paths") or {}).get("workspace"), (state.get("archived") or {}).get("workspace"), run_dir and run_dir / "workspace") if place}:
+                # a [[setup]] brings the settings of the project, and with them the value: nothing here has it before that
+                known = {*known, *(value for _, values in ClaudeCode().settings_env({}, workspace) for value in values.values())}
             for sign, marks in (state.get("given") or {}).items():
                 if sign.startswith(_NO_KEY):   # of this process, or nobody can read them
                     keyless = keyless or not sign.endswith(inputfiles.keyed_digest(_HERE, "key"))
@@ -210,7 +214,8 @@ def answer(run, text):
     if not why:
         return text
     _tell(run, why, more)
-    return "\n".join(_error_words(line, why) for line in auth_error_lines(str(text))) or why
+    ours = re.match(r"identity check failed \([^()\n]*\)(: )?", str(text))   # Auth.identity
+    return (ours[0] if ours else "") + ("\n".join(_error_words(line, why) for line in auth_error_lines(str(text))) or why)
 
 
 def worker_error(run, harness, tel):
@@ -226,8 +231,8 @@ def worker_error(run, harness, tel):
     with contextlib.suppress(OSError):
         with open(run.run_dir / "execute.stderr.txt", encoding="utf-8", errors="replace") as fh:
             texts.append(("execute.stderr.txt", fh.read(1 << 16)))
-    for file, text in texts:
-        text = known_values.hide_cut(text)   # progress() and the read can end inside a value
+    for file, text in texts:   # each can end inside a value: progress() cuts, and so does a worker that was ended
+        text = known_values.hide_cut(text.removesuffix("...")) + "..." * text.endswith("...")
         if file == "execute.stderr.txt":
             text = known_values.without_said(next((line.strip() for line in text.splitlines() if line.strip()), ""))
         if text := " ".join(text.split()):
@@ -243,23 +248,14 @@ def identity(run, res):
 
 
 def program_version(run, text, before=None):
-    """What an agent or a tool says of its version. One that is on record already is no news; of another one the number stays."""
+    """What an agent or a tool says of its version: the number stays. before: what this attempt has on record."""
     why, more = _why(run) if isinstance(text, str) and text and text != before and not text.startswith("unavailable (") else ("", "")
-    if not why or text in _versions_on_record(run):
+    if not why:
         return text
     if number := re.search(r"(?<![\w.-])\d{1,5}(\.\d{1,5}){1,3}(?![\w.])", text):
         return f"{number[0]} (the rest is not kept)"
     _tell(run, why, more)
     return why
-
-
-def _versions_on_record(run):
-    for path in run.run_dir.parent.glob("*/environment.json"):
-        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):
-            record = read_json(path, {})
-            yield from ((record.get("harness") or {}).get("version_before"), record.get("harness_version_after"))
-            for tool in ((record.get("execution_environment") or {}).get("inventory") or {}).get("tools") or ():
-                yield from (tool.get("stdout"), tool.get("stderr"))
 
 
 def _tell(run, why, more):
