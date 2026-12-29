@@ -830,6 +830,53 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(said.count("NOTE digest.md of a-r1 changed after ajx had a copy: "), 1, said)
         self.sh(f"grep -q 'see ticket 7' {self.out}/replaced/a-r1-*/digest.md")
 
+    def test_words_in_a_page_without_a_mark_stay_when_ajx_writes_it_again(self):
+        # fault H1000: asks.md was kept as asks.earlier.md, and these were written over without a word
+        from ajx import render, reporter
+        self.reports_trial("true", 1)
+        self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "measure", "render", "archive"])
+        at = self.out / "runs/a-r1"
+
+        def earlier(*stages):
+            err = StringIO()
+            with redirect_stderr(err):
+                self.run_all(stages) if stages else render.run_report(at)
+            names = sorted(path.name for path in at.glob("*.earlier*"))
+            self.assertEqual(err.getvalue().count("is kept as"), len(names) - len(seen), err.getvalue())
+            new = [name for name in names if name not in seen]
+            seen.extend(new)
+            return new
+        seen = []
+        self.assertEqual(earlier("normalize", "render"), [])
+        pages = ("digest.md", "digest.narrator.md")
+        for nth in "", "-2":
+            self.sh("; ".join(f"echo my words{nth} >> {at}/{name}" for name in pages))
+            self.assertEqual(earlier("normalize", "render"), [f"digest.earlier{nth}.md", f"digest.narrator.earlier{nth}.md"])
+            self.sh(f"grep -c 'my words{nth}$' {at}/*.earlier{nth}.* && ! grep -l 'my words' " + " ".join(f"{at}/{name}" for name in pages))
+        verdict = f"sed -i.b 's/exit=[0-9]/exit=%s/' {at}/verify.json; rm {at}/*.b"
+        self.sh(f"sed -i.b 's/^Result: /flaky: &/' {at}/digest.md; " + verdict % 3)
+        self.assertEqual(earlier(), ["digest.earlier-3.md"])   # `ajx report` with another verdict
+        self.sh(verdict % 4)
+        self.assertEqual(earlier(), [])
+        self.sh(f"grep -q exit=4 {at}/digest.md && " + verdict % 5)
+        self.assertEqual(earlier("normalize"), [])
+        self.sh(f"sed -i.b '/^## Reporter/s/$/ my words/' {at}/digest.md; rm {at}/*.b")   # on the line that ajx looks for
+        self.assertEqual((earlier(), earlier("normalize")), ([], ["digest.earlier-4.md"]))
+        telemetry = json.loads((at / "telemetry.execute.json").read_text())
+        (at / "telemetry.execute.json").write_text(json.dumps({**telemetry, "final_text": "done"}))
+        self.assertEqual(earlier(), [])
+        self.sh(f"echo my words >> {at}/final-message.txt")
+        self.assertEqual((earlier(), (at / "final-message.txt").read_text()), (["final-message.earlier.txt"], "done\n"))
+        journey, err = at / "journey.md", StringIO()
+        journey.write_text("# told\n")
+        reporter.write_errata(at, [{"journey_claim": "one", "evidence": "x"}])
+        with open(journey, "a") as fh:
+            fh.write("my words\n")
+        with redirect_stderr(err):
+            reporter.write_errata(at, [{"journey_claim": "two", "evidence": "x"}])
+        self.sh(f"grep -q 'my words' {at}/journey.earlier.md && grep -q two {journey} && ! grep -q one {journey}")
+        self.assertIn("ajx has no note that it wrote it", err.getvalue())
+
     def test_an_owed_cleanup_is_known_after_a_stop_and_git(self):
         # Fault SC16-2: a stop left a cleanup owed, `git checkout .` put older reports there, and nothing named it any more
         self.reports_trial("true", 2)

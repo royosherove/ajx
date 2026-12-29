@@ -103,7 +103,7 @@ class LastWordsTest(unittest.TestCase):
     def test_the_report_shows_the_end_and_links_to_the_whole(self):
         run = {}
         render.declare(run, self.dir, {"final_text": LONG})
-        self.assertEqual(run, {"task_outcome_declared": LONG})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": LONG, "final_message_sha256": 0})
         self.assertIn(END, report_ui.declared_outcome(run))
         text = LONG * 3
         render.declare(run, self.dir, {"final_text": text, "final_text_lines_before": 7})
@@ -113,11 +113,11 @@ class LastWordsTest(unittest.TestCase):
         self.assertIn("printed 7 lines before this text", page)
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), text + "\n")
         render.declare(run, self.dir, {"final_text": "Done."})   # a later one replaces the old text
-        self.assertEqual(run, {"task_outcome_declared": "Done."})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": "Done.", "final_message_sha256": 0})
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "Done.\n")
         render.declare(run, self.dir, {"final_text": text})
         render.declare(run, self.dir, {"final_text": ""})
-        self.assertEqual(run, {"task_outcome_declared": None})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": None, "final_message_sha256": 0})
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "")
         run = {"task_outcome_declared": "Done."}
         render.declare(run, self.dir, {"events": []})   # the telemetry is gone: the record stays

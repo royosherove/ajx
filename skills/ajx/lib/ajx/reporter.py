@@ -14,7 +14,7 @@ from pathlib import Path
 from . import base, held_sign_in, known_values, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
+from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, keep_page, loads, note_originals, note_renewal, read_json, remove_files,
                    write_json, write_text)
 
 PROMPTS = SKILL_ROOT / "prompts"
@@ -275,6 +275,9 @@ def write_errata(run_dir, errata):
     path = Path(run_dir) / "journey.md"
     text = path.read_text(encoding="utf-8")
     if ERRATA_START in text:
+        from . import kept_reports   # it imports this module
+        if why := kept_reports.why_kept(str(path), read_json(Path(run_dir) / "state.json", {}).get("pages")):   # words can stand in that block or below it
+            keep_page(path, why)
         text = text[:text.index(ERRATA_START)].rstrip() + "\n"
     if errata:
         block = [ERRATA_START, "", "## Corrections added after evidence check", "",
@@ -317,7 +320,8 @@ def write_asks_stub(run_dir, status, extractor=None):
         "extraction_status": status, "extractor": extractor or {}})
 
 
-def extract(spec, run_dir):
+def extract(spec, run_dir, wrote=lambda: None):
+    """wrote is called once the prompt is written, before the call."""
     run_dir = Path(run_dir)
     journey = (run_dir / "journey.md").read_text(encoding="utf-8")
     digest = (run_dir / "digest.md").read_text(encoding="utf-8")
@@ -327,7 +331,9 @@ def extract(spec, run_dir):
     sent = both_ends(journey, JOURNEY_PROMPT_MAX, 2000)
     prompt = _prompt("extract.md", journey=sent, digest=digest, product=spec["trial"]["product"],
                      valid_ids=", ".join(valid_ids) if valid_ids else "(none: this harness exposes no events; use journey_anchors only)")
-    write_text(run_dir / "extract.prompt.md", prompt)
+    from . import kept_reports   # it imports this module
+    kept_reports.write_plain(run_dir / "extract.prompt.md", prompt, read_json(run_dir / "state.json", {}).get("pages"))
+    wrote()
     write_asks_stub(run_dir, "in progress")
     try:
         res = _reporter_call(spec, run_dir, "extract", prompt, schema)

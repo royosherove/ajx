@@ -777,21 +777,31 @@ func (r *Reports) edited(id, there, copied string) {
 }
 
 // plainPages are the pages of an attempt that ajx writes without its mark. `pages` in its state has the PageSums of each.
-var plainPages = []string{"digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md"}
+var plainPages = []string{"digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md", finalMessage}
+
+const finalMessage = "final-message.txt" // run.json has the digest of this one: `ajx report` writes it too
+
+// plainSums: how ajx wrote this page last. None: that is not on record. pages: as the state of the attempt has them.
+func plainSums(folder, name string, pages any) []any {
+	if sum := util.ReadMap(folder + "/run.json")["final_message_sha256"]; name == finalMessage && sum != nil {
+		return []any{sum}
+	}
+	return util.List(util.MapOr(pages)[name])
+}
 
 // VerdictHeading begins the part of a digest that `ajx report` writes anew, and AsWritten is that digest as ajx would write it now (package evidence).
 const VerdictHeading = "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)"
 
 var AsWritten = func(digest string, verify, state M) string { return digest }
 
-// PageSums tell what ajx wrote from what a person changed in it: all, and a digest without its verdict.
+// PageSums tell what ajx wrote from what a person changed in it: all, a digest without its verdict, and that verdict.
 func PageSums(path string) []any {
 	data, _ := os.ReadFile(path)
 	text := string(data)
 	sums := []any{util.Sha256Bytes(data)}
 	if start := strings.LastIndex(text, "\n"+VerdictHeading); start >= 0 {
 		if end := strings.Index(text[start+1:], "\n\n## "); end >= 0 {
-			sums = append(sums, util.Sha256Bytes([]byte(text[:start]+text[start+1+end:])))
+			sums = append(sums, util.Sha256Bytes([]byte(text[:start]+text[start+1+end:])), util.Sha256Bytes([]byte(text[start:start+1+end])))
 		}
 	}
 	return sums
@@ -800,12 +810,43 @@ func PageSums(path string) []any {
 // ajxWrote: the copy of a page is as ajx wrote it. sums: as its state has them.
 func ajxWrote(path string, sums []any) bool {
 	now := PageSums(path)
-	if len(sums) == 0 || now[0] == sums[0] {
-		return true
-	}
+	return len(sums) == 0 || now[0] == sums[0] || len(now) > 1 && len(sums) > 1 && now[1] == sums[1] && VerdictKnown(path, sums)
+}
+
+// VerdictKnown: the verdict in a digest is as ajx wrote it, at first or since: `ajx report` notes the one it wrote in run.json (`digest_checks`).
+func VerdictKnown(path string, sums []any) bool {
+	now, folder := PageSums(path), filepath.Dir(path)
 	data, _ := os.ReadFile(path)
-	folder := filepath.Dir(path)
-	return len(now) > 1 && len(sums) > 1 && now[1] == sums[1] && AsWritten(string(data), util.ReadMap(folder+"/verify.json"), util.ReadMap(folder+"/state.json")) == string(data)
+	verify := util.ReadMap(folder + "/verify.json")
+	return len(now) < 2 || len(sums) > 2 && now[2] == sums[2] || now[2] == util.ReadMap(folder + "/run.json")["digest_checks"] ||
+		len(verify) > 0 && strings.Contains(string(data), "\n"+VerdictHeading+"\n") && // else AsWritten can write nothing
+			AsWritten(string(data), verify, util.ReadMap(folder+"/state.json")) == string(data)
+}
+
+// NoNote is said of one that an older ajx, or something else, can have written.
+const NoNote = "was there, and ajx has no note that it wrote it: an older ajx did, or something else"
+
+// WhyKept is for a page without a mark that stands where ajx writes one now: why it is not known as what ajx wrote last. "": it is.
+func WhyKept(path string, pages any) string {
+	sums := plainSums(filepath.Dir(path), filepath.Base(path), pages)
+	if !lexistsThere(path) || len(sums) > 0 && ajxWrote(path, sums) {
+		return ""
+	} else if len(sums) > 0 {
+		return "was changed after ajx wrote it"
+	}
+	return NoNote
+}
+
+// WritePlain writes such a page. pages: as the state of the attempt has them.
+func WritePlain(path, text string, pages any) error {
+	if why := WhyKept(path, pages); why != "" {
+		if old, err := os.ReadFile(path); err != nil || string(old) != text && strings.TrimSpace(string(old)) != "" { // else nothing is lost
+			if err := util.KeepPage(path, why); err != nil {
+				return err
+			}
+		}
+	}
+	return util.WriteFile(path, []byte(text), 0o644)
 }
 
 // editedIn: these pages of an attempt, and files of the person beside them. What ajx itself wrote is never among them: a person can have
@@ -826,11 +867,11 @@ func editedIn(there, copied string) (theirs, unknown []string) {
 		} else if !editedSince(path, there+"/"+name) {
 			continue
 		}
-		plain := slices.Contains(plainPages, name)
+		plain, sums := slices.Contains(plainPages, name), plainSums(copied, name, pages)
 		switch {
-		case plain && pages[name] == nil || !plain && pages == nil && !util.PageMarked(path):
+		case plain && len(sums) == 0 || !plain && pages == nil && !util.PageMarked(path):
 			unknown = append(unknown, name)
-		case !plain || !ajxWrote(path, util.List(pages[name])):
+		case !plain || !ajxWrote(path, sums):
 			theirs = append(theirs, name)
 		}
 	}
@@ -876,7 +917,7 @@ func OtherCopies(out string) map[string]string {
 
 // editedSince: the copy is a page that the person changed after ajx wrote it, and something else is there now.
 func editedSince(copied, there string) bool {
-	if ext := filepath.Ext(copied); ext != ".md" && ext != ".html" || sameBytes(copied, there) {
+	if ext := filepath.Ext(copied); ext != ".md" && ext != ".html" && filepath.Base(copied) != finalMessage || sameBytes(copied, there) {
 		return false
 	}
 	for _, name := range util.KeptPages(filepath.Dir(there)) { // ajx wrote it anew, and kept that one beside it

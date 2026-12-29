@@ -20,10 +20,15 @@ func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	told := func(run M) M { // without the digest of the file
+		run = util.Copy(run)
+		delete(run, "final_message_sha256")
+		return run
+	}
 	run := M{}
 	whole := strings.Repeat("- made a resource\n", 100) + end
 	set(run, M{"final_text": whole})
-	if !jsonEqual(run, M{"task_outcome_declared": whole}) || !strings.Contains(page(run), end+"</div>") {
+	if !jsonEqual(told(run), M{"task_outcome_declared": whole}) || !strings.Contains(page(run), end+"</div>") {
 		t.Fatal(run)
 	}
 	long := strings.Repeat("- made a resource\n", 1000) + end
@@ -33,7 +38,7 @@ func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
 		t.Fatal("the file is not the whole text")
 	}
 	set(run, M{"final_text": "Done."}) // a later one replaces the old text
-	if read(t, file) != "Done.\n" || !jsonEqual(run, M{"task_outcome_declared": "Done."}) {
+	if read(t, file) != "Done.\n" || !jsonEqual(told(run), M{"task_outcome_declared": "Done."}) {
 		t.Fatal(run)
 	}
 	set(run, M{"final_text": long})

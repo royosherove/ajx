@@ -1725,7 +1725,7 @@ def _ajx_file(path):
 
 
 # The names in the folder of an attempt beside OWN_FILES and NO_NOTE.
-_ATTEMPT_NAME = re.compile(r"workspace(?:\.previous-[0-9]+)?|harness-config|agent-home|host-environment|environment-docker-.*|.*\.reporter|.*\.process\.json|.*\.earlier\.(?:html|md)")
+_ATTEMPT_NAME = re.compile(r"workspace(?:\.previous-[0-9]+)?|harness-config|agent-home|host-environment|environment-docker-.*|.*\.reporter|.*\.process\.json|.*\.earlier(?:-[0-9]+)?\.(?:html|md|txt)")
 
 
 def ajx_made(path):

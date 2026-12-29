@@ -17,11 +17,11 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, given, inputfiles, known_values, mdlite, older, plugins, report_ui, spec as specmod
+from . import __version__, envcheck, evidence, given, inputfiles, kept_reports, known_values, mdlite, older, plugins, report_ui, spec as specmod
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, keep_page, write_json,
                    write_page, write_text)
 
 page = report_ui.page
@@ -168,7 +168,9 @@ def declare(run, run_dir, tel):
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    write_text(Path(run_dir) / FINAL_MESSAGE_FILE, whole + "\n" if whole else "")
+    text = whole + "\n" if whole else ""
+    kept_reports.write_plain(Path(run_dir) / FINAL_MESSAGE_FILE, text, None)
+    run["final_message_sha256"] = sha256_bytes(text.encode())
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}
@@ -827,10 +829,15 @@ def run_report(run_dir, changed_since=""):
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
-    fresh = evidence.with_verification(digest, verify, state)
+    fresh, pages = evidence.with_verification(digest, verify, state), state.get("pages") or {}
     if fresh != digest and not run.get("example"):
         digest = fresh
+        if not kept_reports.verdict_known(digest_path, pages.get("digest.md") or []):   # words elsewhere in it stay where they are
+            keep_page(digest_path, kept_reports.why_kept(str(digest_path), pages) or "was changed after ajx wrote it")
         write_text(digest_path, digest)
+    if checks := kept_reports.page_sums(digest_path)[2:]:
+        if not run.get("example") and kept_reports.verdict_known(digest_path, pages.get("digest.md") or []):
+            run["digest_checks"] = checks[0]
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}

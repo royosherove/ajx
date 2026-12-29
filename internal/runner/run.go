@@ -2778,30 +2778,37 @@ func (r *Run) stageNormalize() error {
 	if err != nil {
 		return err
 	}
-	if err := writeText(filepath.Join(r.RunDir, "digest.md"),
+	if err := r.writePlain("digest.md",
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{})); err != nil {
 		return err
 	}
-	defer r.wrotePages("digest.md", "digest.narrator.md")
-	return writeText(filepath.Join(r.RunDir, "digest.narrator.md"),
+	return r.writePlain("digest.narrator.md",
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{OmitVerification: true}))
 }
 
-// wrotePages notes in the state how ajx wrote these pages: they have no mark, and the person can write in them later.
-func (r *Run) wrotePages(names ...string) {
-	pages := util.MapOr(r.State["pages"])
-	for _, name := range names {
-		pages[name] = spec.PageSums(filepath.Join(r.RunDir, name))
+// writePlain writes a page without a mark. What a person wrote in the one of before is kept beside it.
+func (r *Run) writePlain(name, text string) error {
+	if err := spec.WritePlain(filepath.Join(r.RunDir, name), text, r.State["pages"]); err != nil {
+		return err
+	}
+	r.wrotePage(name)
+	return nil
+}
+
+// wrotePage notes in the state how ajx wrote this page: the person can write in it later.
+func (r *Run) wrotePage(name string) {
+	pages, path := util.MapOr(r.State["pages"]), filepath.Join(r.RunDir, name)
+	if is, err := os.Lstat(path); err == nil && util.WroteIt(is) {
+		pages[name] = spec.PageSums(path)
 	}
 	r.State["pages"] = pages
 }
 
 func (r *Run) writeJourney(text, provenance string) error {
 	header := "<!-- provenance: " + provenance + " -->\n"
-	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
+	if err := r.writePlain("journey.md", header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
-	r.wrotePages("journey.md")
 	r.State["journey_provenance"], r.retold = provenance, true
 	return r.save()
 }
@@ -2857,10 +2864,9 @@ func (r *Run) stageNarrate() error {
 	if err != nil {
 		return err
 	}
-	if err := writeText(filepath.Join(r.RunDir, "narrate.prompt.md"), prompt); err != nil {
+	if err := cmp.Or(r.writePlain("narrate.prompt.md", prompt), r.save()); err != nil { // a kill can come in the call
 		return err
 	}
-	r.wrotePages("narrate.prompt.md")
 	var proc M
 	text := ""
 	narrateTel := M{}
@@ -3002,8 +3008,14 @@ func (r *Run) stageExtract() error {
 	if len(missing) > 0 {
 		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
-	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
-	r.wrotePages("extract.prompt.md")
+	told := spec.WhyKept(filepath.Join(r.RunDir, "journey.md"), r.State["pages"]) == ""
+	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir, func() error {
+		r.wrotePage("extract.prompt.md")
+		return r.save() // a kill can come in the call
+	})
+	if told { // it can have corrections now
+		r.wrotePage("journey.md")
+	}
 	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
 		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
 	}

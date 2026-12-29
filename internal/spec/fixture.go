@@ -113,7 +113,7 @@ func ajxFile(path string) bool {
 }
 
 // attemptName are the names in the folder of an attempt beside ownFiles and noNote.
-var attemptName = regexp.MustCompile(`^(?:workspace(?:\.previous-\d+)?|harness-config|agent-home|host-environment|environment-docker-.*|.*\.reporter|.*\.process\.json|.*\.earlier\.(?:html|md))$`)
+var attemptName = regexp.MustCompile(`^(?:workspace(?:\.previous-\d+)?|harness-config|agent-home|host-environment|environment-docker-.*|.*\.reporter|.*\.process\.json|.*\.earlier(?:-\d+)?\.(?:html|md|txt))$`)
 
 // ajxMade: path is a report file of ajx, what ajx made in the folder of an attempt, or such a folder with nothing else in it. A person can
 // keep files of their own beside all of these.

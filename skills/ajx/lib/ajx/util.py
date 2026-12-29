@@ -310,27 +310,30 @@ def page_marked(path):
         return False
 
 
+def keep_page(path, why):
+    """Moves a page to <name>.earlier<ext> beside it, never over one that is there, and says so."""
+    path = Path(path)
+    kept, n = path.with_name(f"{path.stem}.earlier{path.suffix}"), 1
+    while os.path.lexists(kept):
+        n += 1
+        kept = path.with_name(f"{path.stem}.earlier-{n}{path.suffix}")
+    try:
+        path.rename(kept)
+    except OSError as exc:
+        raise OSError(f"{path} {why}. It was not replaced, because that version could not be kept: {exc}") from exc
+    try:
+        print(f"{path} {why}. That version is kept as {kept.name}", file=sys.stderr or io.StringIO())
+    except OSError:
+        pass  # nobody reads the notes; the kept file is there all the same
+
+
 def write_page(path, text):
     """Write a report page with its mark. A page a person changed is first moved to <name>.earlier<ext> beside it,
     and that is said on standard error (standard output is a path or a JSON document)."""
     path = Path(path)
     edited, old = edited_page(path)
     if edited and _PAGE_MADE.sub(b"", old) != _PAGE_MADE.sub(b"", text.encode("utf-8")):  # the same words: nothing is lost
-        kept, n = path.with_name(f"{path.stem}.earlier{path.suffix}"), 1
-        while os.path.lexists(kept):
-            n += 1
-            kept = path.with_name(f"{path.stem}.earlier-{n}{path.suffix}")
-        try:
-            path.rename(kept)
-        except OSError as exc:
-            raise OSError(f"{path} was changed after ajx wrote it. It was not replaced, because the changed version "
-                          f"could not be kept: {exc}") from exc
-        why = ("was changed after ajx wrote it" if _PAGE_MARK.search(old.decode("utf-8", "replace"))
-               else "was changed, or an older ajx wrote it")
-        try:
-            print(f"{path} {why}. That version is kept as {kept.name}", file=sys.stderr or io.StringIO())
-        except OSError:
-            pass  # nobody reads the notes; the kept file is there all the same
+        keep_page(path, "was changed after ajx wrote it" if _PAGE_MARK.search(old.decode("utf-8", "replace")) else "was changed, or an older ajx wrote it")
     tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
     try:  # whole or not at all: a page cut by a full disk or a kill would look like one a person changed
         tmp.write_text(mark_page(text), encoding="utf-8")
@@ -345,7 +348,7 @@ def write_page(path, text):
 def kept_pages(folder):
     """The names of the pages in `folder` that write_page kept for the person."""
     try:
-        return sorted(n for n in os.listdir(folder) if re.fullmatch(r".+\.earlier(-\d+)?\.(md|html)", n))
+        return sorted(n for n in os.listdir(folder) if re.fullmatch(r".+\.earlier(-\d+)?\.(md|html|txt)", n))
     except OSError:
         return []
 
