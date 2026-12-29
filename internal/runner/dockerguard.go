@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -434,21 +433,28 @@ func (r *Run) heldDocker(names string) M {
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
 }
 
-// workerMade: the record of the worker of this attempt has a command that makes this volume or network, or its compose project, by name, or compose's
-// word that it did. A list that the worker read says nothing: a person's stand there too.
-func (r *Run) workerMade(name, project string) bool {
+// workerMade: the worker of this attempt typed a command that makes this volume or network, or its compose project, by name, or compose told it that it
+// did. Other text that it read says nothing: a list and a manual have the person's too.
+func workerMade(record []string, name, project string) bool {
 	word, either := regexp.QuoteMeta(name), util.OrStr(project, name)
-	pattern := `(?:\bcreate|\s-v|--volume|--mount)\b(?:[^"\\;|&]{0,200}[^\w."\\;|&-])` + word + `(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+` + word + `[ \\"]+Creat`
-	if project != "" { // its output can be cut
-		pattern += `|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]` + regexp.QuoteMeta(project) + `\s[^"\\;|&]{0,200}\b(?:up|create|run)\b`
+	const between = `(?:[^"\\;|&]|\\"){0,200}`
+	makes := `(?:\bcreate|\s-v|--volume|--mount)\b` + between + `(?:[^\w."\\;|&-]|\\")` + word + `[^\w.-]`
+	if project != "" {
+		makes += `|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]["'\\]{0,2}` + regexp.QuoteMeta(project) + `["'\\]{0,2}\s` + between + `\b(?:up|create|run)\b`
 	}
-	made := regexp.MustCompile(pattern)
-	return slices.ContainsFunc([]string{"execute.raw.jsonl", "execute.stderr.txt"}, func(file string) bool {
-		text, _ := os.ReadFile(filepath.Join(r.RunDir, file))
-		return slices.ContainsFunc(bytes.Split(text, []byte("\n")), func(line []byte) bool {
-			return (bytes.Contains(line, []byte(name)) || bytes.Contains(line, []byte(either))) && made.Match(line) // the pattern alone takes seconds
-		})
+	made := regexp.MustCompile(`"(?:command|cmd)":\s*"(?:[^"\\]|\\.)*?(?:` + makes + `)|(?:Volume|Network)[ \\"]+` + word + `[ \\"]+Creat`)
+	return slices.ContainsFunc(record, func(line string) bool {
+		return (strings.Contains(line, name) || strings.Contains(line, either)) && made.MatchString(line) // the pattern alone takes seconds
 	})
+}
+
+// workerRecord is what the worker of this attempt wrote, by line: most agents write each command and what it said.
+func (r *Run) workerRecord() (lines []string) {
+	for _, each := range util.ReadJSONL(filepath.Join(r.RunDir, "execute.raw.jsonl")) {
+		lines = append(lines, util.S(util.MapOr(each)["line"]))
+	}
+	text, _ := os.ReadFile(filepath.Join(r.RunDir, "execute.stderr.txt"))
+	return append(lines, strings.Split(string(text), "\n")...)
 }
 
 // dockersOwn: docker has this network by itself.
@@ -597,6 +603,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
 	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at")))
+	var wrote []string // by the worker, read when it is asked for
 	look := func(kind, name, project, key string, made time.Time, err error) {
 		if now[key] = true; project != "" && project == own {
 			used = true
@@ -610,8 +617,13 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			ours[key] = true
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
-		if byWorker && notIts[key] && !theirs[key] && !others && (slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || r.workerMade(name, project)) {
-			return // another attempt began while it was there, and met it
+		if byWorker && notIts[key] && !theirs[key] && !others {                                                         // another attempt began while it was there, and met it
+			if wrote == nil {
+				wrote = r.workerRecord()
+			}
+			if slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || workerMade(wrote, name, project) {
+				return
+			}
 		}
 		// An attempt made it. A volume that was there without a container the person can have used since.
 		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {

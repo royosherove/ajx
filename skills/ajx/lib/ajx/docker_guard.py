@@ -235,19 +235,26 @@ def after(run):
         _look(run)
 
 
-def _worker_made(run, name, project):
-    """The record of the worker of this attempt has a command that makes this volume or network, or its compose project, by name, or compose's word that it
-    did. A list that the worker read says nothing: a person's stand there too."""
-    word, either = re.escape(name).encode(), (project or name).encode()
-    pattern = rb'(?:\bcreate|\s-v|--volume|--mount)\b(?:[^"\\;|&]{0,200}[^\w."\\;|&-])' + word + rb'(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+' + word + rb'[ \\"]+Creat'
-    if project:   # its output can be cut
-        pattern += rb'|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]' + re.escape(project).encode() + rb'\s[^"\\;|&]{0,200}\b(?:up|create|run)\b'
-    made = re.compile(pattern)
-    for file in ("execute.raw.jsonl", "execute.stderr.txt"):
-        with contextlib.suppress(OSError), open(run.run_dir / file, "rb") as lines:
-            if any((name.encode() in line or either in line) and made.search(line) for line in lines):   # the pattern alone takes seconds
-                return True
-    return False
+def _worker_made(record, name, project):
+    """The worker of this attempt typed a command that makes this volume or network, or its compose project, by name, or compose told it that it did.
+    Other text that it read says nothing: a list and a manual have the person's too."""
+    word, either = re.escape(name), project or name
+    between = r'(?:[^"\\;|&]|\\"){0,200}'
+    makes = r'(?:\bcreate|\s-v|--volume|--mount)\b' + between + r'(?:[^\w."\\;|&-]|\\")' + word + r'[^\w.-]'
+    if project:
+        makes += r'''|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]["'\\]{0,2}''' + re.escape(project) + r'''["'\\]{0,2}\s''' + between + r'\b(?:up|create|run)\b'
+    made = re.compile(r'"(?:command|cmd)":\s*"(?:[^"\\]|\\.)*?(?:' + makes + r')|(?:Volume|Network)[ \\"]+' + word + r'[ \\"]+Creat', re.ASCII)
+    return any((name in line or either in line) and made.search(line) for line in record)   # the pattern alone takes seconds
+
+
+def _worker_record(run):
+    """What the worker of this attempt wrote, by line: most agents write each command and what it said."""
+    lines = []
+    with contextlib.suppress(OSError):
+        lines += [line for each in util.read_jsonl(run.run_dir / "execute.raw.jsonl") if isinstance(each, dict) and isinstance(line := each.get("line"), str)]
+    with contextlib.suppress(OSError):
+        lines += (run.run_dir / "execute.stderr.txt").read_text(encoding="utf-8", errors="replace").split("\n")
+    return lines
 
 
 def _look(run, first=False):
@@ -333,8 +340,10 @@ def _look(run, first=False):
     execute = inputfiles._dict(run.state.get("execute"))
     start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
 
+    wrote = None   # by the worker, read when it is asked for
+
     def look(kind, name, project, key, made):
-        nonlocal used
+        nonlocal used, wrote
         new.add(key)
         if project and project == own:
             used = True
@@ -344,8 +353,10 @@ def _look(run, first=False):
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_made(run, name, project)):
-            return   # another attempt began while it was there, and met it
+        if by_worker and key in not_its and key not in theirs and not others:   # another attempt began while it was there, and met it
+            wrote = _worker_record(run) if wrote is None else wrote
+            if any(home and home in name for home in homes) or _worker_made(wrote, name, project):
+                return
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
