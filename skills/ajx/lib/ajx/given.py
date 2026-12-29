@@ -13,6 +13,7 @@ import contextlib
 import os
 import re
 import secrets
+from pathlib import Path
 
 from . import inputfiles, known_values
 from .util import read_json
@@ -20,7 +21,7 @@ from .util import read_json
 _values = {}   # value: the variable that it came with
 _HERE = secrets.token_hex(32)   # makes the marks where there is no key: only this process can read them again
 _NO_KEY = "no key "   # their sign begins so
-_told_older, _told_keyless = [], []
+_told_older, _told_keyless, _told_beside = [], [], []
 keys = {}         # the sign of each settings.key that this process had: the key
 _elsewhere = {}   # state.json of another attempt: (its stamp and how many values were known, what _look found in it)
 # Claude Code gives each of its sessions a new one, for messages on this machine: it would hold back the output of whoever goes on in a new session.
@@ -37,6 +38,21 @@ def note(name, value, least=1):
 def _take_sign_ins():
     for value in known_values.signed_in():
         _values.setdefault(value, "auth.json")
+
+
+class Outside:
+    """Stands for the attempt where none is at work (doctor, the question for the product's version, the console), so that _why asks the
+    marks of all attempts of the output folder. Made before the first command: what the shell has under another name is hidden from then on."""
+    run_id, _settings_key = "", ""
+
+    def __init__(self, spec, log, run_dir=None, state=None):
+        self.spec, self.log, self.state = spec, log, state or {}
+        self.run_dir = run_dir or Path(spec["trial"]["output_dir"]) / "runs" / "-"
+        _why(self)
+
+    def _salt(self, create):
+        from .runner import Run   # it imports this module
+        return Run._salt(self, create)
 
 
 def _marks(run, create):
@@ -183,14 +199,79 @@ def keep_back(run, res, errors):
     return {**res, **{key: why for key in ("stdout", "stderr") if res.get(key)}}, [_error_words(line, why) for line in errors]
 
 
+def withheld(run):
+    return bool(_why(run)[0])
+
+
+def answer(run, text):
+    """What an identity command, a tool or the worker's error output said, by the same rule as a check's output."""
+    from .envcheck import auth_error_lines   # it imports spec, which imports this module
+    why, more = _why(run) if text else ("", "")
+    if not why:
+        return text
+    _tell(run, why, more)
+    return "\n".join(_error_words(line, why) for line in auth_error_lines(str(text))) or why
+
+
+def worker_error(run, harness, tel):
+    """How a worker began to say why it failed, for the console: its last message, else the first line of its error output. It is recorded
+    while the values are known (state.json, execute.error_text), and read out by who never opens the raw files, which stay as they are."""
+    from . import base
+    from .envcheck import auth_error_lines   # they import spec, which imports this module
+    why, feed = _why(run)[0], []
+    if harness and type(harness).progress is not base.Harness.progress:
+        with contextlib.suppress(Exception):   # a summary must not fail on a half-written stream
+            feed = [str(i.get("text") or "") for i in harness.progress(run.run_dir, "execute", 0) or [] if isinstance(i, dict) and i.get("kind") == "text"][-1:]
+    texts = [("execute.raw.jsonl", text) for text in (str((tel or {}).get("final_text") or ""), *feed)]
+    with contextlib.suppress(OSError):
+        with open(run.run_dir / "execute.stderr.txt", encoding="utf-8", errors="replace") as fh:
+            texts.append(("execute.stderr.txt", fh.read(1 << 16)))
+    for file, text in texts:
+        text = known_values.hide_cut(text)   # progress() and the read can end inside a value
+        if file == "execute.stderr.txt":
+            text = known_values.without_said(next((line.strip() for line in text.splitlines() if line.strip()), ""))
+        if text := " ".join(text.split()):
+            if why:
+                return f"{next((_error_words(line, why) for line in auth_error_lines(text)), why)}; it is in {file}"
+            return text if len(text) <= 300 else f"{text[:100]} […] {text[-195:]}" if file == "execute.raw.jsonl" else text[:301]
+    return ""
+
+
+def identity(run, res):
+    """envcheck.identity_result, for a record."""
+    return res and {**res, "output": answer(run, res["output"]), "auth_errors": [answer(run, line) for line in res["auth_errors"]]}
+
+
+def program_version(run, text, before=None):
+    """What an agent or a tool says of its version. One that is on record already is no news; of another one the number stays."""
+    why, more = _why(run) if text and text != before and not text.startswith("unavailable (") else ("", "")
+    if not why or text in _versions_on_record(run):
+        return text
+    if number := re.search(r"(?<![\w.-])\d{1,5}(\.\d{1,5}){1,3}(?![\w.])", text):
+        return f"{number[0]} (the rest is not kept)"
+    _tell(run, why, more)
+    return why
+
+
+def _versions_on_record(run):
+    for path in run.run_dir.parent.glob("*/environment.json"):
+        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):
+            record = read_json(path, {})
+            yield from ((record.get("harness") or {}).get("version_before"), record.get("harness_version_after"))
+            for tool in ((record.get("execution_environment") or {}).get("inventory") or {}).get("tools") or ():
+                yield from (tool.get("stdout"), tool.get("stderr"))
+
+
 def _tell(run, why, more):
-    if getattr(run, "_told_gone", False):
-        return
-    run._told_gone = True
-    run.log(f"[{run.run_id}] what its commands print is {why}{more}")
+    if run.run_id and not getattr(run, "_told_gone", False):
+        run._told_gone = True
+        run.log(f"[{run.run_id}] what its commands print is {why}{more}")
+    elif not run.run_id and not _told_beside:
+        _told_beside.append(why)
+        run.log(f"what the trial's commands print is {why}{more}")
 
 
-def version(run, text, line, before=None):
+def version(run, text, line, before=None, create=True):
     """The product's version, which a command prints too, and its line. One that is on record already, of `before` or of another attempt, is no
     news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (runner.same_version)."""
     if not line or text == before:
@@ -200,4 +281,4 @@ def version(run, text, line, before=None):
     if not why or any(text in was.values() for attempts in recorded_versions(run.spec).values() for was in attempts.values()):
         return text
     _tell(run, why, more)
-    return f"{known_values.REDACTED} [hidden part {'-'.join(_version_mark(run.spec, line, True)) or 'unknown'}]"
+    return f"{known_values.REDACTED} [hidden part {'-'.join(_version_mark(run.spec, line, create)) or 'unknown'}]"

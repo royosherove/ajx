@@ -247,7 +247,7 @@ def _stderr_tail(text, *, lines=6, limit=600):
 
 def _docker_failure(result):
     """A durable record of a failed Docker command: exit code, bounded stderr tail, known-engine hint."""
-    record = {"exit_code": result.get("code"), "stderr_tail": _stderr_tail(result.get("stderr"))}
+    record = {"exit_code": result.get("code"), "stderr_tail": _stderr_tail(known_values.hide(result.get("stderr")))}
     if _VM_MOUNT_ERROR.search(record["stderr_tail"]):
         record["hint"] = _VM_MOUNT_HINT
     return record

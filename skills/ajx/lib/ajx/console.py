@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
+from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, given, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
 from . import model_catalog, unrun_setup, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1282,13 +1282,11 @@ def _execution_uncached(spec, d, st):
     if timed_out:
         error = "it reached the time limit"
     elif code not in (None, 0) and not ex.get("interrupted"):
-        candidates = [_ends(" ".join(((tel or {}).get("final_text") or "").split()), 300)]
-        candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
-        stderr = d / "execute.stderr.txt"
-        if stderr.is_file():
-            candidates += [known_values.without_said(line.strip()) for line in stderr.read_text(encoding="utf-8", errors="replace").splitlines()
-                           if line.strip()][:1]
-        error = next((" ".join(c.split()) for c in candidates if c), None) or f"exit {code}"
+        error = ex.get("error_text")
+        if error is None and spec:   # an older ajx ran it
+            specmod.note_secrets(spec)
+            error = given.worker_error(given.Outside(spec, lambda text: None, d, st), harness, tel)
+        error = error or f"exit {code}"
     duration = None
     began, ended = ex.get("started_at"), ex.get("stopped_at")
     if began and ended and isinstance(began, str) and isinstance(ended, str):  # a cut-off run has no stop time

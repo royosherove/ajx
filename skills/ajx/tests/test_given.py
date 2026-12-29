@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
-import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _guard  # noqa: E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 
 from ajx import given, runner  # noqa: E402
@@ -161,6 +161,97 @@ class GivenTest(unittest.TestCase):
         self.assertNotIn("could not write .ajx-console/settings.key", self.ajx("prepare,execute,verify", OPENAI_API_KEY=self.key))
         self.assertEqual(self.ajx("prepare,execute,verify", "c-r2", OPENAI_API_KEY=self.key).count("could not write .ajx-console/settings.key"), 1)
         self.assertEqual(json.loads((self.root / "out/runs/c-r2/verify.json").read_text())["checks"][0]["stdout"], "client key=<redacted>\n")
+
+    EVERYWHERE = """[trial]
+id = "t"
+product = "demo"
+workspace_root = "{r}/ws"
+output_dir = "out"
+timeout_seconds = 60
+repetitions = 2
+shell_startup = "skip"
+product_version_cmd = "cat {o}/version"
+[task]
+prompt_file = "task.md"
+identity_cmd = "cat {o}/app.log"
+[adapters.w]
+execute = ["sh", "-c", "test ! -e {o}/late || {{ cat {o}/app.log >&2; echo second line >&2; exit 4; }}"]
+version_cmd = ["cat", "{o}/app.log"]
+[auth.k]
+type = "openai-api"
+identity_cmd = ["cat", "{o}/app.log"]
+[[preflight]]
+name = "p"
+run = "test ! -e {o}/early || {{ echo AccessDenied $(cat {o}/app.log) >&2; exit 1; }}"
+[[cells]]
+id = "c"
+harness = "w"
+auth = "k"
+"""
+
+    def command(self, *args, **env):
+        fakes = self.root / "fakes"   # doctor asks the reporter's claude for its version
+        fakes.mkdir(exist_ok=True)
+        _guard.fake_versions(fakes)
+        env["PATH"] = f"{fakes}{os.pathsep}{os.environ['PATH']}"
+        base = {name: value for name, value in os.environ.items() if name != "OPENAI_API_KEY"}
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), *args], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
+        return done.stdout + done.stderr
+
+    def test_every_other_text_that_a_command_prints(self):
+        # An earlier key stands in a log of the machine. Every command of the trial prints it, and the worker fails with it.
+        for env, kept in (({"OPENAI_API_KEY": self.new}, False), ({"OPENAI_API_KEY": self.key}, True), ({"OPENAI_API_KEY": self.new, "OLD": self.key}, True)):
+            with self.subTest(names=sorted(env), kept=kept):
+                key, new = self.key, self.new
+                self.setUp()
+                self.key, self.new, outside = key, new, self.root / "outside"
+                outside.mkdir()
+                (outside / "app.log").write_text(f"client key={key}\n")
+                (outside / "version").write_text("tool 1\n")
+                self.trial = self.root / "trial" / "trial.toml"
+                self.trial.parent.mkdir()
+                (self.trial.parent / "task.md").write_text("x\n")
+                self.trial.write_text(self.EVERYWHERE.format(r=self.root, o=outside))
+                out, stages = self.trial.parent / "out", "prepare,execute,verify,teardown,archive,normalize"
+                self.ajx(stages, OPENAI_API_KEY=key)
+                (outside / "late").touch()
+                said = {"doctor": self.command("doctor", str(self.trial), **env), "run": self.ajx(stages, "c-r2", **env)}
+                said["later"] = self.command("console", "since", str(self.trial), "--cursor", "0")   # the key is in no variable of that shell
+                (outside / "early").touch()
+                (outside / "version").write_text(f"tool {key}\n")
+                said |= {"preflight": self.command("doctor", str(self.trial), **env), "version": self.ajx(stages, "c-r2", **env)}
+                for name, text in said.items():
+                    self.assertNotIn(key, text, name)
+                for path in self.trial.parent.rglob("*"):
+                    if path.is_file() and path.name != "execute.stderr.txt":   # what the worker printed stays as it came
+                        self.assertNotIn(key, path.read_text(errors="replace"), path)
+                self.assertIn(key, (out / "runs/c-r2/execute.stderr.txt").read_text())
+                record = json.loads((out / "runs/c-r2/environment.json").read_text())
+                texts = [record["task_identity"]["output"], record["auth"]["identity"], json.loads((out / "runs/c-r2/state.json").read_text())["execute"]["error_text"]]
+                for one in texts:
+                    self.assertTrue(one.startswith("client key=<redacted>" if kept else "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY"), one)
+                self.assertTrue(record["task_identity"]["ok"])
+                self.assertIn("could not start: " + ("client key=<redacted>" if kept else "not kept: "), said["later"])
+                self.assertIn("preflight p: FAILED (exit 1: AccessDenied" + (" client key=<redacted>)" if kept else " (the rest is not kept: "), said["preflight"])
+                self.assertRegex(said["version"], r"another version of the product \(c-r1: 'tool 1' -> '" + ("tool <redacted>" if kept else "<redacted> \\[hidden part"))
+                self.assertEqual("not kept" in "".join(said.values()), not kept, said)
+
+    def test_the_line_of_the_console_for_an_attempt_of_an_older_ajx(self):
+        self.trial.write_text(self.trial.read_text().replace(">> dev.log", ">&2; exit 4"))
+        self.ajx("prepare,execute,normalize", OPENAI_API_KEY=self.key)
+        state = json.loads((self.run_dir / "state.json").read_text())
+        self.assertEqual(state["execute"].pop("error_text"), "client key=<redacted>")
+        (self.run_dir / "state.json").write_text(json.dumps(state))
+        for env, line in (({}, "not kept: this attempt was given a value of OPENAI_API_KEY"), ({"OPENAI_API_KEY": self.key}, "client key=<redacted>")):
+            said = self.command("console", "state", str(self.trial), **env)
+            self.assertNotIn(self.key, said)
+            self.assertIn(f'"error": "{line}', said)
+
+    def test_the_number_of_a_version_stays(self):
+        run = mock.Mock(run_dir=self.root / "out/runs/c-r2")
+        with mock.patch.object(given, "_why", lambda run: ("not kept: ...", "")):
+            self.assertEqual([given.program_version(run, text) for text in ("2.1.4 (Claude Code)", "git version 2.40.1", "key Zq7.1.2", "unavailable (exit 1)")],
+                             ["2.1.4 (the rest is not kept)", "2.40.1 (the rest is not kept)", "not kept: ...", "unavailable (exit 1)"])
 
     def later_without_cleanup(self):
         said = self.ajx("verify", OPENAI_API_KEY=self.key)

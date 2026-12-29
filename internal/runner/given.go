@@ -3,6 +3,7 @@ package runner
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -30,7 +32,7 @@ var onlyHere = rand.Text()
 // keyless begins their sign.
 const keyless = "no key "
 
-var toldOlder, toldKeyless sync.Once
+var toldOlder, toldKeyless, toldBeside sync.Once
 
 // marks is how a value is marked, and a sign of the key.
 func (r *Run) marks(create bool) (mark func(string) string, sign string) {
@@ -276,15 +278,176 @@ func (r *Run) keepBack(res M, errs []string) []string {
 }
 
 func (r *Run) tellGone(why, more string) {
-	if !r.toldGone {
+	if r.RunID == "" {
+		toldBeside.Do(func() { r.Log("what the trial's commands print is " + why + more) })
+	} else if !r.toldGone {
 		r.toldGone = true
 		r.Log(fmt.Sprintf("[%s] what its commands print is %s%s", r.RunID, why, more))
 	}
 }
 
+// Beside stands for the attempt where none is at work (doctor, the question for
+// the product's version, the console), so that whyNotKept asks the marks of all
+// attempts of the output folder. Made before the first command: what the shell
+// has under another name is hidden from then on.
+func Beside(sp M, log func(string)) *Run {
+	return beside(sp, filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "-"), M{}, log)
+}
+
+func beside(sp M, dir string, state M, log func(string)) *Run {
+	r := &Run{Spec: sp, State: state, RunDir: dir, Log: log}
+	r.whyNotKept()
+	return r
+}
+
+// Answer is what an identity command, a tool or the worker's error output said,
+// by the same rule as a check's output.
+func (r *Run) Answer(text string) string {
+	if text == "" {
+		return ""
+	}
+	why, more := r.whyNotKept()
+	if why == "" {
+		return text
+	}
+	r.tellGone(why, more)
+	return withheld(text, why)
+}
+
+func withheld(text, why string) string {
+	var out []string
+	for _, line := range util.AuthErrorLines(text) {
+		out = append(out, errorWords(line, why))
+	}
+	return util.OrStr(strings.Join(out, "\n"), why)
+}
+
+// identityGiven is an envcheck.IdentityResult for a record.
+func (r *Run) identityGiven(v any) any {
+	res := util.Map(v)
+	if res == nil {
+		return v
+	}
+	res = util.Copy(res)
+	res["output"] = r.Answer(util.S(res["output"]))
+	errs := []any{}
+	for _, line := range util.Strings(res["auth_errors"]) {
+		errs = append(errs, r.Answer(line))
+	}
+	res["auth_errors"] = errs
+	return res
+}
+
+var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
+
+// ProgramVersion is what an agent or a tool says of its version. One that is on
+// record already, of before or of another attempt, is no news; of another one
+// the number stays.
+func (r *Run) ProgramVersion(text string, before any) string {
+	if text == "" || text == before || strings.HasPrefix(text, noVersion) {
+		return text
+	}
+	why, more := r.whyNotKept()
+	if why == "" {
+		return text
+	}
+	for _, path := range util.GlobIn(filepath.Dir(r.RunDir), "*/environment.json") {
+		record := util.ReadMap(path)
+		if text == util.Get(record, "harness", "version_before") || text == record["harness_version_after"] {
+			return text
+		}
+		for _, tool := range util.Maps(util.Get(record, "execution_environment", "inventory", "tools")) {
+			if text == tool["stdout"] || text == tool["stderr"] {
+				return text
+			}
+		}
+	}
+	if m := versionNumber.FindStringSubmatch(text); m != nil {
+		return m[1] + " (the rest is not kept)"
+	}
+	r.tellGone(why, more)
+	return why
+}
+
+// KeepBack is keepBack for a record that has its sign-in errors.
+func (r *Run) KeepBack(rec M) {
+	rec["auth_errors"] = util.List(r.keepBack(rec, util.Strings(rec["auth_errors"])))
+}
+
+// workerError is how a worker began to say why it failed, for the console: its
+// last message, else the first line of its error output. It is recorded while the
+// values are known (state.json, execute.error_text), and read out by who never
+// opens the raw files, which stay as they are.
+func (r *Run) workerError(h plugin.Harness, tel M) string {
+	why, _ := r.whyNotKept()
+	type part struct{ file, text string }
+	texts := []part{{"execute.raw.jsonl", util.S(tel["final_text"])}}
+	if HasProgress(h) {
+		var items []M
+		func() {
+			defer func() { _ = recover() }() // a summary must not fail on a half-written stream
+			items = h.Progress(r.RunDir, "execute", 0)
+		}()
+		for _, i := range slices.Backward(items) {
+			if i != nil && i["kind"] == "text" {
+				texts = append(texts, part{"execute.raw.jsonl", util.S(i["text"])})
+				break
+			}
+		}
+	}
+	if f, err := os.Open(filepath.Join(r.RunDir, "execute.stderr.txt")); err == nil {
+		data, _ := io.ReadAll(io.LimitReader(f, 1<<16))
+		_ = f.Close()
+		texts = append(texts, part{"execute.stderr.txt", strings.ToValidUTF8(string(data), "\uFFFD")})
+	}
+	for _, p := range texts {
+		text := util.HideCut(p.text) // Progress and the read can end inside a value
+		if p.file == "execute.stderr.txt" {
+			for _, line := range util.SplitLines(text) {
+				if line = strings.TrimSpace(line); line != "" {
+					text = util.WithoutSaid(line)
+					break
+				}
+			}
+		}
+		if text = strings.Join(strings.Fields(text), " "); text == "" {
+			continue
+		}
+		if why != "" {
+			first, _, _ := strings.Cut(withheld(text, why), "\n")
+			return first + "; it is in " + p.file
+		}
+		if p.file != "execute.stderr.txt" && util.RuneLen(text) > 300 {
+			return util.Clip(text, 100) + " […] " + util.Tail(text, 195)
+		}
+		return util.Clip(text, 301)
+	}
+	return ""
+}
+
+// noteWorkerError records it for a worker that ended with an error, unless this shell knows less than the one that did.
+func (r *Run) noteWorkerError(tel M) {
+	ex := r.execState()
+	if ex["exit_code"] == nil || exitZero(ex) || util.Truthy(ex["timed_out"]) {
+		return
+	}
+	if why, _ := r.whyNotKept(); why == "" || ex["error_text"] == nil {
+		ex["error_text"] = r.workerError(r.Harness, tel)
+	}
+}
+
+// WorkerError is what the console says of a worker that an ajx ran which recorded no such words.
+func WorkerError(sp M, dir string, state M, h plugin.Harness, tel M) string {
+	return beside(sp, dir, state, func(string) {}).workerError(h, tel)
+}
+
 // versionGiven is for the product's version, which a command prints too, and its line. One that is on record already, of before or of another
 // attempt, is no news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (sameVersion).
 func (r *Run) versionGiven(version, line string, before any) any {
+	return r.versionKept(version, line, before, true)
+}
+
+func (r *Run) versionKept(version, line string, before any, create bool) any {
 	if line == "" || version == before {
 		return version
 	}
@@ -300,5 +463,5 @@ func (r *Run) versionGiven(version, line string, before any) any {
 		}
 	}
 	r.tellGone(why, more)
-	return util.Redacted + hiddenVersion(r.Spec, line, true)
+	return util.Redacted + hiddenVersion(r.Spec, line, create)
 }

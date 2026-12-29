@@ -1076,6 +1076,7 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("environment authentication configuration is not ready: %s", strings.Join(problems, "; "))
 	}
 	r.recordShell()
+	r.addGiven()
 	if r.EnvironmentProfile != nil {
 		mr, err := r.needManaged()
 		if err != nil {
@@ -1098,6 +1099,13 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.linksChanged(workspace)
+		for _, tool := range util.Maps(util.Get(report, "inventory", "tools")) {
+			for _, key := range []string{"stdout", "stderr"} {
+				if text := util.S(tool[key]); text != "" {
+					tool[key] = r.ProgramVersion(text, nil)
+				}
+			}
+		}
 		r.State["environment_report"] = report
 		if err := r.writeJSON("environment.json", M{"execution_environment": report,
 			"agent_configuration": r.State["agent_configuration"]}); err != nil {
@@ -1318,13 +1326,20 @@ func (r *Run) stagePrepare() error {
 			probes[k] = probe(ctx.Context(), DefaultProbes[k])
 		}
 		probes["os"] = platformText()
-		harnessFacts = M{"version_before": r.Harness.Version(), "available": r.Harness.Available()}
+		harnessFacts = M{"version_before": r.ProgramVersion(r.Harness.Version(), nil), "available": r.Harness.Available()}
 	}
 	checks, view := envcheck.InspectCell(r.Spec, r.Cell, r.Harness, r.Auth, r.Runner, ctx.Workspace, ctx,
 		envcheck.InspectOpts{Identities: true})
 	checks, view = util.MapOr(checks), util.MapOr(view)
 	if err := r.checkInterrupt(); err != nil {
 		return err
+	}
+	defaultIdentity := envcheck.DefaultIdentityWarning(checks, r.Answer)
+	for _, key := range []string{"task_identity", "default_aws_identity"} {
+		checks[key] = r.identityGiven(checks[key])
+	}
+	if text := util.S(checks["auth_identity"]); text != "" {
+		checks["auth_identity"] = r.Answer(text)
 	}
 	productVersion, err := r.productVersion(ctx, nil)
 	if err != nil {
@@ -1398,7 +1413,7 @@ func (r *Run) stagePrepare() error {
 	if len(problems) > 0 {
 		r.Log(fmt.Sprintf("[%s] auth warnings: %s", r.RunID, pyList(problems)))
 	}
-	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks),
+	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), defaultIdentity,
 		r.imageUser(ctx)) {
 		if warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
@@ -1559,7 +1574,7 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 		}
 		text := strings.TrimSpace(util.OrStr(util.S(result["stdout"]), util.S(result["stderr"])))
 		if exitZero(result) && text != "" {
-			version = firstLine(text, 160)
+			version = r.ProgramVersion(firstLine(text, 160), nil)
 		}
 	}
 	return M{"available": exitZero(available), "version_before": version, "checked_in": "agent environment"}, nil
@@ -1645,6 +1660,7 @@ func (r *Run) stageExecute() error {
 		merged["attempts_at_once"] = int64(r.crowd.taskEnded(r))
 	}
 	r.State["execute"] = merged
+	r.noteWorkerError(nil)
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
 	}
@@ -2685,7 +2701,7 @@ func (r *Run) stageTeardown() error {
 			env["harness_version_after"] = facts["version_before"]
 		}
 	} else {
-		env["harness_version_after"] = r.Harness.Version()
+		env["harness_version_after"] = r.ProgramVersion(r.Harness.Version(), util.Get(env, "harness", "version_before"))
 	}
 	if r.workerRan { // a cleanup that comes later says nothing about the product the worker had
 		env["product_version_after"] = nil
@@ -2738,6 +2754,7 @@ func (r *Run) stageNormalize() error {
 	if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), tel); err != nil {
 		return err
 	}
+	r.noteWorkerError(tel)
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
 		row := M{}

@@ -1152,7 +1152,7 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 
 // DefaultIdentityWarning warns when an aws command without the task's
 // --profile would act as someone else; "" when there is nothing to say.
-func DefaultIdentityWarning(report M) string {
+func DefaultIdentityWarning(report M, said func(string) string) string {
 	def, task := util.Map(report["default_aws_identity"]), util.Map(report["task_identity"])
 	if len(def) == 0 || !util.Truthy(def["ok"]) {
 		return ""
@@ -1165,7 +1165,7 @@ func DefaultIdentityWarning(report M) string {
 		whose = " (the model's account)"
 	}
 	text := fmt.Sprintf("an aws command or SDK call in the agent's tool shell that omits the task's --profile acts as "+
-		"%s%s, not as the task identity; teardown does not look there", util.Str(def["output"]), whose)
+		"%s%s, not as the task identity; teardown does not look there", said(util.Str(def["output"])), whose)
 	if src := report["aws_profile_source"]; util.Truthy(src) {
 		text += fmt.Sprintf(". %s sets the AWS profile for that shell; %s", util.Str(src), SkipHint)
 	}

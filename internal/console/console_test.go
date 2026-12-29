@@ -758,10 +758,10 @@ func TestDisplayShortensHomeAndPlanIDs(t *testing.T) {
 }
 
 func TestHasProgressSeesDeclaredMethodsOnly(t *testing.T) {
-	if !hasProgress(&demoHarness{}) {
+	if !runner.HasProgress(&demoHarness{}) {
 		t.Fatal("declared Progress not seen")
 	}
-	if hasProgress(&plainHarness{}) {
+	if runner.HasProgress(&plainHarness{}) {
 		t.Fatal("inherited Progress counted as live progress")
 	}
 	d := newDemo(t, "0")
