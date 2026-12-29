@@ -544,7 +544,8 @@ func TestParityCheckWithoutItsKey(t *testing.T) {
 	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {
 		for _, down := range []string{"", "[[teardown]]\nrun = \"true\"\n"} {
 			t.Run(order[0]+" "+down, func(t *testing.T) {
-				dir := realpath(t.TempDir())
+				dir, tool := realpath(t.TempDir()), realpath(t.TempDir()) // a file of the project with the key's name would ask first
+				os.WriteFile(filepath.Join(tool, "shop.sh"), []byte("test -n \"$OPENAI_API_KEY\"\n"), 0o644)
 				os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
 				os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(fmt.Sprintf(`[trial]
 id = "t"
@@ -553,12 +554,12 @@ workspace_root = "%s/ws"
 [task]
 prompt_file = "task-prompt.md"
 [adapters.w]
-execute = ["/bin/sh", "-c", "echo 'test -n \"$OPENAI_API_KEY\"' > shop.sh"]
+execute = ["true"]
 [auth.k]
 type = "openai-api"
 [[verify]]
 name = "product"
-run = "sh shop.sh"
+run = "sh %s/shop.sh"
 [[verify]]
 name = "file"
 run = "test -f nothing"
@@ -566,7 +567,7 @@ run = "test -f nothing"
 id = "s"
 harness = "w"
 auth = "k"
-%s`, dir, down)), 0o644)
+%s`, dir, tool, down)), 0o644)
 				call := func(which, key string, stages ...string) string {
 					args := append([]string{"run", "trial.toml", "--runs", "s-r1"}, stages...)
 					cmd := exec.Command(goBin, args...)
