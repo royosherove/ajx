@@ -423,7 +423,7 @@ func (r *Run) whyNotKept() (why, more string) {
 	if unread {
 		more = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)"
 	}
-	return fmt.Sprintf("not kept: %s was given a value of %s that ajx does not find here, so it cannot hide it in this text", whose, strings.Join(names, ", ")),
+	return fmt.Sprintf(util.NotKept+"%s was given a value of %s that ajx does not find here, so it cannot hide it in this text", whose, strings.Join(names, ", ")),
 		more + ". Their verdicts count as always. To read it, run the command yourself in the workspace. Another time, go on in a terminal that has that value" + way
 }
 
@@ -545,8 +545,6 @@ func (r *Run) identityGiven(v any) any {
 // ourUnavailable is what VersionOf says where it got no version.
 var ourUnavailable = regexp.MustCompile(`^unavailable \((?:timed out|exit -?\d+|[*\w.]*Error)\)$`)
 
-var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
-
 // ProgramVersion is what an agent or a tool says of its version: the number stays.
 // before: what this attempt has on record.
 func (r *Run) ProgramVersion(text string, before any) string {
@@ -557,8 +555,8 @@ func (r *Run) ProgramVersion(text string, before any) string {
 	if why == "" {
 		return util.Hide(text)
 	}
-	if m := versionNumber.FindStringSubmatch(text); m != nil {
-		return m[1] + " (the rest is not kept)"
+	if number := util.VersionNumber(text); number != "" {
+		return number + util.RestNotKept
 	}
 	r.tellGone(why, more)
 	return why

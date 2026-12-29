@@ -30,6 +30,27 @@ import (
 // Redacted stands in a record for a value ajx resolved.
 const Redacted = "<redacted>"
 
+// What stands in the record of a version whose text could hold a value that ajx did not find: all of it, or what comes after its number.
+const (
+	NotKept     = "not kept: "
+	RestNotKept = " (the rest is not kept)"
+)
+
+// VersionInPart: the record of a version holds only a part of what the program said, so it does not tell two builds apart.
+func VersionInPart(text string) bool {
+	return strings.HasPrefix(text, NotKept) || strings.HasSuffix(text, RestNotKept) || strings.Contains(text, Redacted)
+}
+
+var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
+
+// VersionNumber is the first number in what a program says of its version, "" for none.
+func VersionNumber(text string) string {
+	if m := versionNumber.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 const unread = "<redacted: ajx failed as it looked for secrets in this text>"
 
 // Values are printed only for names that are routinely non-secret; anything else shows as hidden.

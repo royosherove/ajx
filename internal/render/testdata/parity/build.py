@@ -152,7 +152,7 @@ for rep, digest, cleanup, extraction in ((1, "a" * 64, {"status": "failed", "err
     rd = out / "runs" / f"beta-r{rep}"
     actual = environment("resolved-local", "container")
     manifest = configuration("product-guide", digest)
-    write(rd / "environment.json", {"harness": {"version_before": "codex-cli 0.9"}, "product_version_before": "3.5.0",
+    write(rd / "environment.json", {"harness": {"version_before": "0.9 (the rest is not kept)"}, "product_version_before": "3.5.0",
                                     "execution_environment": actual if rep == 1 else None,
                                     "runner": None, "auth": {"type": "inherit", "profile": "inherit"}})
     write(rd / "agent-configuration.json", manifest)

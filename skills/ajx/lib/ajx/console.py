@@ -41,7 +41,7 @@ from pathlib import Path
 from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, given, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
 from . import model_catalog, unrun_setup, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
+from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, ignore_marked, kept_pages, loads, now, own_folder, parse_ts, same_process,
                    sha256_bytes, whole, worker_may_run)
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
@@ -2062,7 +2062,7 @@ def describe(e):
     if k in ("message", "note", "progress"):
         return str(e.get("text") or "")  # the actor says who wrote it
     if k == "attempt_added":
-        return "Added one attempt per worker: " + ", ".join(e.get("changes") or [])
+        return "Added one attempt per worker: " + ". ".join(e.get("changes") or [])
     if k == "exported":
         return f"Exported {e.get('run')} for sharing"
     return str(k)
@@ -2154,7 +2154,8 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     output = _output(spec, out, runs)
     if output["blocker_kind"] == "changed" and own:
         output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH if any(part["kept"] for part in own) else LOOK_FIRST, 1)
-    output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
+    (reps, same), (_, fresh) = (_again_runs(spec, out, mode, entries) for mode in ("same-folder", "fresh-folder"))
+    output["run_again"] = {"same_folder": same, "fresh_folder": fresh, "later": _later_says(spec, out, reps)}
     process = _process(trial, entries, job, out, ready, restarting)
     # As `ajx status` says it, of a cleanup that has no recorded end. A run that is at work can still do it.
     for left in left_cleanups.in_folder(trial, out, _run_state) if process["state"] == "idle" else ():
@@ -2278,9 +2279,11 @@ def since(trial, cursor=0, touch=True):
     if busy:
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
+        more = snap["output"]["run_again"]["later"]
         do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
                       f"--same-folder` (starts {agents(snap['output']['run_again']['same_folder'])}) or `--fresh-folder` "
-                      f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number")
+                      f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number"
+                      + (f". Tell them this of `--same-folder` too: {more}" if more else ""))
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
     elif kind in ("worker", "left_worker"):
@@ -2592,9 +2595,10 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
         # What can start only since the stop was not named to the person: it stays left. The others go on as they are.
         untold = [rid for rid in named if told is not None and rid not in told]
-        if untold:
+        later_ = sum(_later_runs(spec, out, reps), [])   # planned from now on, and not asked for
+        if untold or later_:
             named = [rid for rid in named if rid not in untold]
-            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
+            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold and rid not in later_]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
     known = _known_own(readiness(trial, current), seen)
     ready = _check_again(trial, actor, current, text, stop)
@@ -2679,19 +2683,67 @@ def _too_many():
 
 def _again_runs(spec, out, mode, entries):
     """What run again starts a worker for, one attempt for each worker of the plan, and the `repetitions` it
-    writes. A new attempt in the same folder takes a number no attempt there has had."""
+    writes. A new attempt in the same folder takes the first number above the plan that is free for every
+    worker: each number that it leaves out is planned from then on, see _later_runs."""
     if not spec:
         return 0, []
     if mode != "same-folder":
         reps = _planned_reps(spec, entries)
         return reps, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))]
-    cells = {c["id"] for c in spec["cells"]}
-    runs_dir = Path(out) / "runs"
-    had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []   # a number that a folder of the person has is no free one either
-    top = max([spec["trial"]["repetitions"], *(int(m[2]) for m in had if m and m[1] in cells)]) + 1
-    if top > MAX_ATTEMPTS:
-        return top, []
-    return top, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, top)) if r == top]
+    for n in range(spec["trial"]["repetitions"] + 1, MAX_ATTEMPTS + 1):
+        ids = _numbered(spec, n)
+        if all(_is_free(spec, out, rid) for rid in ids):
+            return n, ids
+    return MAX_ATTEMPTS + 1, []
+
+
+def _numbered(spec, n):
+    """The attempt n of each worker."""
+    return [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, n)) if r == n]
+
+
+def _is_free(spec, out, rid):
+    """No worker began the attempt, and its folder, when there is one, has nothing of the person."""
+    folder = Path(out) / "runs" / rid
+    try:
+        names = [p.name for p in folder.iterdir()]
+    except OSError:
+        names = []
+    if not (folder / "state.json").is_file() and any(name != ".gitignore" or not ignore_marked(folder) for name in names):
+        return False
+    return _run_view(spec, out, rid, False, 0)["to_start"]
+
+
+def _later_runs(spec, out, reps):
+    """What run again here plans beside its own attempts, for its `repetitions` is a count: the attempts below
+    their number that nobody planned and that are not done. It starts none of them, and the next run does.
+    (those that get a worker, those whose report alone calls a model, also after its last try failed)."""
+    agents_, reports = [], []
+    for n in range(spec["trial"]["repetitions"] + 1, min(reps, MAX_ATTEMPTS + 1)) if spec else ():
+        for rid in _numbered(spec, n):
+            if _is_free(spec, out, rid):
+                agents_.append(rid)
+            elif not (r := _run_view(_with_reps(spec, n), out, rid, True, 0))["to_start"] and r["report_calls"]:
+                reports.append(rid)
+    return agents_, reports
+
+
+def _later_says(spec, out, reps):
+    """_later_runs in words, "" when there is none."""
+    runs, reports = _later_runs(spec, out, reps)
+    does = ([f"starts {agents(runs)}"] if runs else []) + ([f"finishes the report for {attempt_list(reports)}"] if reports else [])
+    if not does or reps > MAX_ATTEMPTS:
+        return ""
+    return (f"Later, the next Resume, `ajx run` or `ajx ci` also {' and '.join(does)}, "
+            f"because the plan then goes up to attempt {reps}.")
+
+
+def later(trial):
+    """What `ajx console again --same-folder` plans beside what it starts, in words; "" when there is nothing."""
+    trial = trial_file(trial)
+    spec, _ = load(trial)
+    out = output_dir(trial, spec)
+    return _later_says(spec, out, _again_runs(spec, out, "same-folder", [])[0])
 
 
 def _would_start(trial, mode="", restart=False):
@@ -2706,12 +2758,12 @@ def _would_start(trial, mode="", restart=False):
     return ids
 
 
-def _told_other(told, now_, kept):
-    """Refuse a press on a button whose page named other agents than it would start by now. `told` None: the caller
-    named none. `kept`: what did not happen."""
-    if told is None or told == now_:
+def _told_other(body, now_, kept, more=""):
+    """Refuse a press on a button whose page named other agents than it would start by now. No `starts` in `body`: the
+    caller named none. `more`: what a later run starts now, in words. `kept`: what did not happen."""
+    if body.get("starts") in (None, now_) and body.get("later") in (None, more):
         return
-    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. "
+    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. {more and more + ' '}"
                      "Look at the numbers, then press again.")
     other.extra = {"starts": now_}
     raise other
@@ -2757,11 +2809,12 @@ def start_says(trial):
 def _new_attempt(trial, spec, text, entries):
     """One more attempt for each worker in this output folder: (text, journal kind, its fields)."""
     before = spec["trial"]["repetitions"]
-    reps = _again_runs(spec, output_dir(trial, spec), "same-folder", entries)[0]
+    out = output_dir(trial, spec)
+    reps = _again_runs(spec, out, "same-folder", entries)[0]
     if reps > MAX_ATTEMPTS:
         raise _too_many()
     return set_value(text, "trial", "repetitions", reps), "attempt_added", {
-        "changes": [f"attempts {before} -> {reps}"], "repetitions": reps, "planned": _planned_reps(spec, entries)}
+        "changes": [f"attempts {before} -> {reps}", *filter(None, [_later_says(spec, out, reps)])], "repetitions": reps, "planned": _planned_reps(spec, entries)}
 
 
 def _new_folder(trial, spec, text, entries):
@@ -3657,7 +3710,7 @@ def _handler(app):
                     if app.busy():
                         raise Conflict("a readiness check or command is already running")
                     preflight_start(t, body.get("plan"))
-                    _told_other(body.get("starts"), _would_start(t), "Nothing was started: ")
+                    _told_other(body, _would_start(t), "Nothing was started: ")
                     record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12], pid=os.getpid())
                     app.checking.set()
 
@@ -3749,7 +3802,7 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _beside_job(t, job)
                     _restart_preflight(t, spec, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
+                    _told_other(body, _would_start(t, mode, True), "Not restarted, and the run goes on: ", later(t) if mode == "same-folder" else "")
                     left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
                     stop(t, "user", sure=body.get("unplaced_ok"))
                     record(t, "user", "restart_requested", mode=mode, **{"from": left}, job_n=job.get("n"), plan=str(plan or "")[:12],
@@ -3758,7 +3811,7 @@ def _handler(app):
                     _ensure_idle(t)
                     other_check(t)
                     _again_preflight(t, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode), "Nothing was started: ")
+                    _told_other(body, _would_start(t, mode), "Nothing was started: ", later(t) if mode == "same-folder" else "")
                 app.checking.set()
                 waits = app.restart = _Restart(app) if restart else None
 

@@ -70,6 +70,94 @@ func TestANewAttemptTakesANumberNoAttemptHasHad(t *testing.T) {
 	wantRan(t, "run again after the number was lowered", ran, err, "demo-r4")
 }
 
+// `repetitions` is a count: a number above a gap would plan the gap too, and the next plain run would start it.
+func TestRunAgainPlansNoMoreAttemptsThanItNames(t *testing.T) {
+	for name, gap := range map[string]func(d *demo) string{
+		"stopped before they began, then lowered": func(d *demo) string {
+			for _, id := range []string{"demo-r2", "demo-r3", "demo-r4"} {
+				_ = os.MkdirAll(filepath.Join(d.out(), "runs", id), 0o755)
+			}
+			return "demo-r2"
+		},
+		"a finished one above a deleted one": func(d *demo) string {
+			_ = os.Rename(filepath.Join(d.out(), "runs", "demo-r1"), filepath.Join(d.out(), "runs", "demo-r3"))
+			_ = os.CopyFS(filepath.Join(d.out(), "runs", "demo-r1"), os.DirFS(filepath.Join(d.out(), "runs", "demo-r3")))
+			return "demo-r2"
+		},
+		"the person's own folder": func(d *demo) string {
+			_ = os.MkdirAll(filepath.Join(d.out(), "runs", "demo-r9"), 0o755)
+			_ = os.WriteFile(filepath.Join(d.out(), "runs", "demo-r9", "notes.md"), []byte("mine"), 0o600)
+			return "demo-r2"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDemo(t, "0")
+			d.start(t)
+			want := gap(d)
+			if _, same, _, _ := Starts(d.trial); strings.Join(same, ",") != want || Later(d.trial) != "" {
+				t.Fatalf("names %v, later %q", same, Later(d.trial))
+			}
+			if _, err := d.again(t, "same-folder"); err != nil || repetitions(d.spec()) != 2 {
+				t.Fatalf("%v, attempts %d", err, repetitions(d.spec()))
+			}
+			if left, _, _, _ := Starts(d.trial); len(left) != 0 {
+				t.Fatalf("the next run starts %v", left)
+			}
+		})
+	}
+}
+
+// Where one worker has the number and another has not, the gap cannot be left out: it is told before the yes, and a restart does not start it.
+func TestAGapThatRunAgainPlansIsToldFirst(t *testing.T) {
+	d := newDemo(t, "0")
+	d.set("trial", "repetitions", int64(2), 0)
+	d.start(t)
+	d.set("trial", "repetitions", int64(1), 0)
+	if err := os.WriteFile(d.trial, []byte(d.text()+"\n[[cells]]\nid = \"two\"\nharness = \"console-demo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	says := "Later, the next Resume, `ajx run` or `ajx ci` also starts 1 agent (two-r2), because the plan then goes up to attempt 3."
+	view, err := Since(d.trial, 0, false)
+	if err != nil || util.Get(view, "output", "run_again", "later") != says || Later(d.trial) != says {
+		t.Fatalf("%v: since says %v, again says %q", err, util.Get(view, "output", "run_again"), Later(d.trial))
+	}
+	if _, err := runAgain(d.trial, AgainOpts{Actor: "user", Via: "console", Mode: "same-folder", left: true}, d.plan(),
+		func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() }); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(runDirs(d.out(), nil), ","); got != "demo-r1,demo-r2,demo-r3,two-r1,two-r3" {
+		t.Fatalf("a restart left %s", got)
+	}
+	entries, _ := readEntries(d.trial, 0)
+	if got := describe(last(entries, "attempt_added")); got != "Added one attempt per worker: attempts 1 -> 3. "+says {
+		t.Fatal(got)
+	}
+	if left, _, _, _ := Starts(d.trial); strings.Join(left, ",") != "two-r2" {
+		t.Fatalf("left %v", left)
+	}
+}
+
+func TestAReportThatRunAgainPlansIsToldFirst(t *testing.T) {
+	d := newDemo(t, "0")
+	d.start(t)
+	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r2", "state.json"), M{"stages": M{"prepare": M{"status": "done"}, "execute": M{"status": "interrupted"}}})
+	done := M{"status": "done"} // its report is there, and the next run asks for the asks again
+	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r3", "state.json"), M{"journey_provenance": "self-narrated",
+		"stages": M{"prepare": done, "execute": done, "normalize": done, "narrate": done, "extract": done, "render": done}})
+	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r3", "asks.json"), M{"extraction_status": "failed: no answer"})
+	_ = os.WriteFile(filepath.Join(d.out(), "runs", "demo-r3", "journey.md"), []byte("x"), 0o600)
+	if got := Later(d.trial); !strings.Contains(got, "also finishes the report for demo-r2, demo-r3, because") {
+		t.Fatalf("%q", got)
+	}
+	_, same, _, _ := Starts(d.trial)
+	if err := toldOther(M{"starts": same, "later": ""}, same, Later(d.trial), "Nothing was started: "); err == nil || !strings.Contains(err.Error(), "It is now 1 agent (demo-r4). Later, the next Resume") {
+		t.Fatalf("a page that did not say it: %v", err)
+	}
+	if err := toldOther(M{"starts": same, "later": Later(d.trial)}, same, Later(d.trial), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestARefusedRunAgainLeavesTheTrialAsItWas(t *testing.T) {
 	d := newDemo(t, "0")
 	d.start(t)
