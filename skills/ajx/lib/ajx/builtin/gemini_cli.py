@@ -119,8 +119,7 @@ class GeminiLogin(Auth):
     description = "Login with Google (cached OAuth in ~/.gemini)"
     isolates_config = False
 
-    def unset(self):
-        return ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"] + super().unset()
+    kept_from_agent = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")
 
 
 @register("auth", "gemini-api")
@@ -129,8 +128,7 @@ class GeminiApi(Auth):
     description = "Gemini API key from AI Studio (GEMINI_API_KEY)"
     required_env = ("GEMINI_API_KEY",)
 
-    def unset(self):
-        return ["GOOGLE_GENAI_USE_VERTEXAI"] + super().unset()
+    kept_from_agent = ("GOOGLE_GENAI_USE_VERTEXAI",)
 
 
 @register("auth", "gemini-vertex")

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 
-from . import asks, compose_name, first_place, util
+from . import asks, compose_name, first_place, payers, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -105,7 +105,7 @@ def keeps_gone_folder(run, check, ctx):
             return False
     except OSError:
         return False
-    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    env = util.child_env(ctx.get("check_env"), payers.commands_unset(ctx))
     docker = docker_in(env)
     if not docker:
         return False
@@ -122,7 +122,7 @@ def containers(run):
     """Every container that is not over: its id, names, and compose project and folder, for in_docker; None: docker does not say.
     All questions of a run together take 10 seconds at most."""
     ctx = run.ctx()
-    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    env = util.child_env(ctx.get("check_env"), payers.commands_unset(ctx))
     docker, most = docker_in(env), 10 - run.docker_took
     if not docker or run.docker_silent or most <= 0:
         return None
@@ -166,7 +166,7 @@ def left(run, ctx):
         saved = os.path.realpath(run.state["archived"]["workspace"])
     if not homes:
         return "", True
-    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    env = util.child_env(ctx.get("check_env"), payers.commands_unset(ctx))
     docker = docker_in(env)
     if not docker and not after_archive(run):   # the cleanup ran in its own place, and without docker no preflight used it
         return "", True

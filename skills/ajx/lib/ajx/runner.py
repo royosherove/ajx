@@ -579,7 +579,7 @@ def version_outside(spec, cell):
             ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
             ctx["docker_guard"] = docker.guard
             return product_version(
-                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], ctx["unset_env"])), raw=True)
+                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], payers.commands_unset(ctx))), raw=True)
                 if profile else context_shell(cmd, ctx, timeout=60, raw=True))
     except (OSError, RuntimeError, ValueError, shutil.Error):
         return None, ""
@@ -2476,8 +2476,8 @@ class Run(held_sign_in.Holder):
 
     def _shell_env(self, ctx):
         if self.environment_profile:
-            return self.runner.child_env(ctx["check_env"], ctx["unset_env"])
-        return envcheck.command_env(ctx["env"], ctx["unset_env"], ctx["run_token"], ctx["spec"])
+            return self.runner.child_env(ctx["check_env"], payers.commands_unset(ctx))
+        return envcheck.command_env(ctx["env"], payers.commands_unset(ctx), ctx["run_token"], ctx["spec"])
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
@@ -3030,7 +3030,7 @@ class Run(held_sign_in.Holder):
         docker_guard.stands(self, ctx, "verify")
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
-                env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
+                env = self.runner.host_env(ctx, ctx["check_env"], payers.commands_unset(ctx))
             except Exception:  # noqa: BLE001  (each check meets it again and says it)
                 env = {}
             ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
@@ -3778,7 +3778,7 @@ class Run(held_sign_in.Holder):
             return
         ctx, names = self.ctx(), list(self.state.get("older_shell") or ())
         given, workspace = ctx.get("check_env") or {}, str(ctx["workspace"])
-        led = [name for name in ownvars.shell_leads_back(self.spec, workspace, util.child_env(None, ctx.get("unset_env") or ()))
+        led = [name for name in ownvars.shell_leads_back(self.spec, workspace, util.child_env(None, payers.commands_unset(ctx)))
                if workspace in (given.get(name) or "") and name not in names]   # else the trial sets it
         if led:
             self.state["older_shell"] = names + led
@@ -6280,7 +6280,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")
         if not dry_run:
-            for note in unrun_setup.own_notes(*_named_now(spec, plan, runs, stages)):
+            due = _named_now(spec, plan, runs, stages)
+            older = {run.run_id for run in runs if run.done("prepare") and payers.older_commands(run.state)}
+            for note in unrun_setup.own_notes(*due) + unrun_setup.command_key_notes(due[0], [(c, r) for c, r in due[1] if f"{c['id']}-r{r}" not in older]):
                 log(f"NOTE {note}")
             if any(run._can_start(stages) and not run.done("prepare") for run in runs) and (why := other_shell.no_marks(spec)):
                 log(f"WARNING {why}")

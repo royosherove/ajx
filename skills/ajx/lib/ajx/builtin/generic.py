@@ -21,7 +21,7 @@ import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from .. import known_values
+from .. import known_values, payers
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
                     probe_failure, read_jsonl, resolve, version_of, which)
 from ..environments import _run_docker
@@ -805,7 +805,7 @@ class WrapperRunner(Runner):
 def _env_for_checks(ctx):
     """Same env as preflight and teardown: the caller's, minus what the auth profile unsets, plus ajx's."""
     from ..util import child_env
-    return child_env(ctx.get("check_env", {}), ctx.get("unset_env") or ())
+    return child_env(ctx.get("check_env", {}), payers.commands_unset(ctx))
 
 
 @register("check", "shell")

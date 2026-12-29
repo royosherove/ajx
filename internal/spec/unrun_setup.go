@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -416,6 +417,39 @@ func ownSettings(sp M, plan []PlanItem) []string {
 		return []string{line}
 	}
 	return nil
+}
+
+// CommandKeyNotes: the commands get a key that the sign-in type keeps from the agent, so a command that starts the agent itself is paid with it.
+// No pattern finds each such command (make, npx, a script of a script), so it is said to all who have the key in the shell.
+func CommandKeyNotes(sp M, plan []PlanItem) (out []string) {
+	commands := slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"]))
+	if !slices.ContainsFunc(commands, func(cmd M) bool { return util.S(cmd["run"]) != "" }) {
+		return nil
+	}
+	cells, order := map[string][]string{}, []string{}
+	for _, item := range plan {
+		auth, err := AuthFor(sp, item.Cell, "")
+		if err != nil || EnvironmentFor(sp, item.Cell) != nil {
+			continue
+		}
+		env, words := WorkerEnv(sp, item.Cell, auth), plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"])))
+		if len(plugin.ForCommandsAlone(auth, env, nil)) == 0 {
+			continue
+		}
+		names := plugin.ForCommandsAlone(auth, env, plugin.Withheld(auth, sp, item.Cell, env, nil, words)) // each that can pay in place of the sign-in
+		said := fmt.Sprintf("setup, checks and cleanup get %s of your shell, the agent does not (auth %s). If one of them starts an agent itself, that call can be paid with it: "+
+			"to keep it on your sign-in, write `env -u %s` before it", strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "))
+		if cells[said] == nil {
+			order = append(order, said)
+		}
+		if id := util.S(item.Cell["id"]); !slices.Contains(cells[said], id) {
+			cells[said] = append(cells[said], id)
+		}
+	}
+	for _, said := range order {
+		out = append(out, namedCells(cells[said])+": "+said)
+	}
+	return out
 }
 
 const runToken = "AJX_RUN_TOKEN"
