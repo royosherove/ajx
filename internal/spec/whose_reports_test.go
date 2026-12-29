@@ -106,12 +106,17 @@ func TestAFileThatIsThereIsNotGone(t *testing.T) {
 	mark := func(text string) string { return fmt.Sprintf("%x %d", sha256.Sum256([]byte(text)), len(text)) }
 	plan := `{"task_prompt_sha256": "x", "trial_file": "` + repo + `/two/trial.toml", "output_dir": "` + repo + `/%s"}`
 	laidOut(t, repo, map[string]string{"one/trial.toml": "", "one/out/runs/a-r1/state.json": "{}", "one/out/runs/a-r1/verify.json": `{"window": {"start": "2026-12-28T00:00:00.500Z", "end": "2026-12-28T00:00:00.600Z"}}`, "reports/q3.md": "q", "reports/matrix-plan.json": fmt.Sprintf(plan, "reports"),
-		"two/out/.gitignore": util.IgnoreAll, "two/out/matrix-plan.json": fmt.Sprintf(plan, "two/out"), "one/data/d.csv": "d", "one/data/matrix-plan.json": fmt.Sprintf(plan, "one/data")})
+		"two/out/.gitignore": util.IgnoreAll, "gate/ci-summary.md": "## AJX: ours", "gate/matrix-plan.json": fmt.Sprintf(plan, "gate"), "two/out/matrix-plan.json": fmt.Sprintf(plan, "two/out"), "one/data/d.csv": "d", "one/data/matrix-plan.json": fmt.Sprintf(plan, "one/data")})
+	for _, args := range []string{"init -q", "add -f gate/ci-summary.md"} {
+		if said, err := exec.Command("git", append([]string{"-C", repo}, strings.Fields(args)...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %s", args, said)
+		}
+	}
 	for _, fixture := range []string{repo, repo + "/reports", ""} {
 		sp := M{"path": repo + "/one/trial.toml", "task": M{"fixture_dir": fixture}, "trial": M{"output_dir": repo + "/one/out", "workspace_root": top + "/ws"}, "cells": []any{}}
 		all := map[string]M{"trial": {"data/d.csv": mark("d")}}
 		if fixture == repo {
-			all["fixture"] = M{"reports/q3.md": mark("q"), "two/out/.gitignore": mark(util.IgnoreAll), "two/before/.gitignore": mark(util.IgnoreAll)}
+			all["fixture"] = M{"reports/q3.md": mark("q"), "gate/ci-summary.md": mark("## AJX: ours"), "two/out/.gitignore": mark(util.IgnoreAll), "two/before/.gitignore": mark(util.IgnoreAll)}
 		} else if fixture != "" {
 			all["fixture"] = M{"q3.md": mark("q")}
 		}

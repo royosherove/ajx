@@ -100,13 +100,15 @@ class WhoseReportsTests(unittest.TestCase):
         def plan(out):
             return json.dumps({"task_prompt_sha256": "x", "trial_file": f"{repo}/two/trial.toml", "output_dir": f"{repo}/{out}"})
         laid_out(repo, {"one/trial.toml": "", "one/out/runs/a-r1/state.json": "{}", "one/out/runs/a-r1/verify.json": '{"window": {"start": "2026-12-28T00:00:00.500Z", "end": "2026-12-28T00:00:00.600Z"}}', "reports/q3.md": "q", "reports/matrix-plan.json": plan("reports"),
-                        "two/out/.gitignore": IGNORE_ALL, "two/out/matrix-plan.json": plan("two/out"), "one/data/d.csv": "d", "one/data/matrix-plan.json": plan("one/data")})
+                        "two/out/.gitignore": IGNORE_ALL, "gate/ci-summary.md": "## AJX: ours", "gate/matrix-plan.json": plan("gate"), "two/out/matrix-plan.json": plan("two/out"), "one/data/d.csv": "d", "one/data/matrix-plan.json": plan("one/data")})
+        git(repo, "init", "-q")
+        git(repo, "add", "-f", "gate/ci-summary.md")
         for fixture in (repo, repo / "reports", None):
             spec = {"path": f"{repo}/one/trial.toml", "task": {"fixture_dir": str(fixture) if fixture else None}, "cells": [], "reporter": {"harness": "claude-code"}, "sha256": "",
                     "trial": {"output_dir": f"{repo}/one/out", "workspace_root": f"{top}/ws", "order_seed": 0, "repetitions": 1}}
             files = {"trial": {"data/d.csv": mark("d")}}
             if fixture == repo:
-                files["fixture"] = {"reports/q3.md": mark("q"), "two/out/.gitignore": mark(IGNORE_ALL), "two/before/.gitignore": mark(IGNORE_ALL)}
+                files["fixture"] = {"reports/q3.md": mark("q"), "gate/ci-summary.md": mark("## AJX: ours"), "two/out/.gitignore": mark(IGNORE_ALL), "two/before/.gitignore": mark(IGNORE_ALL)}
             elif fixture:
                 files["fixture"] = {"q3.md": mark("q")}
             (repo / "one/out" / inputfiles.INPUTS_FILE).write_text(json.dumps({"recorded_at": "2026-12-28T00:00:00.000Z", "ended_at": "2026-12-28T00:00:01.000Z", "reports_by": "content", "ajx_files": [], "files": files}))

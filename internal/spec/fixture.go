@@ -363,11 +363,10 @@ func broughtFrom(sp M, root string, startedWith func() map[string]bool) map[stri
 	if fixture == "" || !inside(root, Resolve(fixture)) || defaultFolder(sp, root) { // else no workspace has it, and the trial folder is as before
 		return nil
 	}
-	files, moved, theirs := map[string]bool{}, movedReports(sp, root), notByAjx(sp, root)
-	if !moved && len(theirs) == 0 { // the usual output folder
+	files, moved, theirs, first := map[string]bool{}, movedReports(sp, root), notByAjx(sp, root), startedWith()
+	if !moved && len(theirs) == 0 && !first[inputKey(root)] { // the usual output folder
 		return nil
 	}
-	first := startedWith()
 	said, _ := askGit("/", soon(), "", "-C", root, "ls-files", "-z")
 	output, _, _, _, _ := ownFolders(sp)
 	names := strings.Split(strings.TrimSuffix(said, "\x00"), "\x00")

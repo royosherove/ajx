@@ -1953,10 +1953,9 @@ def _brought_from(spec, root, started_with):
         return set()
     from . import inputfiles   # they import this module
     from .owncopy import ask_git
-    moved, theirs, files, known = _moved_reports(spec, root), _not_by_ajx(spec, root), set(), False
-    if not moved and not theirs:   # the usual output folder
+    moved, theirs, first, files, known = _moved_reports(spec, root), _not_by_ajx(spec, root), started_with(), set(), False
+    if not moved and not theirs and inputfiles._key(root) not in first:   # the usual output folder
         return files
-    first = started_with()
     if root == _own_folders(spec)[0] and first:   # else too many to be written down: which came later is not known
         part = "trial" if _inside(root, os.path.realpath(Path(spec.get("path") or ".").parent)) else "fixture"
         known = isinstance(inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files")).get(part), dict)
