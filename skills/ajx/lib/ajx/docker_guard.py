@@ -235,14 +235,17 @@ def after(run):
         _look(run)
 
 
-def _worker_made(run, name):
-    """The record of the worker of this attempt has a command that makes a volume or network of this name, or compose's word that it did. A list that the
-    worker read says nothing: a person's stand there too."""
-    word = re.escape(name).encode()
-    made = re.compile(rb'(?:\bcreate|\s-v|--volume|--mount)\b(?:[^\n"\\;|&]{0,200}[^\w.\n"\\;|&-])' + word + rb'(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+' + word + rb'[ \\"]+Creat')
+def _worker_made(run, name, project):
+    """The record of the worker of this attempt has a command that makes this volume or network, or its compose project, by name, or compose's word that it
+    did. A list that the worker read says nothing: a person's stand there too."""
+    word, either = re.escape(name).encode(), (project or name).encode()
+    pattern = rb'(?:\bcreate|\s-v|--volume|--mount)\b(?:[^"\\;|&]{0,200}[^\w."\\;|&-])' + word + rb'(?:[^\w.-]|$)|(?:Volume|Network)[ \\"]+' + word + rb'[ \\"]+Creat'
+    if project:   # its output can be cut
+        pattern += rb'|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]' + re.escape(project).encode() + rb'\s[^"\\;|&]{0,200}\b(?:up|create|run)\b'
+    made = re.compile(pattern)
     for file in ("execute.raw.jsonl", "execute.stderr.txt"):
-        with contextlib.suppress(OSError):
-            if name.encode() in (text := (run.run_dir / file).read_bytes()) and made.search(text):   # the pattern alone takes seconds
+        with contextlib.suppress(OSError), open(run.run_dir / file, "rb") as lines:
+            if any((name.encode() in line or either in line) and made.search(line) for line in lines):   # the pattern alone takes seconds
                 return True
     return False
 
@@ -341,7 +344,7 @@ def _look(run, first=False):
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_made(run, name)):
+        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_made(run, name, project)):
             return   # another attempt began while it was there, and met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
