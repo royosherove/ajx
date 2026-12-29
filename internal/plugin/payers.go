@@ -80,6 +80,24 @@ func isOn(value string) bool {
 	return !util.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(strings.TrimSpace(value)))
 }
 
+// ShellPayer is the variable of the shell with which an agent whose sign-in names none pays, "" for none or for a sign-in that names one.
+func ShellPayer(auth Auth) string {
+	orders := Payers[AgentOf(auth)]
+	if auth.Name() != "inherit" || len(orders) == 0 {
+		return ""
+	}
+	env := auth.Env()
+	for _, name := range strings.Split(strings.Join(orders[0], "|"), "|") {
+		if name == "login" || strings.TrimSpace(env[name]) != "" { // ajx cannot see whether a login is saved
+			return ""
+		}
+		if _, given := env[name]; !given && isOn(os.Getenv(name)) && !util.Dropped(name, auth.Unset()) {
+			return name
+		}
+	}
+	return ""
+}
+
 // AskAWS is argv for a question to aws about Claude Code on Bedrock: its SDK
 // takes AWS_PROFILE before the keys beside it, aws only a --profile.
 func AskAWS(argv []string, env map[string]string) []string {

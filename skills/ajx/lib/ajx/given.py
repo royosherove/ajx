@@ -311,7 +311,7 @@ def found(run, check, res):
     it read into each field. Only the exit code of a shell command and the status of an http answer are ajx's own words."""
     why, more = _why(run)
     if not why or check["type"] == "shell" or check["type"] == "http" and str(res.get("detail")).startswith("status=") \
-            or check["type"] == "file_exists" and res.get("detail") == "0 match(es): []":
+            or check["type"] == "file_exists" and re.fullmatch(r"0 match\(es\): \[\](?:; looked for .*)?", str(res.get("detail")), re.S):
         return res
     from .envcheck import auth_error_lines   # it imports spec, which imports this module
     kept = {key: res[key] for key in ("exit_code", "timed_out", "not_made", "left_running") if isinstance(res.get(key), (bool, int, float))}

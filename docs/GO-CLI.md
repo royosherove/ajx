@@ -214,7 +214,7 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--task TEXT` | `task-prompt.md`: exactly the supplied argument, without added framing, trimming, or a final newline |
 | `--task-file FILE` | `task-prompt.md`: the file's exact UTF-8 bytes; mutually exclusive with `--task` |
 | `--material TEXT` (repeatable) | `[task] materials` |
-| `--check CHECK` (repeatable) | a `[[verify]]` entry: a shell command (or `shell:CMD`), `file:GLOB` beneath the workspace, or `http:URL` |
+| `--check CHECK` (repeatable) | a `[[verify]]` entry: a shell command (or `shell:CMD`), `file:GLOB` beneath the workspace (a name with brackets such as `app/[slug]/page.tsx` counts as it is written), or `http:URL` |
 | `--check-name NAME` (repeatable) | readable check names, paired with `--check` values in order; name every check or omit all names |
 | `--product-version-cmd CMD` | `[trial] product_version_cmd`, recorded before and after each run |
 | `--model`, `--reporter-model` | the cell's and the reporter's `model` |

@@ -451,7 +451,7 @@ func errorWords(line, why string) string {
 func (r *Run) foundGiven(check, res M) M {
 	why, more := r.whyNotKept()
 	if why == "" || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") ||
-		check["type"] == "file_exists" && res["detail"] == "0 match(es): []" {
+		check["type"] == "file_exists" && (res["detail"] == "0 match(es): []" || strings.HasPrefix(util.S(res["detail"]), "0 match(es): []"+builtin.LookedFor)) {
 		return res
 	}
 	r.tellGone(why, more)
