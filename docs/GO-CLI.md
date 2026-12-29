@@ -523,6 +523,10 @@ example, or the agent used its default), the models that were asked for are comp
 only one side recorded counts as different. A condition that could not be
 compared is in `not_checked[]`, and `fair` is then `null`, never `true`. Two do not count for that: `own agent folders`,
 because your own agent settings are never fully compared, and the `harness version` inside an image, when the image is the same.
+ajx keeps only the number of an agent's version, or nothing of it, while a key or sign-in of an earlier attempt is missing or was renewed
+(`2.1.400 (the rest is not kept)`, `not kept: ...`). Another number is another version (`fair` is `false`). The same number, or none, does not
+tell, unless both ran in one and the same image: then `harness version` is in `not_checked[]`, `fair` is `null`, and `warnings[]` shows the numbers that each side recorded. `matrix.md` and
+`index.html` say it as `harness_versions_note`.
 The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
