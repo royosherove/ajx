@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import file_id, read_json, write_json, wrote, wrote_it
+from .util import file_id, own_folder, read_json, write_json, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -26,8 +26,8 @@ HOLDS_SIGN_INS = re.compile(r"[a-z]+\.reporter|host-environment")
 OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json")
 # What ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home, host-environment),
 # so only these files have a second name. ajx never takes one of them away, so they are missed at any time; only project-files goes, after
-# its second name (kept.Store.closes).
-OWN_FILES = tuple("""project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+# its second name (kept.Store.closes). The .gitignore comes back before the others: git takes in what stands there without it.
+OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
     telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
     journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
     execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
@@ -157,6 +157,14 @@ class Reports:
             if self._keep_files(folder, copies, OWN_FILES, begins):
                 self.came.add(name)
 
+    def out_of_git(self, name):
+        """The .gitignore of the output folder and of this attempt are there, when they were there before."""
+        with self.kept.lock, suppress(OSError, ValueError):
+            folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports"
+            if kept.home() and os.path.realpath(folder) == folder and os.path.isdir(f"{copies}/runs/{name}"):
+                self._keep_files(self.kept.out, copies, OWN_FILES[:1])
+                self._keep_files(folder, f"{copies}/runs/{name}", OWN_FILES[:1])
+
     def starts(self, name, began):
         """For an attempt whose turn has come. began: it has a stage on record. When not, all that is in its folder was put there by
         something else since the run began."""
@@ -164,11 +172,11 @@ class Reports:
         with self.kept.lock, suppress(OSError):   # its launch is refused then
             if began or name in self.known or os.path.realpath(folder) != folder:
                 return
-            if os.path.isdir(folder) and os.listdir(folder):
+            if os.path.isdir(folder) and os.listdir(folder) not in ([], [".gitignore"]):   # a person's, which `git checkout` can bring back alone
                 aside = self._aside(name)
-                os.makedirs(os.path.dirname(aside), exist_ok=True)
-                os.rename(folder, aside)
+                self._moves(folder, aside)
                 os.mkdir(folder)
+                _ignore_stays(aside, folder)
                 self.say(f"NOTE a folder of {name} came back before that attempt began: something put it there, maybe `git checkout`. "
                          f"It is not of this run, so ajx moved it to `{aside}`.")
             self._know(name)
@@ -181,6 +189,12 @@ class Reports:
     def _aside(self, name):
         return f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"
 
+    def _moves(self, path, aside):
+        """Puts what stands at path aside, where git leaves it out too: by a .gitignore in that folder, as `replaced` can be a person's."""
+        own_folder(path if os.path.isdir(path) else os.path.dirname(aside), ours=True, top=self.kept.out, siblings=True)
+        os.makedirs(os.path.dirname(aside), exist_ok=True)
+        os.rename(path, aside)
+
     def _know(self, name):
         """What stands there now is this attempt's; from now on only what this process writes."""
         if name not in self.known:
@@ -192,8 +206,11 @@ class Reports:
         folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
         if name not in self.known or os.path.realpath(folder) != folder:
             return
+        if kept.home() and os.path.isdir(copies):
+            with suppress(OSError):
+                self._keep_files(folder, copies, OWN_FILES[:1])
         aside, moved = self._aside(name), False
-        for file in OWN_FILES:
+        for file in OWN_FILES[1:]:   # whoever changed the .gitignore, it is a person's choice
             path, second = f"{folder}/{file}", f"{copies}/{file}"
             there, copy = _info(path), _info(second)
             if not there or wrote_it(there):
@@ -205,8 +222,7 @@ class Reports:
                 if copy and there.st_size < copy.st_size and _grows(file) and _starts_as(second, path):   # or what had been printed until then
                     os.unlink(path)
                 else:
-                    os.makedirs(aside, exist_ok=True)
-                    os.rename(path, f"{aside}/{file}")
+                    self._moves(path, f"{aside}/{file}")
                     moved = True
             except OSError:
                 continue
@@ -230,9 +246,9 @@ class Reports:
             elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
                 with suppress(FileNotFoundError):
                     os.unlink(new)
-                if folder != self.kept.out and not wrote_it(there):
+                if folder != self.kept.out and file != ".gitignore" and not wrote_it(there):
                     continue   # it came just now: the next look sees to it
-                how = _gives(path, new, file == "state.json" or self.room >= there.st_size and not (begins and file.startswith("execute.")))
+                how = _gives(path, new, file in ("state.json", ".gitignore") or self.room >= there.st_size and not (begins and file.startswith("execute.")))
                 self.room -= there.st_size if how == "copied" else 0
                 if how:
                     os.replace(new, at)   # a kill leaves the old one or the new one
@@ -293,7 +309,7 @@ class Reports:
         back, gone, stays = [], {}, False
         with self.kept.lock:
             self.room = ROOM
-            for name in (*self.ids, *OUT_FILES):
+            for name in (*OUT_FILES[:1], *self.ids, *OUT_FILES[1:]):   # the .gitignore first, as in OWN_FILES
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
@@ -306,13 +322,13 @@ class Reports:
                 if older:
                     aside = self._aside(name)   # nobody's file is written over
                     try:
-                        os.makedirs(os.path.dirname(aside), exist_ok=True)
-                        os.rename(there, aside)
+                        self._moves(there, aside)
                         try:
                             self._second(copy, there)
                         except OSError:
                             os.rename(aside, there)
                             raise
+                        _ignore_stays(aside, there)
                         _made_here(there)
                         self.say(f"NOTE older reports stood in the place of those of {name}: something put them there, maybe `git checkout` in a later attempt. "
                                  f"ajx put back what it wrote last, and moved the others to `{aside}`.")
@@ -321,6 +337,7 @@ class Reports:
                     continue
                 if has and (not mark or _miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
+                        os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
                         made = self._second(copy, there)
                 if made and mark:
                     back.append(name)
@@ -359,7 +376,7 @@ class Reports:
                 os.mkdir(at, 0o700)
             elif not stat.S_ISDIR(os.lstat(at).st_mode):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
-            for name in sorted(os.listdir(path), key=os.fsencode):
+            for name in sorted(os.listdir(path), key=lambda name: (name != ".gitignore", os.fsencode(name))):
                 if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
                     self._give(f"{path}/{name}", f"{at}/{name}", made)
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
@@ -376,6 +393,13 @@ class Reports:
                 if self.room < 0:
                     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), at) from None
                 kept._bring(path, at)
+
+
+def _ignore_stays(aside, folder):
+    """The .gitignore of a folder that was moved is a person's choice, or as good as a new one."""
+    if os.path.lexists(f"{aside}/.gitignore") and not os.path.lexists(f"{folder}/.gitignore"):
+        with suppress(OSError):
+            kept._bring(f"{aside}/.gitignore", f"{folder}/.gitignore")
 
 
 def _starts_as(longer, path):

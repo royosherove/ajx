@@ -462,7 +462,12 @@ func inputSettings(sp M) map[string]M {
 // password can be guessed there. So the key stays beside the trial file, which
 // holds the values themselves; nothing in the output folder can be tested
 // without it. "" when there is none and none may or can be made.
-func SettingsKey(trialFile string, create bool) string {
+func SettingsKey(trialFile string, create bool) string { return settingsKey(trialFile, create, "") }
+
+// KeyBack gives trialFile the settings.key that it had when a command of the trial deleted it.
+func KeyBack(trialFile, had string) { settingsKey(trialFile, true, had) }
+
+func settingsKey(trialFile string, create bool, had string) string {
 	dir := filepath.Join(filepath.Dir(trialFile), consoleState)
 	path := filepath.Join(dir, "settings.key")
 	read := func() string {
@@ -493,7 +498,7 @@ func SettingsKey(trialFile string, create bool) string {
 	if err != nil {
 		return ""
 	}
-	_, err = f.WriteString(hex.EncodeToString(random) + "\n")
+	_, err = f.WriteString(util.OrStr(had, hex.EncodeToString(random)) + "\n")
 	if cerr := f.Close(); err != nil || cerr != nil {
 		return ""
 	}

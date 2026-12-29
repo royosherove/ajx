@@ -1,7 +1,6 @@
 package spec
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -106,8 +105,8 @@ func archived(folder string) bool {
 
 // ownFiles are what ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home,
 // host-environment), so only these files have a second name. ajx never takes one of them away, so they are missed at any time; only
-// project-files goes, after its second name (Closes).
-var ownFiles = strings.Fields(`project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+// project-files goes, after its second name (Closes). The .gitignore comes back before the others: git takes in what stands there without it.
+var ownFiles = strings.Fields(`.gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
 	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
 	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
 	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
@@ -132,6 +131,16 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	}
 }
 
+// OutOfGit: the .gitignore of the output folder and of this attempt are there, when they were there before.
+func (r *Reports) OutOfGit(id string) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	if from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id); KeptHome() != "" && Resolve(from) == from && isDir(to) {
+		r.keepFiles(r.kept.out, r.kept.Reports(), ownFiles[:1], false)
+		r.keepFiles(from, to, ownFiles[:1], false)
+	}
+}
+
 // Starts is for an attempt whose turn has come. began: it has a stage on record. When not, all that is in its folder was put there
 // by something else since the run began.
 func (r *Reports) Starts(id string, began bool) {
@@ -142,9 +151,13 @@ func (r *Reports) Starts(id string, began bool) {
 		return
 	} else if len(entries) > 0 {
 		aside := r.aside(id)
-		if err := cmp.Or(os.MkdirAll(filepath.Dir(aside), 0o755), os.Rename(from, aside), os.Mkdir(from, 0o755)); err != nil {
+		if len(entries) == 1 && entries[0].Name() == ".gitignore" {
+			r.know(id) // a person's, which `git checkout` can bring back alone
+			return
+		} else if r.moves(from, aside) != nil || os.Mkdir(from, 0o755) != nil {
 			return // its launch is refused then
 		}
+		ignoreStays(aside, from)
 		r.say(fmt.Sprintf("NOTE a folder of %s came back before that attempt began: something put it there, maybe `git checkout`. It is not of this run, so ajx moved it to `%s`.", id, aside))
 	}
 	r.know(id)
@@ -158,6 +171,27 @@ func (r *Reports) Own(id string) {
 }
 
 func (r *Reports) aside(id string) string { return r.kept.out + "/replaced/" + id + "-" + randomName() }
+
+// moves puts what stands at path aside, where git leaves it out too: by a .gitignore in that folder, as `replaced` can be a person's.
+func (r *Reports) moves(path, aside string) error {
+	folder := filepath.Dir(aside)
+	if isDir(path) {
+		folder = path
+	}
+	if _, err := (util.OwnFolder{Ours: true, Top: r.kept.out, Siblings: true}).Make(folder); err != nil {
+		return err
+	} else if err = os.MkdirAll(filepath.Dir(aside), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(path, aside)
+}
+
+// ignoreStays: the .gitignore of a folder that was moved is a person's choice, or as good as a new one.
+func ignoreStays(aside, folder string) {
+	if name := "/.gitignore"; lexistsThere(aside+name) && !lexistsThere(folder+name) {
+		_ = copyKept(aside+name, folder+name)
+	}
+}
 
 // know: what stands there now is this attempt's; from now on only what this process writes.
 func (r *Reports) know(id string) {
@@ -178,8 +212,11 @@ func (r *Reports) own(id string) {
 	if !r.known[id] || Resolve(from) != from {
 		return
 	}
+	if KeptHome() != "" && isDir(to) {
+		r.keepFiles(from, to, ownFiles[:1], false)
+	}
 	aside, moved := r.aside(id), false
-	for _, name := range ownFiles {
+	for _, name := range ownFiles[1:] { // whoever changed the .gitignore, it is a person's choice
 		path, second := from+"/"+name, to+"/"+name
 		is, err := os.Lstat(path)
 		if err != nil || util.WroteIt(is) {
@@ -193,7 +230,7 @@ func (r *Reports) own(id string) {
 		case none == nil && is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size()): // or what had been printed until then
 			err = os.Remove(path)
 		default:
-			err = cmp.Or(os.MkdirAll(aside, 0o755), os.Rename(path, aside+"/"+name))
+			err = r.moves(path, aside+"/"+name)
 			moved = moved || err == nil
 		}
 		if err == nil && none == nil {
@@ -243,10 +280,10 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()))):
 			next := r.kept.Reports() + "/next" // a kill leaves the old one or the new one
 			_ = os.Remove(next)
-			if from != r.kept.out && !util.WroteIt(is) {
+			if from != r.kept.out && name != ".gitignore" && !util.WroteIt(is) {
 				continue // it came just now: the next look sees to it
 			}
-			linked, copied := give(from+"/"+name, next, name == "state.json" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
+			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
 			if copied {
 				r.room -= is.Size()
 			}
@@ -382,7 +419,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.room, gone = reportsRoom, map[string]string{}
-	for _, id := range slices.Concat(r.ids, outFiles) {
+	for _, id := range slices.Concat(outFiles[:1], r.ids, outFiles[1:]) { // the .gitignore first, as in ownFiles
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
 			mark = ""
@@ -408,12 +445,11 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			continue
 		} else if older {
 			aside := r.aside(id) // nobody's file is written over
-			if err = os.MkdirAll(filepath.Dir(aside), 0o755); err == nil {
-				err = os.Rename(there, aside)
-			}
-			if err == nil {
+			if err = r.moves(there, aside); err == nil {
 				if _, err = r.second(copied, there); err != nil {
 					_ = os.Rename(aside, there)
+				} else {
+					ignoreStays(aside, there)
 				}
 			}
 			if err != nil {
@@ -425,6 +461,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			continue
 		}
 		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			made, err = r.second(copied, there)
 		}
 		switch {
@@ -475,6 +512,9 @@ func (r *Reports) second(from, to string) (int, error) {
 		return copyKept(path, at)
 	}
 	err := os.MkdirAll(filepath.Dir(to), 0o700)
+	if first := from + "/.gitignore"; err == nil && lexistsThere(first) {
+		err = errors.Join(give(from), give(first))
+	}
 	if err == nil {
 		err = filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || path == from+"/state.json" {

@@ -266,7 +266,7 @@ func notByAjx(sp M, root string) map[string]bool {
 		is, known := attempts[dir]
 		if !known {
 			own := 0
-			for _, file := range ownFiles {
+			for _, file := range ownFiles[1:] { // a person has a .gitignore, too
 				if isFile(root + "/" + dir + "/" + file) {
 					own++
 				}

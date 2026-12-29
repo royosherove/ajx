@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
+
+from ajx import given, runner  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -59,13 +62,13 @@ class GivenTest(unittest.TestCase):
         self.run_dir = self.root / "out/runs/c-r1"
         self.key, self.new = ("Zq7" + secrets.token_hex(12) for _ in range(2))
 
-    def ajx(self, stages, **env):
+    def ajx(self, stages, run="c-r1", **env):
         base = {name: value for name, value in os.environ.items() if name != "OPENAI_API_KEY"}
         for _ in range(2):
-            done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", "c-r1", "--stages", stages],
+            done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, *(["--stages", stages] if stages else [])],
                                   capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
             yes = re.search("(?:OPENAI_API_KEY|OLD) (?:has another value|is set, and was not) .*`touch ([^`]+)`", done.stdout + done.stderr)
-            if not yes:
+            if not yes or run != "c-r1":
                 break
             Path(yes[1]).touch()   # another key is asked about first
         return done.stdout + done.stderr
@@ -87,7 +90,7 @@ class GivenTest(unittest.TestCase):
                 said, stdout, shown = self.later(**env)
                 self.assertEqual(shown, set())
                 self.assertIn("a value of OPENAI_API_KEY that ajx does not find here", stdout)
-                self.assertEqual(said.count("what its checks and its cleanup print is not kept"), 1, said)
+                self.assertEqual(said.count("what its commands print is not kept"), 1, said)
 
     def test_the_output_is_kept_where_the_value_is(self):
         for env in ({"OPENAI_API_KEY": self.key}, {"OPENAI_API_KEY": self.new, "OLD": self.key}):
@@ -110,6 +113,55 @@ class GivenTest(unittest.TestCase):
         self.assertEqual([list(marks.values()) for marks in second.values()], [["OPENAI_API_KEY"]] * 2)
         self.assertFalse({mark for marks in first.values() for mark in marks} & {mark for key, marks in second.items() if key not in first for mark in marks})
 
+    def test_what_another_attempt_was_given(self):
+        # The first attempt left its key in a log of the machine. The check deletes the reports, with the marks and the key of the marks, before it prints.
+        show = f"cat '{self.root}/app.log'"
+        text = self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2").replace(">> dev.log", f">> '{self.root}/app.log'").replace("cat dev.log", show) \
+            .replace('run = "cat ', f"run = \"rm -rf '{self.root}/out/runs/c-r1' '{self.root}/.ajx-console'; cat ")
+        for env, kept in (({}, False), ({"OPENAI_API_KEY": self.new}, False), ({"OPENAI_API_KEY": self.key}, True), ({"OPENAI_API_KEY": self.new, "OLD": self.key}, True)):
+            with self.subTest(kept=kept, names=sorted(env)):
+                key, new, texts = self.key, self.new, []
+                self.setUp()
+                self.key, self.new = key, new
+                self.trial.write_text(text.replace(text.partition("cat '")[2].partition("/app.log")[0], str(self.root))
+                                      + "".join(f'[[{part}]]\nname = "n"\nrun = "cat {self.root}/app.log || true"\n'.replace('name = "n"\n' if part == "setup" else "\0", "") for part in ("preflight", "setup")))
+                self.ajx("prepare,execute,verify,teardown", OPENAI_API_KEY=self.key)
+                said = self.ajx("prepare,execute,verify,teardown", "c-r2", **env)
+                for path in sorted((self.root / "out").rglob("*")):
+                    if path.is_file():
+                        self.assertNotIn(self.key, path.read_text(errors="replace"), path)
+                run = self.root / "out/runs/c-r2"
+                texts = [json.loads((run / f"{name}.json").read_text()) for name in ("preflight", "setup")]
+                texts = [texts[0][0]["stdout"], texts[1][0]["stdout"], json.loads((run / "verify.json").read_text())["checks"][0]["stdout"]]
+                for one in texts:
+                    self.assertTrue(one.startswith("client key=<redacted>\n" if kept else "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY that ajx"), (one, said))
+                self.assertEqual(said.count("what its commands print is not kept"), int(not kept), said)
+
+    def test_an_attempt_that_is_prepared_again(self):
+        # The sign-in check of the first try fails, and the person sets another key.
+        self.trial.write_text(self.trial.read_text() + f'[[preflight]]\nname = "in"\nrun = "echo key=$OPENAI_API_KEY >> {self.root}/app.log; cat {self.root}/app.log; exit 1"\n')
+        self.ajx("", OPENAI_API_KEY=self.key)
+        said = self.ajx("", OPENAI_API_KEY=self.new)
+        text = (self.run_dir / "preflight.json").read_text()
+        self.assertNotIn(self.key, text + said)
+        self.assertIn("not kept: an earlier run of this trial was given a value of OPENAI_API_KEY", text, said)
+
+    def test_a_version_that_is_hidden_is_still_compared(self):
+        spec = {"path": str(self.trial), "trial": {"output_dir": str(self.root / "out")}, "cells": []}
+        run = mock.Mock(state={}, run_dir=self.root / "out/runs/c-r2")
+        run.spec = spec
+        with mock.patch.object(given, "_why", lambda run: ("not kept: ...", "")):
+            shown = given.version(run, "tool 1", "tool 1")
+        self.assertRegex(shown, r"^<redacted> \[hidden part [0-9a-f]{12}-[0-9a-f]{4}\]$")
+        self.assertEqual([runner.same_version(spec, shown, line) for line in ("tool 1", "tool 2")], [True, False])
+
+    def test_a_trial_folder_that_nobody_can_write(self):
+        self.trial.write_text(self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2"))
+        (self.root / ".ajx-console").write_text("in the way")
+        self.assertNotIn("could not write .ajx-console/settings.key", self.ajx("prepare,execute,verify", OPENAI_API_KEY=self.key))
+        self.assertEqual(self.ajx("prepare,execute,verify", "c-r2", OPENAI_API_KEY=self.key).count("could not write .ajx-console/settings.key"), 1)
+        self.assertEqual(json.loads((self.root / "out/runs/c-r2/verify.json").read_text())["checks"][0]["stdout"], "client key=<redacted>\n")
+
     def later_without_cleanup(self):
         said = self.ajx("verify", OPENAI_API_KEY=self.key)
         if yes := re.search("settings.key` is gone.*`touch ([^`]+)`", said):   # nothing can be compared then
@@ -129,7 +181,7 @@ class GivenTest(unittest.TestCase):
 
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()
-        for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "unavailable (not kept")):
+        for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "<redacted> [hidden part ")):
             with self.subTest(command):
                 self.setUp()
                 self.trial.write_text(plain.replace(str(json.loads(plain.partition("workspace_root = ")[2].partition("\n")[0])), str(self.root / "ws"))

@@ -472,11 +472,11 @@ def reporter_used(out):
     return False
 
 
-def settings_key(trial_file, create):
+def settings_key(trial_file, create, had=""):
     """The secret the settings' digests are made with. An output folder is shared (a CI artifact, a report),
     and a plain digest of a short password can be guessed there. So the key stays beside the trial file, which
     holds the values themselves; nothing in the output folder can be tested without it. "" when there is none
-    and none may or can be made."""
+    and none may or can be made. had: the one that a command of the trial deleted comes back."""
     folder = Path(trial_file).parent / ".ajx-console"
     path = folder / "settings.key"
 
@@ -500,7 +500,7 @@ def settings_key(trial_file, create):
                     return read()
             fd = os.open(path, os.O_WRONLY | os.O_TRUNC)   # damaged: no digest can be tested with it
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(secrets.token_hex(32) + "\n")
+            fh.write((had or secrets.token_hex(32)) + "\n")
     except OSError:
         return ""
     return read()

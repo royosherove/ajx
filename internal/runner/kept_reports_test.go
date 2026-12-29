@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -328,6 +329,54 @@ func TestTheVerdictOfAnUnfinishedAttemptComesBack(t *testing.T) {
 	k.run(path, false, "prepare", "execute", "verify", "teardown") // not archived, as with --keep-workspace
 	if said := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]) + " " + util.S(util.ReadMap(out + "/runs/a-r2/verify.json")["outcome"]); said != "failed succeeded" {
 		t.Fatal(said)
+	}
+}
+
+// The folder was there before, so each attempt has a .gitignore of its own; the person changed that of the first.
+func TestReportsThatComeBackStayOutOfGit(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/reports"
+	path := k.trial("true", 2)
+	text := strings.Replace(k.sh("mkdir trial/reports; cat trial/trial.toml"), "[trial]\n", "[trial]\noutput_dir = \"reports\"\n", 1) +
+		fmt.Sprintf("\n[[teardown]]\nrun = \"echo '# mine' >> '%s/runs/a-r1/.gitignore'; rm -rf '%s'\"\n[[teardown]]\nrun = \"ls -A '%s'/runs/* >> '%s/seen'\"\n", out, out, out, k.root)
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, withArchive...)
+	k.sh("head -1 seen | grep -Fx .gitignore && test ! -e " + out + "/.gitignore") // before the first record
+	for _, id := range []string{"a-r1", "a-r2"} {
+		got, _ := os.ReadFile(out + "/runs/" + id + "/.gitignore")
+		if !strings.HasPrefix(string(got), util.IgnoreAll) || strings.HasSuffix(string(got), "# mine\n") != (id == "a-r1") {
+			t.Errorf("%s: %q", id, got)
+		}
+	}
+	k.sh("rm -rf " + out + " seen state; mkdir " + out + "; touch state") // nobody can write there, so there are no second names
+	k.run(path, false, withArchive...)
+	k.sh("head -1 seen | grep -Fx .gitignore && test -e " + out + "/runs/a-r2/.gitignore")
+}
+
+// `git checkout` puts older reports back, with the .gitignore that a person changed: that one is nobody's to move, and what is moved stays out of git.
+func TestAGitignoreIsNeverTakenForAnotherReport(t *testing.T) {
+	for _, store := range []string{"", "; rm -rf state; touch state"} { // or nobody can write there, so there are no second names
+		k := newKeptTrial(t)
+		out := k.root + "/trial/reports"
+		path := k.trial("true", 3)
+		text := strings.Replace(k.sh("git init -q trial; mkdir trial/reports; cat trial/trial.toml"), "[trial]\n", "[trial]\noutput_dir = \"reports\"\n", 1) +
+			fmt.Sprintf("\n[[teardown]]\nrun = \"[ ! -e '%s/old' ] || tar -C '%s/old' -cf - . | tar -C '%s/runs' -xUf -; rm -rf '%s/old'\"\n", k.root, k.root, out, k.root)
+		if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k.run(path, false, withArchive...)
+		k.sh("for i in 1 2 3; do echo '# theirs' >> " + out + "/runs/a-r$i/.gitignore; done; sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/*/state.json; rm " + out + "/runs/*/*.b; mv " + out + "/runs old; rm -rf old/a-r3/[a-z]*; rm -rf " + out + "; mkdir " + out + store)
+		k.said = nil
+		k.run(path, false, withArchive...)
+		k.sh("grep -c theirs " + out + "/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test ! -e " + out + "/replaced/.gitignore && test -e " + out + "/replaced/a-r1-*/state.json && test -e " + out + "/replaced/a-r1-*/.gitignore && ! grep theirs " + out + "/replaced/a-r1-*/.gitignore")
+		if left := k.sh("git -C trial add -An . | grep reports/r || true"); left != "" {
+			t.Error(left)
+		}
+		if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE a folder of a-r2 came back") != 1 || strings.Contains(said, "a folder of a-r3") {
+			t.Error(said)
+		}
 	}
 }
 

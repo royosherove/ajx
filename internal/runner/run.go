@@ -83,6 +83,7 @@ type Run struct {
 	goctx           context.Context
 	signInGone      func()             // ends holdsSignIn
 	gitAsked        bool               // whether git leaves the run folder out is settled
+	ignored         []string           // the folders of the reports with a .gitignore of ajx
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
@@ -422,6 +423,7 @@ func nilIfEmpty(m M) any {
 // ------------------------------------------------------------------ state
 
 func (r *Run) save() error {
+	r.oursBack()
 	if err := r.ownFolder(); err != nil {
 		r.unsaved = err
 		return err
@@ -438,7 +440,27 @@ func (r *Run) save() error {
 	}
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
 	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
+	for _, folder := range []string{r.OutDir, r.RunDir} {
+		if util.IgnoreMarked(folder) {
+			r.ignored = append(r.ignored, folder)
+		}
+	}
 	return err
+}
+
+// oursBack: a command that ran can have deleted the key of the marks, and the reports: their .gitignore comes back before ajx writes anything there.
+func (r *Run) oursBack() {
+	if path := spec.Resolve(util.S(r.Spec["path"])); r.settingsKey != "" && exists(path) {
+		spec.KeyBack(path, r.settingsKey)
+	}
+	if r.reports != nil {
+		r.reports.OutOfGit(r.RunID)
+	}
+	for _, folder := range r.ignored {
+		if !lexists(filepath.Join(folder, ".gitignore")) { // no second name of it, as in a home that nobody can write
+			_, _ = util.OwnFolder{Ours: true, Siblings: true}.Make(folder)
+		}
+	}
 }
 
 func (r *Run) stages() M {
@@ -644,6 +666,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
 	r.addGiven()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
+	r.oursBack()
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
 	}
@@ -975,6 +998,9 @@ func (r *Run) stagePrepare() error {
 	if _, known := r.State["setup_started"]; !known {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
+	if len(r.goneValues()) > 0 { // given to the [[preflight]] of a try before; its marks are made with that token
+		r.State["given_before"] = pick(r.State, "run_token", "given", "given_before")
+	}
 	r.State["run_token"] = randHex()
 	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	r.State["given"] = M{}
@@ -1153,6 +1179,9 @@ func (r *Run) stagePrepare() error {
 		if interruptedCmd || r.interrupted() {
 			return util.ErrInterrupted
 		}
+		for _, rec := range preflight {
+			rec["auth_errors"] = util.List(r.keepBack(rec, util.Strings(rec["auth_errors"])))
+		}
 		if err := r.writeJSON("preflight.json", mapsList(preflight)); err != nil {
 			return err
 		}
@@ -1207,6 +1236,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.afterDocker()
+		r.keepBack(res, nil)
 		setupResults = append(setupResults, pick(res, "cmd", "exit_code", "timed_out", "started_at",
 			"stopped_at", "stdout", "stderr", "location"))
 		if err := r.writeJSON("setup.json", setupResults); err != nil {
@@ -1296,19 +1326,19 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
-	productVersion, err := r.productVersion(ctx)
+	productVersion, err := r.productVersion(ctx, nil)
 	if err != nil {
 		return err
 	}
 	// Asked again as a later run will ask it: only the two answers outside an attempt can be compared.
 	var outside any
 	if v := util.S(productVersion); v != "" && !strings.HasPrefix(v, noVersion) {
-		o, _, err := versionOutside(r.goctx, r.Spec, r.Cell)
+		o, line, err := versionOutside(r.goctx, r.Spec, r.Cell)
 		if err != nil {
 			return err
 		}
 		if o != "" {
-			outside = o
+			outside = r.versionGiven(o, line, nil)
 		}
 	}
 	hb := r.Harness.Base()
@@ -1418,19 +1448,21 @@ func pyOrEmpty(v any) string {
 	return pyStr(v)
 }
 
-func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
+func (r *Run) productVersion(ctx *plugin.Ctx, before any) (any, error) {
 	cmd := util.S(util.Get(r.Spec, "trial", "product_version_cmd"))
 	if cmd == "" {
 		return nil, nil
 	}
 	open := *ctx
 	open.Raw = true
+	r.addGiven()
 	res, err := r.contextShell(cmd, &open, 60, "environment")
+	r.oursBack()
 	if err != nil {
 		return nil, err
 	}
-	shown, _ := printedVersion(r.Spec, res, true)
-	return shown, nil
+	shown, line := printedVersion(r.Spec, res, true)
+	return r.versionGiven(shown, line, before), nil
 }
 
 // printedVersion is the version in the result of product_version_cmd, in which
@@ -1452,13 +1484,17 @@ func printedVersion(sp, res M, create bool) (shown, line string) {
 		return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"])), ""
 	}
 	if strings.Contains(shown, util.Redacted) {
-		mark := "unknown"
-		if own, key := versionMark(sp, line, create); key != "" {
-			mark = own + "-" + key
-		}
-		shown += " [hidden part " + mark + "]"
+		shown += hiddenVersion(sp, line, create)
 	}
 	return shown, line
+}
+
+func hiddenVersion(sp M, line string, create bool) string {
+	mark := "unknown"
+	if own, key := versionMark(sp, line, create); key != "" {
+		mark = own + "-" + key
+	}
+	return " [hidden part " + mark + "]"
 }
 
 // versionMark is what stands for a version's line, and for the key; "" without a key.
@@ -1828,6 +1864,7 @@ func (r *Run) stageVerify() (err error) {
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
 			res, err = r.runCheck(plug, check, ctx)
+			r.oursBack()
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
@@ -2162,7 +2199,11 @@ func (r *Run) salt(create bool) (salt, sign string) {
 		r.settingsKey = key
 	}
 	if key != "" {
-		return spec.KeyedDigest(key, token), spec.KeyedDigest(key, "key")
+		sign = spec.KeyedDigest(key, "key")
+		givenElsewhere.Lock()
+		givenElsewhere.keys[sign] = key
+		givenElsewhere.Unlock()
+		return spec.KeyedDigest(key, token), sign
 	}
 	return token, ""
 }
@@ -2649,12 +2690,9 @@ func (r *Run) stageTeardown() error {
 	if r.workerRan { // a cleanup that comes later says nothing about the product the worker had
 		env["product_version_after"] = nil
 		if exists(ctx.Workspace) {
-			pv, err := r.productVersion(ctx)
+			pv, err := r.productVersion(ctx, env["product_version_before"])
 			if err != nil {
 				return err
-			}
-			if names := r.goneValues(); pv != env["product_version_before"] && len(names) > 0 { // that one is on record already
-				pv = "unavailable (" + whyNotKept(names) + ")"
 			}
 			env["product_version_after"] = pv
 		}
