@@ -452,6 +452,61 @@ func CommandKeyNotes(sp M, plan []PlanItem) (out []string) {
 	return out
 }
 
+// ReportPayer: the cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else.
+func ReportPayer(sp M, plan []PlanItem) string {
+	rep := util.MapOr(sp["reporter"])
+	auth, err := AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, "")
+	if err != nil {
+		return ""
+	}
+	payer, cells, way, apart := plugin.ShellPayer(auth), []string{}, "", []string{}
+	for _, item := range plan {
+		id := util.S(item.Cell["id"])
+		if payer == "" || item.Cell["harness"] != rep["harness"] || slices.Contains(cells, id) {
+			continue
+		}
+		own, err := AuthFor(sp, item.Cell, "")
+		if err != nil {
+			continue
+		}
+		env := WorkerEnv(sp, item.Cell, own)
+		kept := plugin.Withheld(own, sp, item.Cell, env, nil, plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"]))))
+		value, given := env[payer]
+		table := own.Env() // with another key in its [auth.*] table the cell does not pay with the one of the shell
+		if !given && (util.Dropped(payer, own.Unset()) || slices.Contains(kept, payer)) || given && plugin.AgentKey(payer) && value != "" && table[payer] == value && value != os.Getenv(payer) {
+			if cells = append(cells, id); len(cells) == 1 {
+				way = own.Base().Profile
+				for _, name := range util.SortedKeys(util.MergeEnv(util.StrMap(sp["env"]), util.StrMap(item.Cell["env"]))) {
+					if _, in := table[name]; !in {
+						apart = append(apart, name)
+					}
+				}
+			}
+		}
+	}
+	if len(cells) == 0 {
+		return ""
+	}
+	said := fmt.Sprintf("The report calls are paid with %s of your shell, the agent of %s is not. To put them on the sign-in of cell %s too, write `auth = \"%s\"` under [reporter]", payer, namedCells(cells), cells[0], way)
+	if len(apart) > 0 {
+		said += fmt.Sprintf(". The reporter gets no [env] and no env of a cell: when that account needs %s, give it in an [auth.*] table and name that table there", strings.Join(apart, " or "))
+	}
+	return said
+}
+
+// PayerNotes is CommandKeyNotes, and in the same line who pays the report calls of the attempts in reported.
+func PayerNotes(sp M, plan, reported []PlanItem) []string {
+	out, said := CommandKeyNotes(sp, plan), ReportPayer(sp, reported)
+	if said == "" {
+		return out
+	}
+	if len(out) == 0 {
+		return []string{said}
+	}
+	out[len(out)-1] += ". " + said
+	return out
+}
+
 const runToken = "AJX_RUN_TOKEN"
 
 // OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge

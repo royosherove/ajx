@@ -1065,6 +1065,7 @@
   }
 
   // The commands of the trial that run as the person: which database or account they use, AJX cannot see.
+  const beforeStart = (s, warns = []) => [s.trial && s.trial.runs_as_you, s.trial && s.trial.report_payer].filter((text) => text && !warns.some((w) => w.includes(text))).join("\n");
   const runsAsYouBox = (text) => h("div", { class: "notebox", "data-key": "runs-as-you", style: "overflow-wrap:anywhere;margin:0 0 8px" }, warnLines(text).map((line) => h("div", { text: line })));
 
   function runAgainBox(s) {
@@ -2509,7 +2510,7 @@
               h("span", { text: "I accept these warnings for this run" })))
         : h("div", { class: "notebox" }, h("b", { text: r.needs_ack ? "Warnings from the setup check: " : "Notes from the setup check: " }), list,
             r.needs_ack ? h("div", {}, "Not sure? ", ask, ".") : null);
-      const reach = s.trial.runs_as_you, runsAsYou = !reach || warns.includes(reach) ? null : runsAsYouBox(reach);
+      const reach = beforeStart(s, warns), runsAsYou = reach ? runsAsYouBox(reach) : null;
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
@@ -3709,7 +3710,7 @@
         s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current && s.readiness.status === "not_ready" ? "The last setup check of this plan did not pass." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
-        s.trial && s.trial.runs_as_you ? runsAsYouBox(s.trial.runs_as_you) : null,  // one can have been added since this run began
+        beforeStart(s) ? runsAsYouBox(beforeStart(s)) : null,  // one can have been added since this run began
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),

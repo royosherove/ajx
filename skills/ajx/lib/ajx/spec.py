@@ -1573,6 +1573,12 @@ _SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cu
 _OWN_TO_A_SIDE = re.compile(r"(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
 
 
+def file_check_notes(spec):
+    """Each file check on a [name] that the starting files pass already by another file."""
+    from .builtin.generic import FileExistsCheck
+    return [note for check in spec["verify"] if (note := FileExistsCheck.read_as_set(spec, check))]
+
+
 def check_place_notes(spec, plan):
     """One line for the shell checks that run on this machine because the trial file does not say where, while a
     [[setup]] prepares the project in a container: what it makes there (a .venv, a build folder) may not work here.
