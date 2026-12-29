@@ -235,26 +235,16 @@ def after(run):
         _look(run)
 
 
-def _worker_made(record, name, project):
-    """The worker of this attempt typed a command that makes this volume or network, or its compose project, by name, or compose told it that it did.
-    Other text that it read says nothing: a list and a manual have the person's too."""
-    word, either = re.escape(name), project or name
-    between = r'(?:[^"\\;|&]|\\"){0,200}'
-    makes = r'(?:\bcreate|\s-v|--volume|--mount)\b' + between + r'(?:[^\w."\\;|&-]|\\")' + word + r'[^\w.-]'
-    if project:
-        makes += r'''|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]["'\\]{0,2}''' + re.escape(project) + r'''["'\\]{0,2}\s''' + between + r'\b(?:up|create|run)\b'
-    made = re.compile(r'"(?:command|cmd)":\s*"(?:[^"\\]|\\.)*?(?:' + makes + r')|(?:Volume|Network)[ \\"]+' + word + r'[ \\"]+Creat', re.ASCII)
-    return any((name in line or either in line) and made.search(line) for line in record)   # the pattern alone takes seconds
+def _worker_made(wrote, made, name, project):
+    """docker made this while a command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
+    nothing: lists and manuals have the person's too. wrote: the record of the worker, by line, with the time of each."""
+    named = re.compile(rf"(?:^|\\[nrt]|[^\w.-])(?:{re.escape(name)}|{re.escape(project or name)})(?:[^\w.-]|$)", re.ASCII)
 
-
-def _worker_record(run):
-    """What the worker of this attempt wrote, by line: most agents write each command and what it said."""
-    lines = []
-    with contextlib.suppress(OSError):
-        lines += [line for each in util.read_jsonl(run.run_dir / "execute.raw.jsonl") if isinstance(each, dict) and isinstance(line := each.get("line"), str)]
-    with contextlib.suppress(OSError):
-        lines += (run.run_dir / "execute.stderr.txt").read_text(encoding="utf-8", errors="replace").split("\n")
-    return lines
+    def says(line):
+        return re.search("docker|compose|Creat", line) and named.search(line)
+    lines = [(compose_name._seconds(each.get("at")), str(each.get("line"))) if isinstance(each, dict) else (None, "") for each in wrote]
+    return any(None not in (began, ended) and began < made + 1 and ended >= made and re.search('"(?:command|cmd)"', typed) and (says(typed) or says(said))
+               for (began, typed), (ended, said) in zip(lines, lines[1:]))
 
 
 def _look(run, first=False):
@@ -354,8 +344,10 @@ def _look(run, first=False):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         if by_worker and key in not_its and key not in theirs and not others:   # another attempt began while it was there, and met it
-            wrote = _worker_record(run) if wrote is None else wrote
-            if any(home and home in name for home in homes) or _worker_made(wrote, name, project):
+            if wrote is None:
+                with contextlib.suppress(OSError):
+                    wrote = util.read_jsonl(run.run_dir / "execute.raw.jsonl")
+            if any(home and home in name for home in homes) or _worker_made(wrote or (), made, name, project):
                 return
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):

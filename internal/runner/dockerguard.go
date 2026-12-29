@@ -433,28 +433,22 @@ func (r *Run) heldDocker(names string) M {
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
 }
 
-// workerMade: the worker of this attempt typed a command that makes this volume or network, or its compose project, by name, or compose told it that it
-// did. Other text that it read says nothing: a list and a manual have the person's too.
-func workerMade(record []string, name, project string) bool {
-	word, either := regexp.QuoteMeta(name), util.OrStr(project, name)
-	const between = `(?:[^"\\;|&]|\\"){0,200}`
-	makes := `(?:\bcreate|\s-v|--volume|--mount)\b` + between + `(?:[^\w."\\;|&-]|\\")` + word + `[^\w.-]`
-	if project != "" {
-		makes += `|(?:\s-p|--project-name|COMPOSE_PROJECT_NAME)[ =]["'\\]{0,2}` + regexp.QuoteMeta(project) + `["'\\]{0,2}\s` + between + `\b(?:up|create|run)\b`
-	}
-	made := regexp.MustCompile(`"(?:command|cmd)":\s*"(?:[^"\\]|\\.)*?(?:` + makes + `)|(?:Volume|Network)[ \\"]+` + word + `[ \\"]+Creat`)
-	return slices.ContainsFunc(record, func(line string) bool {
-		return (strings.Contains(line, name) || strings.Contains(line, either)) && made.MatchString(line) // the pattern alone takes seconds
-	})
-}
+var typesCommand, aboutDocker = regexp.MustCompile(`"(?:command|cmd)"`), regexp.MustCompile(`docker|compose|Creat`)
 
-// workerRecord is what the worker of this attempt wrote, by line: most agents write each command and what it said.
-func (r *Run) workerRecord() (lines []string) {
-	for _, each := range util.ReadJSONL(filepath.Join(r.RunDir, "execute.raw.jsonl")) {
-		lines = append(lines, util.S(util.MapOr(each)["line"]))
+// workerMade: docker made this while a command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
+// nothing: lists and manuals have the person's too. wrote: the record of the worker, by line, with the time of each.
+func workerMade(wrote []any, made time.Time, name, project string) bool {
+	named := regexp.MustCompile(`(?:^|\\[nrt]|[^\w.-])(?:` + regexp.QuoteMeta(name) + `|` + regexp.QuoteMeta(util.OrStr(project, name)) + `)(?:[^\w.-]|$)`)
+	says := func(line string) bool { return aboutDocker.MatchString(line) && named.MatchString(line) }
+	for i := 1; i < len(wrote); i++ {
+		typed, said := util.MapOr(wrote[i-1]), util.MapOr(wrote[i])
+		began, err1 := util.ParseTS(util.S(typed["at"]))
+		ended, err2 := util.ParseTS(util.S(said["at"]))
+		if err1 == nil && err2 == nil && began.Before(made.Add(time.Second)) && !ended.Before(made) && typesCommand.MatchString(util.S(typed["line"])) && (says(util.S(typed["line"])) || says(util.S(said["line"]))) {
+			return true
+		}
 	}
-	text, _ := os.ReadFile(filepath.Join(r.RunDir, "execute.stderr.txt"))
-	return append(lines, strings.Split(string(text), "\n")...)
+	return false
 }
 
 // dockersOwn: docker has this network by itself.
@@ -603,7 +597,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
 	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at")))
-	var wrote []string // by the worker, read when it is asked for
+	var wrote []any // by the worker, read when it is asked for
 	look := func(kind, name, project, key string, made time.Time, err error) {
 		if now[key] = true; project != "" && project == own {
 			used = true
@@ -619,9 +613,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		if byWorker && notIts[key] && !theirs[key] && !others {                                                         // another attempt began while it was there, and met it
 			if wrote == nil {
-				wrote = r.workerRecord()
+				wrote = util.ReadJSONL(filepath.Join(r.RunDir, "execute.raw.jsonl"))
 			}
-			if slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || workerMade(wrote, name, project) {
+			if slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || workerMade(wrote, made, name, project) {
 				return
 			}
 		}
