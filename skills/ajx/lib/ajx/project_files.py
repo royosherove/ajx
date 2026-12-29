@@ -38,6 +38,7 @@ MAX_NAMES = 100
 # What ajx writes in an output folder beside the attempts; of these a run makes some again or brings them back (kept_reports.py); and
 # what comes and goes while ajx works.
 MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml")
+OF_SYNTHESIS = re.compile(r"synthesize\.(?:raw\.jsonl|stderr\.txt|response\.txt|(?:process|schema)\.json|reporter)(?:\..*)?|clusters\.json\..*tmp|\.process-.*", re.S)
 MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
 PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
@@ -82,7 +83,8 @@ def _of_matrix(path):
     if base == "task-prompt.md":
         saved = specmod._plan_in(folder).get("task_prompt_sha256")
         with suppress(OSError), open(path, "rb") as fh:
-            return not saved or hashlib.sha256(fh.read()).hexdigest() == saved
+            text = fh.read()
+            return not saved or saved in (hashlib.sha256(text).hexdigest(), hashlib.sha256(text.replace(b"\r\n", b"\n")).hexdigest())
         return True
     return base in kept_reports.OUT_FILES or os.path.getsize(path) > 8 << 20 or specmod._ajx_file(path)
 
@@ -209,7 +211,7 @@ def look(spec, repos=False, only=""):
                         other(at, f"{name}/{run}")
                         continue
                     attempt(at, f"{name}/{run}", state, real == output or f"{real}/{base}" == linked)
-            elif out and MATRIX_FILE.fullmatch(base) and _of_matrix(path) or os.path.basename(place) == "synthesis" and (base.startswith(("synthesize.", "clusters.json.")) or specmod._ajx_file(path)):
+            elif out and MATRIX_FILE.fullmatch(base) and _of_matrix(path) or os.path.basename(place) == "synthesis" and (OF_SYNTHESIS.fullmatch(base) or specmod._ajx_file(path)):
                 if repos and (real != output or not base.startswith(MADE_ANEW)) and not kept_reports.HOLDS_SIGN_INS.fullmatch(base) and not base.endswith(".process.json"):
                     report(path, name, True)
             else:

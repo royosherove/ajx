@@ -949,38 +949,35 @@ func CheckInputs(sp M) *InputCheck {
 }
 
 // stillThere looks at the disk for each file of the record that the rule leaves out today: its folder can have become the output folder
-// of another trial. One that ajx wrote was never a starting file (another trial was just making its folder), so the record forgets it.
+// of another trial. The .gitignore that ajx was just making there was never a starting file, so the record forgets it.
 func (c *InputCheck) stillThere(sp M, r inputRoot, fixture string, own map[string]bool) {
 	was, _ := util.MapOr(c.Record["files"])[r.label].(M)
-	ajxs := olderRule(sp, r.path)
 	for key, old := range was {
 		if _, there := r.now[key]; there || r.now == nil {
 			continue
 		}
 		path := filepath.Join(r.path, filepath.FromSlash(key))
-		forget := filepath.Base(key) == ".gitignore" && old == any(ownIgnore) // also when that folder is gone by now
-		if st, err := os.Stat(path); !forget && err == nil && st.Mode().IsRegular() {
-			real := Resolve(path)
-			mark := fileMark(real, st, !strings.HasPrefix(util.S(old), "part"))
-			if forget = mark == old && ajxs(path, false); !forget && !own[real] && !(fixture != "" && inside(path, fixture)) { // no workspace has it: a check reads it where it lies
-				r.now[key], r.seen[key] = mark, inputFile{real, st}
-			}
-		}
-		if forget {
+		if filepath.Base(key) == ".gitignore" && (old == any(ownIgnore) || util.IgnoreMarked(filepath.Dir(path))) { // the first also when that folder is gone by now
 			delete(was, key)
 			delete(util.MapOr(c.Record["during"]), r.label+"/"+key)
+			continue
+		}
+		st, err := os.Stat(path)
+		if real := Resolve(path); err == nil && st.Mode().IsRegular() && !own[real] && !(fixture != "" && inside(path, fixture)) { // no workspace has it: a check reads it where it lies
+			r.now[key], r.seen[key] = fileMark(real, st, !strings.HasPrefix(util.S(old), "part")), inputFile{real, st}
 		}
 	}
 }
 
 var ownIgnore = fmt.Sprintf("%x %d", sha256.Sum256([]byte(util.IgnoreAll)), len(util.IgnoreAll))
 
-// ofRun: this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now.
-func ofRun(path string) bool {
-	if st, err := os.Stat(path); err != nil || st.Size() == 0 || sinceStart(st) {
+// ajxSaid: this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now.
+func ajxSaid(path string, printed *util.Printed) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() == 0 || sinceStart(st) || printed.Only(path, 0, st.Size()) {
 		return true
 	}
-	return slices.ContainsFunc([]string{"] stage ", " trial_sha256=", bannerLine}, func(mark string) bool { return strings.Contains(smallText(path), mark) })
+	return slices.ContainsFunc([]string{"] stage ", " trial_sha256=", "ci: decision ", bannerLine}, func(mark string) bool { return strings.Contains(smallText(path), mark) })
 }
 
 // whoBegan names the attempts that began before a starting file was what it is today, and after; "" when none began after.
@@ -1308,9 +1305,7 @@ func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own m
 			what = " (new)"
 		case !there:
 			what = " (gone)"
-			if _, err := os.Stat(path); isFile(path) && older(path, false) { // ajx wrote another one in its place
-				what = " (changed)"
-			} else if isFile(path) {
+			if _, err := os.Stat(path); isFile(path) {
 				what = " (still there, but the workspace gets it no more)"
 			} else if errors.Is(err, fs.ErrPermission) {
 				what = " (cannot be read)"

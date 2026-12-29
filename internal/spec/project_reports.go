@@ -17,7 +17,8 @@ import (
 
 var (
 	// what ajx writes in an output folder beside the attempts
-	matrixFile = regexp.MustCompile(`^(?:index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml)$`)
+	matrixFile  = regexp.MustCompile(`^(?:index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml)$`)
+	ofSynthesis = regexp.MustCompile(`^(?:synthesize\.(?:raw\.jsonl|stderr\.txt|response\.txt|(?:process|schema)\.json|reporter)(?:\..*)?|clusters\.json\..*tmp|\.process-.*)$`)
 	// those that a run makes again or brings back (kept_reports.go)
 	madeAnew = regexp.MustCompile(`^(?:index|matrix|input-files|task-prompt)`)
 	// what comes and goes while ajx works
@@ -85,7 +86,7 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 			}
 		case out && base == "synthesis" && e.IsDir():
 			p.among(sp, dir+"/"+base, name+"/"+base, keep, visit)
-		case out && matrixFile.MatchString(base) && ofMatrix(dir+"/"+base), filepath.Base(dir) == "synthesis" && (strings.HasPrefix(base, "synthesize.") || strings.HasPrefix(base, "clusters.json.") || ajxFile(dir+"/"+base)):
+		case out && matrixFile.MatchString(base) && ofMatrix(dir+"/"+base), filepath.Base(dir) == "synthesis" && (ofSynthesis.MatchString(base) || ajxFile(dir+"/"+base)):
 			if keep && (real != output || !madeAnew.MatchString(base)) && !holdsSignIns.MatchString("/"+base) && !strings.HasSuffix(base, ".process.json") {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
@@ -104,7 +105,8 @@ func ofMatrix(path string) bool {
 	}
 	if filepath.Base(path) == "task-prompt.md" {
 		saved := util.S(util.ReadMap(filepath.Dir(path) + "/matrix-plan.json")["task_prompt_sha256"])
-		return saved == "" || saved == util.Sha256Bytes([]byte(smallText(path)))
+		text := smallText(path)
+		return saved == "" || saved == util.Sha256Bytes([]byte(text)) || saved == util.Sha256Bytes([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
 	}
 	return slices.Contains(outFiles, filepath.Base(path)) || st.Size() > 8<<20 || ajxFile(path)
 }

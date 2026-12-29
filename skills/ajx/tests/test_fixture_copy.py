@@ -125,11 +125,11 @@ class FixtureCopyTests(unittest.TestCase):
         def plan(trial, out):
             return json.dumps({"trial_file": f"{self.repo}/{trial}", "output_dir": f"{self.repo}/{out}"})
         for name, text in {"reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "[10:00:00] [a-r1] stage prepare: running", "reports/app.log": "l", "reports/kept.md": "k",
-                           "reports/junit.xml": "<testsuites/>", "reports/ci-summary.md": "mine", "reports/ci-result.json": '{"decision": "passed"}', "reports/synthesis/a.md": "s",
-                           "reports/synthesis/clusters.json": '{"inputs_sha256": 1}', "reports/synthesis/synthesize.stderr.txt": "ajx",
-                           "reports/matrix-plan.json": plan("trials/x/trial.toml", "reports"), "reports/matrix.md": "# AJX matrix: x\n\nTask prompt sha256 `",
+                           "reports/junit.xml": "<testsuites/>", "reports/ci-summary.md": "mine", "reports/ci-result.json": '{"decision": "passed","tool": {"name":"ajx"}}', "reports/synthesis/a.md": "s", "reports/hw/synthesis/synthesize.tcl": "own", "reports/u/verify.json": '{"checks_with_auth_errors": "own"}',
+                           "reports/synthesis/clusters.json": '{"clusters": [], "reporter": {}}', "reports/synthesis/synthesize.stderr.txt": "ajx",
+                           "reports/matrix-plan.json": plan("trials/x/trial.toml", "reports"), "reports/matrix.md": "# AJX matrix: x\r\n\r\nTask prompt sha256 `",
                            "reports/runs/a-r1/state.json": '{"stages": {"archive": {}}}', "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "<title>demo: product asks</title>",
-                           "reports/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x", "reports/junit.xml": "x", "reports/synthesis/a.md": "x", "reports/kept.md": "x"}}}',
+                           "reports/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x", "reports/junit.xml": "x", "reports/synthesis/a.md": "x", "reports/hw/synthesis/synthesize.tcl": "x", "reports/u/verify.json": "x", "reports/kept.md": "x"}}}',
                            "reports/late.md": "a note on the first attempt", "reports/aside/a-r1-old/state.json": '{"stages": {"archive": {}}}', "reports/aside/a-r1-old/report.html": "ajx",
                            "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
                            "results/own.txt": "o", "results/notes-r1/.gitignore": "*.tmp", "results/notes-r1/x.txt": "x", "results/share/issue.md": "ajx", "results/replaced/a-r1-0a1b2c3d/verify.json": "ajx",
@@ -149,7 +149,7 @@ class FixtureCopyTests(unittest.TestCase):
         leave_out = specmod.fixture_leaves_out(spec)
         for name, want in (("src/a.txt", False), ("page.html", False), ("last.html", True), ("reports", False), ("reports/template.html", False), ("reports/css", False), ("reports/latest", False),
                            ("reports/css/a.css", False), ("reports/note.md", True), ("reports/kept.md", False), ("reports/junit.xml", False), ("reports/ci-summary.md", True), ("reports/ci-result.json", True), ("reports/synthesis", False),
-                           ("reports/synthesis/a.md", False), ("reports/synthesis/clusters.json", True), ("reports/synthesis/synthesize.stderr.txt", True), ("reports/matrix-plan.json", True), ("reports/matrix.md", True), ("reports/runs", True),
+                           ("reports/synthesis/a.md", False), ("reports/hw/synthesis/synthesize.tcl", False), ("reports/u/verify.json", False), ("reports/synthesis/clusters.json", True), ("reports/synthesis/synthesize.stderr.txt", True), ("reports/matrix-plan.json", True), ("reports/matrix.md", True), ("reports/runs", True),
                            ("reports/runs/a-r1/state.json", True), ("reports/runs/b-r1", True), ("reports/late.md", True), ("reports/aside", True), ("results", False), ("results/own.txt", False), ("results/notes-r1", False), ("results/notes-r1/x.txt", False), ("results/share", True), ("results/replaced", True), ("results/runs", True), ("trials/x/ajx-reports", True), ("trials/x/ajx-reports/mine.txt", True),
                            ("shared", False), ("shared/data.csv", False), ("shared/matrix-plan.json", True), ("shared/runs", True),
                            ("docs/moved", False), ("docs/moved/runs/a-r1/state.json", False), ("docs/loose", True), ("t3/ajx-reports/p/x", True)):
