@@ -96,8 +96,10 @@ func againRuns(sp M, out, mode string, entries []M) (int, []string) {
 	for _, c := range util.Maps(sp["cells"]) {
 		cells[pstr(c["id"])] = true
 	}
-	for _, id := range runDirs(out) {
-		if n, ok := intOf(attemptOf(id)); ok && cells[id[:strings.LastIndex(id, "-r")]] {
+	folders, _ := os.ReadDir(filepath.Join(out, "runs")) // a number that a folder of the person has is no free one either
+	for _, folder := range folders {
+		id := folder.Name()
+		if n, ok := intOf(attemptOf(id)); ok && isDir(filepath.Join(out, "runs", id)) && cells[id[:strings.LastIndex(id, "-r")]] {
 			top = max(top, n)
 		}
 	}

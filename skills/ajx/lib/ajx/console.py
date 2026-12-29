@@ -1374,7 +1374,7 @@ def journal_progress(trial, out, spec=None):
     seen = state_dir(trial) / "seen"
     seen.mkdir(exist_ok=True)
     changed = False
-    for d in sorted(p for p in runs.iterdir() if p.is_dir()):
+    for d in specmod.attempts_in(out, spec):
         st = _run_state(d)
         older.note(st, d, live=bool(runner.lock_problem(out)))
         marks = st.get("stages") or {}
@@ -1661,7 +1661,7 @@ def _runs(spec, out, feed_limit):
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
     planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else list(meta.get("order") or [])
     runs_dir = Path(out) / "runs"
-    existing = sorted(d.name for d in runs_dir.iterdir() if d.is_dir()) if runs_dir.is_dir() else []
+    existing = [d.name for d in specmod.attempts_in(out, spec)] if runs_dir.is_dir() else []
     ids = []
     for rid in list(meta.get("order") or []) + existing + planned:
         if rid not in ids:
@@ -1698,7 +1698,7 @@ def _own_files(spec, out):
     if known and time.monotonic() - known[0] < 5 * known[1]:
         return known[2]
     start, live, folder = time.monotonic(), runner.at_work(out), Path(out) / "runs"
-    attempts = [(d.name, _run_state(d), live) for d in sorted(folder.iterdir()) if d.is_dir()] if folder.is_dir() else []
+    attempts = [(d.name, _run_state(d), live) for d in specmod.attempts_in(out, spec)] if folder.is_dir() else []
     each, listed = {}, []
     with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
         asked = project_files.kept.Asked()
@@ -2685,7 +2685,7 @@ def _again_runs(spec, out, mode, entries):
         return reps, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))]
     cells = {c["id"] for c in spec["cells"]}
     runs_dir = Path(out) / "runs"
-    had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
+    had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []   # a number that a folder of the person has is no free one either
     top = max([spec["trial"]["repetitions"], *(int(m[2]) for m in had if m and m[1] in cells)]) + 1
     if top > MAX_ATTEMPTS:
         return top, []
@@ -3006,7 +3006,7 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
+    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in specmod.attempts_in(runs.parent, spec)} if runs.is_dir() else {}
     lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
     # of an older ajx's worker there is no proof which process it is
     problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}

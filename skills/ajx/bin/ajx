@@ -683,6 +683,7 @@ def cmd_doctor(args):
                     if not problem:
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
+                        _lost_outside(whole)
                         if not offline:
                             runner.refuse_today(whole, lambda line: print(f"    NOTE {line}"))
                 except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
@@ -1505,6 +1506,8 @@ def _run(args):
     if args.cleaned_by_hand and not (only_runs and runner.cleanup_only(stages) and "teardown" in stages):
         raise specmod.SpecError("--cleaned-by-hand needs --runs with the attempts you cleaned up, and --stages teardown,render "
                                 "(with an environment profile: --stages teardown,release,render,archive)")
+    if not args.dry_run and (not stages or "execute" in stages):
+        _lost_outside(spec)
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
                              cleaned_by_hand=args.cleaned_by_hand,
                              keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
@@ -1535,9 +1538,9 @@ def cmd_status(args):
     out = Path(spec["trial"]["output_dir"]) if spec else path
     if spec and (dead := specmod.dead_output(spec)) and not runner.live_record(out, spec["_output_name"]) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # else that comes first
         raise specmod.SpecError(dead)
-    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
+    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not, nor is a folder of the person
     try:
-        runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir())
+        runs = specmod.attempts_in(out, spec)
     except FileNotFoundError:
         runs = []
     except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
@@ -1875,20 +1878,37 @@ def _nobodys(out, run_dir, state):
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
 
 
-def _run_state(run_dir):
+def _lost_outside(spec):
+    """The error with which a run would end after its workers were paid: a folder outside the plan is an attempt without its
+    state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first."""
+    out = Path(spec["trial"]["output_dir"])
+    for run in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
+        try:
+            _run_state(run, spec)
+        except specmod.SpecError:
+            if not specmod.in_plan(out, spec, run.name) and run.name not in kept_reports.left(out) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # the runner says that first
+                raise
+
+
+def _run_state(run_dir, spec=None):
     """The saved state of one run folder, as the Go CLI reads it.
 
     Runners make every planned run folder before the first run starts, so an empty folder is a run
     that has not started. A folder that holds anything but no usable state.json did start and lost
     its state: damaged evidence, never a run that is still to come."""
     path = run_dir / "state.json"
-    damaged = specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
-                                "or unreadable. Keep this folder as evidence and use a new output folder for "
-                                "another attempt")
     run, out = path.parent, path.parents[2]
-    if run.name in kept_reports.left(out):
-        damaged = specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
-                                    f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
+
+    def damaged():
+        if run.name in kept_reports.left(out):
+            return specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
+                                     f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
+        if not specmod.in_plan(out, spec, run.name):
+            return specmod.SpecError(f"missing or invalid run state: {path}; the plan has no {run.name}, and the folder holds files with names that ajx gives. "
+                                     f"Keep it, but move `{run}` out of `runs/` and repeat this: the other attempts stay as they are, and none is run again for it")
+        return specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
+                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
+                                 "another attempt")
     for attempt in range(6):
         # List first, read second: a runner saves the state before any other file, so a folder
         # listed with other files had its state by then.
@@ -1900,16 +1920,16 @@ def _run_state(run_dir):
         try:
             st = read_json(path)
         except (OSError, ValueError, RecursionError):
-            raise damaged from None
+            raise damaged() from None
         if isinstance(st, dict) and isinstance(st.get("stages"), dict):
             return st
         if st is not None:
-            raise damaged
+            raise damaged()
         if not names:
             return {"stages": {}}
         # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
         if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
-            raise damaged
+            raise damaged()
         time.sleep(0.02)
 
 
@@ -2005,7 +2025,7 @@ def cmd_export(args):
             return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
-        known = sorted(p.name for p in (out / "runs").iterdir() if p.is_dir()) if (out / "runs").is_dir() else []
+        known = [p.name for p in specmod.attempts_in(out, spec)] if (out / "runs").is_dir() else []
         return _fail(f"export: run {run_id!r} not found in {out / 'runs'}"
                      + (f"; runs: {', '.join(known)}" if known else "; no runs recorded there"))
     dest = Path(args.dest).expanduser() if args.dest else out / "share" / run_id
@@ -2088,7 +2108,7 @@ def _report(args):
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])
     with render.report_lock(out, log):
-        for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
+        for d in specmod.attempts_in(out, spec) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
                 with render.naming_run(d):
                     render.run_report(d, changed)

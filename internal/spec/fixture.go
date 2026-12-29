@@ -257,6 +257,21 @@ func broughtFrom(sp M, root string) map[string]bool {
 
 var repeatName = regexp.MustCompile(`-r[0-9]+(?:-[0-9a-f]{8})?$`) // the second: in replaced/, where one file of an attempt can lie alone
 
+// ownIn counts the files in dir that have a name of ownFiles; a person has a .gitignore, too.
+func ownIn(dir string) (own int) {
+	for _, file := range ownFiles[1:] {
+		if isFile(dir + "/" + file) {
+			own++
+		}
+	}
+	return own
+}
+
+// looksLikeAttempt: dir, with so many of ownFiles in it, is an attempt that was put aside or lost its state.
+func looksLikeAttempt(dir string, own int) bool {
+	return own > 2 || own > 0 && repeatName.MatchString(dir)
+}
+
 // notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among). An attempt that was put
 // aside there (runs-first/a-r1), or committed in part, is known by the files in it.
 func notByAjx(sp M, root string) map[string]bool {
@@ -265,13 +280,7 @@ func notByAjx(sp M, root string) map[string]bool {
 	ofAttempt = func(dir string) bool {
 		is, known := attempts[dir]
 		if !known {
-			own := 0
-			for _, file := range ownFiles[1:] { // a person has a .gitignore, too
-				if isFile(root + "/" + dir + "/" + file) {
-					own++
-				}
-			}
-			is = own > 2 || own > 0 && repeatName.MatchString(dir) || ofAttempt(filepath.Dir(dir))
+			is = looksLikeAttempt(root+"/"+dir, ownIn(root+"/"+dir)) || ofAttempt(filepath.Dir(dir))
 			attempts[dir] = is
 		}
 		return is

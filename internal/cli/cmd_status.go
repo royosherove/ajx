@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,7 +108,7 @@ func changedLine(changed string) string {
 
 // statusRunDirs distinguishes a valid, unstarted trial from unreadable output.
 func statusRunDirs(out string, sp util.M) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
+	ids, err := spec.AttemptsIn(out, sp)
 	if os.IsNotExist(err) && (sp != nil || isFile(filepath.Join(out, "matrix-plan.json"))) {
 		return nil, nil
 	}
@@ -119,15 +118,7 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 	if err != nil {
 		return nil, spec.Errorf("cannot read matrix runs in %s: %v", out, err)
 	}
-	var dirs []string
-	for _, entry := range entries {
-		// isDir follows a link, as runDirs does
-		if p := filepath.Join(out, "runs", entry.Name()); isDir(p) {
-			dirs = append(dirs, p)
-		}
-	}
-	sort.Strings(dirs)
-	return dirs, nil
+	return under(out, ids), nil
 }
 
 // statusRunner reports only observable liveness. A lock on another host or
@@ -159,20 +150,16 @@ func statusRunner(out string, sp util.M) util.M {
 	return doc
 }
 
-// runDirs lists <out>/runs/* directories, sorted by name.
+// runDirs lists the attempts in <out>/runs/, sorted by name.
 func runDirs(out string) []string {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
-	if err != nil {
-		return nil
+	ids, _ := spec.AttemptsIn(out, nil)
+	return under(out, ids)
+}
+
+func under(out string, ids []string) (dirs []string) {
+	for _, id := range ids {
+		dirs = append(dirs, filepath.Join(out, "runs", id))
 	}
-	var dirs []string
-	for _, e := range entries {
-		p := filepath.Join(out, "runs", e.Name())
-		if isDir(p) {
-			dirs = append(dirs, p)
-		}
-	}
-	sort.Strings(dirs)
 	return dirs
 }
 
@@ -214,21 +201,39 @@ func reportCut(row runRow) bool {
 }
 
 // damagedRun is the refusal for a run folder that started and lost its state.
-func damagedRun(path string) error {
+func damagedRun(path string, sp util.M) error {
 	out, id := filepath.Dir(filepath.Dir(filepath.Dir(path))), filepath.Base(filepath.Dir(path))
 	if slices.Contains(spec.ReportsLeft(out), id) {
 		return spec.Errorf("missing or invalid run state: %s. ajx still has the reports of %s in `%s`: move what stands in %s away, and the next `ajx run` of this trial puts them back",
 			path, id, filepath.Join(spec.KeptFor(out).Reports(), "runs", id), filepath.Dir(path))
 	}
+	if !spec.InPlan(out, sp, id) {
+		return spec.Errorf("missing or invalid run state: %s; the plan has no %s, and the folder holds files with names that ajx gives. Keep it, but move `%s` out of `runs/` and repeat this: "+
+			"the other attempts stay as they are, and none is run again for it", path, id, filepath.Dir(path))
+	}
 	return spec.Errorf("missing or invalid run state: %s; this attempt started and its state is gone or unreadable. "+
 		"Keep this folder as evidence and use a new output folder for another attempt", path)
+}
+
+// lostOutside is the error with which a run of sp would end after its workers were paid: a folder outside the plan is an attempt
+// without its state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first.
+func lostOutside(sp util.M) error {
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	ids, _ := spec.AttemptsIn(out, sp)
+	for _, d := range under(out, ids) {
+		if _, err := runStateOf(d, sp); err != nil && !spec.InPlan(out, sp, filepath.Base(d)) &&
+			!slices.Contains(spec.ReportsLeft(out), filepath.Base(d)) && leftWorkers(out, sp) == "" { // the runner says that first
+			return err
+		}
+	}
+	return nil
 }
 
 // runStateOf reads the state of one run folder. Runners make every planned
 // run folder before the first run starts, so an empty folder is a run that
 // has not started. A folder that holds anything but no usable state.json did
 // start and lost its state: that is damaged evidence, as it is for `ajx run`.
-func runStateOf(d string) (util.M, error) {
+func runStateOf(d string, sp util.M) (util.M, error) {
 	path := filepath.Join(d, "state.json")
 	for try := 0; ; try++ {
 		// List first, read second: a runner saves the state before any other
@@ -242,7 +247,7 @@ func runStateOf(d string) (util.M, error) {
 			return state, nil
 		}
 		if err != nil || st != nil {
-			return nil, damagedRun(path)
+			return nil, damagedRun(path, sp)
 		}
 		if len(entries) == 0 {
 			return util.M{"stages": util.M{}}, nil
@@ -254,7 +259,7 @@ func runStateOf(d string) (util.M, error) {
 			saving = saving && (e.Name() == "state.json" || e.Name() == "state.json.tmp")
 		}
 		if !saving {
-			return nil, damagedRun(path)
+			return nil, damagedRun(path, sp)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -338,7 +343,7 @@ func readRun(d string) (runRow, []string, error) {
 	row, out := runRow{dir: d}, filepath.Dir(filepath.Dir(d))
 	inputs := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
 	read := func() (util.M, error) {
-		state, err := runStateOf(d)
+		state, err := runStateOf(d, nil)
 		if err == nil && util.OlderSetupBegan(state, inputs, d) {
 			state["setup_started"] = true
 		}
@@ -565,7 +570,7 @@ func nobodys(dir string, state util.M, liveness string) bool {
 	if liveness != "unlocked" && liveness != "stale" {
 		return false
 	}
-	again, err := runStateOf(dir)
+	again, err := runStateOf(dir, nil)
 	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
 }
 

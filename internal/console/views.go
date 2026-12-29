@@ -222,7 +222,7 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 // startedAttempts counts the attempts the matrix report reads: run folders with a state file.
 func startedAttempts(out string) int {
 	n := 0
-	for _, id := range runDirs(out) {
+	for _, id := range runDirs(out, nil) {
 		if isFile(filepath.Join(out, "runs", id, "state.json")) {
 			n++
 		}
@@ -451,19 +451,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 
 var seenKeyRe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
-func runDirs(out string) []string {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, e := range entries {
-		if isDir(filepath.Join(out, "runs", e.Name())) {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	return names
+func runDirs(out string, sp M) []string {
+	ids, _ := spec.AttemptsIn(out, sp)
+	return ids
 }
 
 // journalProgress journals each run's milestones once (worker started or
@@ -477,7 +467,7 @@ func journalProgress(trial, out string, sp M) bool {
 	seen := filepath.Join(StateDir(trial), "seen")
 	_ = os.Mkdir(seen, 0o755)
 	changed := false
-	for _, name := range runDirs(out) {
+	for _, name := range runDirs(out, sp) {
 		d := filepath.Join(out, "runs", name)
 		st := readMap(filepath.Join(d, "state.json"))
 		util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
@@ -826,7 +816,7 @@ func runViews(sp M, out string, feedLimit int) []M {
 	for _, id := range util.List(meta["order"]) {
 		add(pstr(id))
 	}
-	for _, id := range runDirs(out) {
+	for _, id := range runDirs(out, sp) {
 		add(id)
 	}
 	for _, id := range planned {
