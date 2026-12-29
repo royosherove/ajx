@@ -1024,16 +1024,35 @@ class KeptTests(unittest.TestCase):
         self.sh(f"rm -r {re.search('from there, delete `([^`]*)`', said)[1]}")   # how it ends for who wants it so
         self.assertNotIn("Deleted", self.lines()[0])
 
-    def test_a_name_is_no_option_and_a_pop_is_no_loss(self):
+    def test_a_name_is_no_option(self):
         git = "git -c user.name=a -c user.email=a@example.com"
         self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; {git} commit -qm own --allow-empty; git update-ref refs/heads/-M HEAD; git reset -q --hard HEAD~1; echo b > a; echo n > n; {git} stash -qu")
         self.trial("cd p; git update-ref -d refs/heads/-M; git stash pop -q; echo more >> a; git reflog expire --expire=now --all")
         self.run_all()
         said, branch = self.lines()[0], self.sh("git -C p symbolic-ref HEAD").stdout
-        self.assertNotIn("the stash", said)
+        self.assertIn("the stash", said)
         self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1])
         self.assertEqual(self.sh("git -C p symbolic-ref HEAD").stdout, branch)
         self.sh("git -C p rev-parse refs/heads/-M")
+
+    def test_a_popped_stash_comes_back_and_the_persons_own_pop_is_no_loss(self):
+        git = "git -c user.name=a -c user.email=a@example.com"
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; for i in 1 2 3 4; do echo $i > s; {git} stash -qu; done; echo mine >> a; echo n > n; {git} stash -qu; git log -g --format=%H refs/stash > ../ids")
+        self.trial("cd p; git stash pop -q; git stash clear")
+        self.run_all()
+        record = self.states()["a-r1"]["project_folder"]
+
+        def bring_back():
+            said = kept.words([record])
+            self.assertIn("the stash", said)
+            self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1] + "; git -C p log -g --format=%H refs/stash | cmp - ids")   # in their order
+        self.sh("git -C p gc -q --prune=now")   # also when git cleaned it up since
+        bring_back()
+        self.sh(f"git -C p stash clear; cp {record['kept'][0]}/0/a p/a; rm p/n")   # copied back first
+        bring_back()
+        self.assertEqual(kept.words([record]), "")
+        self.sh("git -C p stash pop -q")
+        self.assertNotIn("stash", kept.words([record]))
 
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "

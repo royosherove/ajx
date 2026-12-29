@@ -1284,7 +1284,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 				return "", err
 			}
 		}
-		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one.repo) + "\n" + one.text})
+		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one.repo) + " " + encoded(one.top) + "\n" + one.text})
 	}
 	for name := range l.gitRepos { // what of it lies here goes only into it
 		at := l.place(name)
@@ -1442,6 +1442,8 @@ type keptUnit struct {
 	repo                  string            // the one that it is a part of
 	report                bool              // of another trial: what stands there now is as good
 	ref, text, own        string            // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
+	files                 string            // of a stash: the folder of the repository's files
+	told                  time.Time         // and when ajx saw that it is gone
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1506,8 +1508,11 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 	repos, commits, reports := map[string]bool{}, map[string]keptUnit{}, map[string]bool{}
 	if _, copied, err := readRecords(folder + "/names"); err == nil {
 		away = map[string]string{}
+		var told time.Time
+		if st, err := os.Stat(folder + "/names"); err == nil {
+			told = st.ModTime()
+		}
 		for _, one := range copied {
-
 			top, rel, _ := strings.Cut(one[0], "/")
 			i, _ := strconv.Atoi(top)
 			root, ok := storedPath(list, i)
@@ -1515,13 +1520,17 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				return nil, nil, Errorf("damaged")
 			} else if strings.HasPrefix(one[1], "c ") {
 				first, text, _ := strings.Cut(one[1][2:], "\n")
-				words := strings.Split(first+"  ", " ")
+				words := strings.Split(first+"   ", " ")
 				id, ref := words[0], words[1]
 				repo := root + "/" + strings.TrimSuffix(rel, "/"+ref)
 				if common := filepath.Dir(filepath.Dir(repo)); isStaged(ref) && filepath.Base(filepath.Dir(repo)) == "worktrees" && isRepo(common) { // the entry goes with its worktree, the repository stays
 					repo = common
 				}
-				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2]}
+				files, there := storedPath([]any{words[3]}, 0)
+				if !there { // an ajx before this one wrote it
+					files = filepath.Dir(repo)
+				}
+				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2], files: files, told: told}
 			} else if one[1] == "r" {
 				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
@@ -1640,7 +1649,7 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" && isStaged(u.ref) {
 		return isRepo(u.repo) && lostRef{id: u.kept, text: u.text}.stands("", u.repo, "--git-dir=.", "--work-tree=.") // its folder can be another one now
 	} else if u.kind == "c" {
-		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
+		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{u.lost()})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
@@ -1660,6 +1669,10 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 		})
 	}
 	return keptSame(u.kept, place)
+}
+
+func (u keptUnit) lost() lostRef {
+	return lostRef{ref: u.ref, id: u.kept, text: u.text, top: u.files, told: u.told}
 }
 
 func keptSame(kept, place string) bool {
@@ -2024,7 +2037,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	}
 	if len(loose) > 0 {
 		var shown, steps []string
-		refs, staged, all, show := map[string]map[string]lostRef{}, false, true, "" // all: of these is an index
+		refs, staged, popped, all, show := map[string]map[string]lostRef{}, false, false, true, "" // all: of these is an index
 		for _, place := range looseAt {
 			unit := loose[place]
 			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
@@ -2046,7 +2059,11 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				if isStaged(unit.ref) && show == "" {
 					show = " Then `" + unit.git() + " show refs/tags/" + stagedTag(unit.kept) + "` shows what was staged."
 				}
-				steps, staged = append(steps, step), staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
+				if !slices.Contains(steps, step) { // the oldest stash first
+					steps = append(steps, step)
+				}
+				staged = staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
+				popped = popped || unit.text != "" && !isStaged(unit.ref) && stands(unit.repo, unit.files, unit.kept, time.Now().Add(20*time.Second), time.Time{})
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"
 			}
@@ -2054,7 +2071,10 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		}
 		how := ""
 		if len(steps) > 0 {
-			how = " To bring it back, which writes over nothing, type `" + strings.Join(util.Uniq(steps), " && ") + "`." + show
+			how = " To bring it back, which writes over nothing, type `" + strings.Join(steps, " && ") + "`." + show
+			if popped {
+				how += " What a stash held stands in your files now, as after `git stash pop`: type that before you copy an earlier version over them."
+			}
 			if staged {
 				how += " Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it."
 			}

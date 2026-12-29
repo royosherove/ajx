@@ -17,8 +17,11 @@ import (
 )
 
 // lostRef is a branch, a tag or a stash of a repository that is gone, and nothing leads to its commit now. text: of a stash.
-// top: the folder of the repository's files.
-type lostRef struct{ repo, ref, id, text, top string }
+// top: the folder of the repository's files. told: when ajx saw that a stash is gone, zero while it looks.
+type lostRef struct {
+	repo, ref, id, text, top string
+	told                     time.Time
+}
 
 var (
 	packedRef = regexp.MustCompile(`(?m)^([0-9a-f]{40,64}) (refs/(?:heads|tags)/[^\n]+)$`)
@@ -45,9 +48,9 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 				files["/"+rel] = l.k.have[[2]string{name, state}]
 			}
 		}
-		was, is := refsIn(files), refsAt(place)
+		was, is, top := refsIn(files), refsAt(place), topOf(place)
 		for ref, one := range was {
-			one.top = filepath.Dir(place)
+			one.top = top
 			was[ref] = one
 		}
 		maps.Copy(was, l.before.refs[repo])
@@ -77,6 +80,17 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 			l.now.Beside = append(l.now.Beside, ProjectName(name)+" ("+what+")")
 		}
 	}
+}
+
+// topOf is the folder of the files of a repository, or of the entry of a worktree.
+func topOf(place string) string {
+	if gitdir := place + "/gitdir"; lexistsThere(gitdir) {
+		return filepath.Dir(worktreeOf(gitdir, place))
+	} else if filepath.Base(place) != ".git" {
+		said, _ := askNow(place, "--git-dir=.", "rev-parse", "--show-toplevel")
+		return strings.TrimSpace(said)
+	}
+	return filepath.Dir(place)
 }
 
 // refsIn reads the branches, tags and stashes from the files that hold them: their names in the repository, and where they are.
@@ -179,7 +193,8 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 
 // looseRefs are those of the refs that nothing leads to now, by ref and commit: "loose", or "gone" when git does not know the commit.
 // While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does
-// not count: it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands somewhere.
+// not count: it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands in a commit, or in
+// files that were all written after ajx told of it: the person popped it. In files as the attempt left them it is one copy away from gone.
 func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	is, there := refsAt(repo), map[string]bool{}
 	for _, one := range is {
@@ -224,7 +239,7 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 		key := [2]string{one.ref, one.id}
 		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && (inOwnLog(repo, one.ref, one.id) || strings.HasPrefix(one.ref, "refs/tags/") && inBranchLog(repo, id, is)) {
 			continue
-		} else if one.text == "" || !stands(repo, cmp.Or(one.top, filepath.Dir(repo)), one.id, until) {
+		} else if one.text == "" || !stands(repo, "", one.id, until, one.told) && (one.told.IsZero() || !stands(repo, one.top, one.id, until, one.told)) {
 			said[key] = "loose"
 		}
 	}
@@ -308,10 +323,10 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 	return name
 }
 
-// stands: what the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to.
-// That a file was written since says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
+// stands: what the stash changed stands in a commit that a branch or a tag leads to, or, with top, in the project now, as after `git
+// stash pop`, in files that were all written after since. That a file has more in it says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
 // and the third the files that git did not know.
-func stands(repo, top, id string, until time.Time) bool {
+func stands(repo, top, id string, until, since time.Time) bool {
 	ask := func(args ...string) string {
 		said, _ := askGit(repo, until, "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return said
@@ -333,8 +348,17 @@ func stands(repo, top, id string, until time.Time) bool {
 			if text, linked := os.Readlink(path); linked == nil {
 				data, err = []byte(text), nil
 			}
+			own, gone := os.Lstat(path)
+			if gone != nil { // the folder tells when
+				own, gone = os.Lstat(filepath.Dir(path))
+			}
+			if top == "" {
+				data, err = nil, fs.ErrNotExist
+			} else if gone == nil && !own.ModTime().After(since) {
+				return false
+			}
 			if strings.Trim(head[3], "0") == "" { // the stash deleted it
-				if err == nil && ask("log", "-1", "--format=%H", "--all", "--not", id+"^1", "--full-history", "--no-renames", "--diff-filter=D", "--", ":(top,literal)"+name) == "" {
+				if (err == nil || top == "") && ask("log", "-1", "--format=%H", "--all", "--not", id+"^1", "--full-history", "--no-renames", "--diff-filter=D", "--", ":(top,literal)"+name) == "" {
 					return false
 				}
 				continue
@@ -350,8 +374,9 @@ func stands(repo, top, id string, until time.Time) bool {
 			}
 			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
 			there := err == nil && (bringsNothing(base, stash, string(data)) || head[2] == head[3] && st != nil && (st.Mode()&0o100 != 0) == (head[1] == "100755")) // chmod alone
-			if index, problem := askGit(top, until, "", "cat-file", "blob", ":"+name); !there && problem == "" && head[2] != head[3] {
-				there = index == stash || bringsNothing(base, stash, index)
+			if top != "" && !there && head[2] != head[3] {
+				index, problem := askGit(top, until, "", "cat-file", "blob", ":"+name)
+				there = problem == "" && (index == stash || bringsNothing(base, stash, index))
 			}
 			for tries, rest := 0, held; !there && tries < 20; tries++ { // the file as it was in the newest commits
 				at := strings.Index(rest, " "+name+"\n")
