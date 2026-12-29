@@ -89,12 +89,12 @@ def _of_matrix(path):
     return base in kept_reports.OUT_FILES or os.path.getsize(path) > 8 << 20 or specmod._ajx_file(path)
 
 
-def not_by_ajx(spec, root):
-    """The files in root, a folder that ajx writes to, that ajx did not write."""
-    return look(spec, only=root)
+def not_by_ajx(spec, root, empty=None):
+    """The files in root, a folder that ajx writes to, that ajx did not write. empty: gets the empty folders of theirs."""
+    return look(spec, only=root, empty=empty)
 
 
-def look(spec, repos=False, only=""):
+def look(spec, repos=False, only="", empty=None):
     """What the copy of the starting files takes, and what can make git start a command. repos: also
     all files of the repositories in it."""
     folder = only or os.path.realpath(spec["task"]["fixture_dir"])
@@ -299,6 +299,10 @@ def look(spec, repos=False, only=""):
         theirs = set()
         def visit(path, name, whole): theirs.add(name[1:])
         among(only, "")
+        for name in marks if empty is not None else ():
+            with suppress(OSError):
+                if not os.listdir(only + name):
+                    empty.append(name[1:])
         return theirs
     marks["."] = kept.state_of(os.stat(folder))
     walk(folder, "", False)

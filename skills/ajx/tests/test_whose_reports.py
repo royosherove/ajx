@@ -123,6 +123,12 @@ class WhoseReportsTests(unittest.TestCase):
                     if fixture:
                         self.assertIn(f"q3.md ({word}", said)
                 laid_out(repo, {"reports/q3.md": "q", "one/data/d.csv": "d"})
+        # The record lists what lies beside the trial for the checks. When the output folder holds the trial folder, no workspace has it.
+        laid_out(repo, {"up/t/trial.toml": "", "up/t/want.txt": "answer", "up/own.txt": "o", "up/runs/a-r1/state.json": "{}",
+                        f"up/{inputfiles.INPUTS_FILE}": '{"recorded_at": "x", "ajx_files": [], "files": {"trial": {"want.txt": "x"}, "fixture": {"up/own.txt": "x"}}}'})
+        (repo / "up/plots").mkdir()
+        leave_out = specmod.fixture_leaves_out({**spec, "path": f"{repo}/up/t/trial.toml", "task": {"fixture_dir": str(repo)}, "trial": {**spec["trial"], "output_dir": f"{repo}/up"}})
+        self.assertEqual((leave_out(f"{repo}/up", ["own.txt", "plots"]), leave_out(f"{repo}/up/t", ["want.txt"])), ([], ["want.txt"]))
         spec = {**spec, "task": {"fixture_dir": str(repo)}, "trial": {**spec["trial"], "output_dir": f"{repo}/one/new"}}
         self.assertNotIn("out/.gitignore", inputfiles._tree(spec, f"{repo}/two", lambda real, info: False)[0])
 

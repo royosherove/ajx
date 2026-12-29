@@ -141,6 +141,15 @@ func TestAFileThatIsThereIsNotGone(t *testing.T) {
 		}
 		laidOut(t, repo, map[string]string{"reports/q3.md": "q", "one/data/d.csv": "d"})
 	}
+	// The record lists what lies beside the trial for the checks. When the output folder holds the trial folder, no workspace has it.
+	laidOut(t, repo, map[string]string{"up/t/trial.toml": "", "up/t/want.txt": "answer", "up/own.txt": "o", "up/runs/a-r1/state.json": "{}", "up/" + InputsFile: `{"recorded_at": "x", "ajx_files": [], "files": {"trial": {"want.txt": "x"}, "fixture": {"up/own.txt": "x"}}}`})
+	if err := os.Mkdir(repo+"/up/plots", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leaveOut := FixtureLeavesOut(M{"path": repo + "/up/t/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": repo + "/up", "workspace_root": top + "/ws"}})
+	if leaveOut(repo+"/up/own.txt") || leaveOut(repo+"/up/plots") || !leaveOut(repo+"/up/t/want.txt") {
+		t.Error("the workspace gets an answer beside the trial, or not what the first attempt had")
+	}
 	sp := M{"path": repo + "/one/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": repo + "/one/new", "workspace_root": top + "/ws"}}
 	if files, _ := inputTree(sp, repo+"/two", func(string) bool { return false }); files["out/.gitignore"] != nil {
 		t.Error("the first file of another trial is a starting file")

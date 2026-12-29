@@ -365,23 +365,28 @@ func broughtFrom(sp M, root string, startedWith func() map[string]bool) map[stri
 	if fixture == "" || !inside(root, Resolve(fixture)) || defaultFolder(sp, root) { // else no workspace has it, and the trial folder is as before
 		return nil
 	}
-	files, moved, theirs, first := map[string]bool{}, movedReports(sp, root), notByAjx(sp, root), startedWith()
+	files, moved, first := map[string]bool{}, movedReports(sp, root), startedWith()
+	theirs, empty := notByAjxAt(sp, root)
 	if !moved && len(theirs) == 0 && !first[inputKey(root)] { // the usual output folder
 		return nil
 	}
 	said, _ := askGit("/", soon(), "", "-C", root, "ls-files", "-z")
 	output, _, _, _, _ := ownFolders(sp)
 	names := strings.Split(strings.TrimSuffix(said, "\x00"), "\x00")
+	trial := Resolve(filepath.Dir(util.S(sp["path"])))
+	had := func(name string) bool { // the record lists the trial folder for the checks: when root holds that folder, no workspace had it
+		return first[inputKey(root+"/"+name)] && !(inside(trial, root) && inside(root+"/"+name, trial))
+	}
 	for _, name := range names {
-		theirs[name] = theirs[name] || first[inputKey(root+"/"+name)]
+		theirs[name] = theirs[name] || had(name)
 	}
 	for name := range theirs {
-		if first[inputKey(root+"/"+name)] {
+		if had(name) {
 			names = append(names, name)
 		}
 	}
 	part := "fixture"
-	if trial := Resolve(filepath.Dir(util.S(sp["path"]))); inside(root, trial) {
+	if inside(root, trial) {
 		part = "trial"
 	}
 	known := root == output && len(first) > 0 && util.MapOr(readInputs(root)["files"])[part] != nil // else too many to be written down: which came later is not known
@@ -392,6 +397,11 @@ func broughtFrom(sp M, root string, startedWith func() map[string]bool) map[stri
 			continue
 		}
 		for ; !files[filepath.Join(root, name)]; name = filepath.Dir(name) {
+			files[filepath.Join(root, name)] = true
+		}
+	}
+	for _, name := range empty { // no answer is in an empty folder, and the first attempt can have had it
+		for ; len(files) > 0 && !files[filepath.Join(root, name)]; name = filepath.Dir(name) {
 			files[filepath.Join(root, name)] = true
 		}
 	}
@@ -418,7 +428,14 @@ func looksLikeAttempt(dir string, own int) bool {
 // notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among). An attempt that was put
 // aside there (runs-first/a-r1), or committed in part, is known by what is in the files.
 func notByAjx(sp M, root string) map[string]bool {
-	files, attempts, order := map[string]bool{}, map[string]bool{".": false}, util.List(util.ReadMap(root + "/matrix-plan.json")["order"])
+	files, _ := notByAjxAt(sp, root)
+	return files
+}
+
+// notByAjxAt gives the empty folders of theirs, too.
+func notByAjxAt(sp M, root string) (files map[string]bool, empty []string) {
+	files = map[string]bool{}
+	attempts, order := map[string]bool{".": false}, util.List(util.ReadMap(root + "/matrix-plan.json")["order"])
 	var ofAttempt func(dir string) bool
 	ofAttempt = func(dir string) bool {
 		is, known := attempts[dir]
@@ -439,7 +456,12 @@ func notByAjx(sp M, root string) map[string]bool {
 			files[name[1:]] = true
 		}
 	})
-	return files
+	for name := range p.marks { // the folders
+		if entries, err := os.ReadDir(root + name); err == nil && len(entries) == 0 && !ofAttempt(name[1:]) {
+			empty = append(empty, name[1:])
+		}
+	}
+	return files, empty
 }
 
 // defaultFolder: root is the ajx-reports folder beside a trial file, or in it. A trial folder can have another name by now.

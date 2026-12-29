@@ -1955,21 +1955,29 @@ def _brought_from(spec, root, started_with):
         return set()
     from . import inputfiles   # they import this module
     from .owncopy import ask_git
-    moved, theirs, first, files, known = _moved_reports(spec, root), _not_by_ajx(spec, root), started_with(), set(), False
+    moved, empty, first, files, known = _moved_reports(spec, root), [], started_with(), set(), False
+    theirs, trial = _not_by_ajx(spec, root, empty), os.path.realpath(Path(spec.get("path") or ".").parent)
     if not moved and not theirs and inputfiles._key(root) not in first:   # the usual output folder
         return files
     if root == _own_folders(spec)[0] and first:   # else too many to be written down: which came later is not known
-        part = "trial" if _inside(root, os.path.realpath(Path(spec.get("path") or ".").parent)) else "fixture"
+        part = "trial" if _inside(root, trial) else "fixture"
         known = isinstance(inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files")).get(part), dict)
     names = [*filter(None, ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0"))]
-    theirs = theirs | {name for name in names if inputfiles._key(f"{root}/{name}") in first}
-    names += [name for name in theirs if inputfiles._key(f"{root}/{name}") in first]
+
+    def had(name):   # the record lists the trial folder for the checks: when root holds that folder, no workspace had it
+        return inputfiles._key(f"{root}/{name}") in first and not (_inside(trial, root) and _inside(f"{root}/{name}", trial))
+    theirs = theirs | set(filter(had, names))
+    names += filter(had, theirs)
     for name in names:
         late = known and inputfiles._key(f"{root}/{name}") not in first and not name.endswith(".toml") and not any(map(inputfiles._never_input, name.split("/")))
         if (moved or name in theirs) and os.path.lexists(f"{root}/{name}") and not late:
             while (at := os.path.join(root, name).rstrip("/")) not in files:
                 files.add(at)
                 name = os.path.dirname(name)
+    for name in empty if files else ():   # no answer is in an empty folder, and the first attempt can have had it
+        while (at := os.path.join(root, name).rstrip("/")) not in files:
+            files.add(at)
+            name = os.path.dirname(name)
     return files
 
 
@@ -2044,9 +2052,9 @@ def in_plan(out, spec, name):
     return name in {f"{c['id']}-r{r}" for c, r in run_plan(spec)}
 
 
-def _not_by_ajx(spec, root):
+def _not_by_ajx(spec, root, empty=None):
     """The files in root, a folder that ajx writes to, that ajx did not write. An attempt that was put aside there
-    (runs-first/a-r1), or committed in part, is known by what is in the files."""
+    (runs-first/a-r1), or committed in part, is known by what is in the files. empty: gets the empty folders of theirs."""
     from . import inputfiles, kept_reports, project_files   # they import this module
     base = os.path.dirname(_plan_in(root).get("trial_file", ""))
     exported = [os.path.realpath(os.path.join(base, file)) for file in inputfiles._texts(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("ajx_files"))]
@@ -2058,7 +2066,11 @@ def _not_by_ajx(spec, root):
         name = os.path.basename(folder)   # the last two: too little is left to tell
         return bool(folder) and (of_attempt(os.path.dirname(folder)) or folder == f"runs/{name}" and is_attempt(f"{root}/{folder}") or ajx_made(f"{root}/{folder}")
                                  or folder == f"runs/{name}" and name in order or folder == f"replaced/{name}" and _REPEAT.search(name) is not None)
-    return {name for name in project_files.not_by_ajx(spec, root)
+    folders = []
+    theirs = project_files.not_by_ajx(spec, root, folders)
+    if empty is not None:
+        empty += [name for name in folders if not of_attempt(name)]
+    return {name for name in theirs
             if not of_attempt(os.path.dirname(name)) and not ajx_made(f"{root}/{name}") and not any(_inside(f"{root}/{name}", own) for own in exported)}
 
 
