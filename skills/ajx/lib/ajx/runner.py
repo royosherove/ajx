@@ -6389,6 +6389,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
                 except OSError:
                     pass
+            else:   # a cleanup can have been given another key
+                with suppress(OSError):
+                    write_json(out / "matrix-plan.json", {**meta, "met": {**inputfiles._dict(meta.get("met")), "given": given.marks_to_keep(spec, out)}})
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         try:

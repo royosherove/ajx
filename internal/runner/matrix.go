@@ -1070,6 +1070,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
 		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+	} else { // a cleanup can have been given another key
+		meta["met"] = util.Copy(util.MapOr(meta["met"]))
+		util.Map(meta["met"])["given"] = marksToKeep(sp, out)
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
 	if err != nil {
 		return meta, err

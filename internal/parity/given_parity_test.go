@@ -236,6 +236,11 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			data, _ := json.Marshal(plan)
 			os.WriteFile(filepath.Join(out, "matrix-plan.json"), data, 0o644)
 		},
+		"a cleanup with it": func(out string) { os.Remove(filepath.Join(out, "runs", "s-r1", "state.json")) },
+		"settings.key too": func(out string) { // to begin anew, with the same key
+			os.RemoveAll(filepath.Join(out, "runs"))
+			os.RemoveAll(filepath.Join(filepath.Dir(out), ".ajx-console"))
+		},
 		"another tool": func(out string) {
 			os.MkdirAll(filepath.Join(out, "runs", "exp-r1"), 0o755)
 			os.WriteFile(filepath.Join(out, "runs", "exp-r1", "state.json"), []byte(`{"given": {"train": {"lr": 0.1, "opt": "adam"}}}`), 0o644)
@@ -247,7 +252,7 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			for _, then := range []string{"go", "py"} {
 				dir := realpath(t.TempDir())
 				log, today := "client key="+key+"\n", other
-				if form == "another tool" {
+				if form == "another tool" || form == "settings.key too" {
 					log, today = "nothing\n", key
 				}
 				os.WriteFile(filepath.Join(dir, "app.log"), []byte(log), 0o644)
@@ -268,22 +273,34 @@ type = "openai-api"
 [[verify]]
 name = "seen"
 run = "cat %[1]s/app.log"
+[[teardown]]
+run = "true"
 [[cells]]
 id = "s"
 harness = "w"
 auth = "k"
 `, dir)), 0o644)
-				call := func(which, key string, args ...string) string {
+				var call func(which, key string, args ...string) string
+				call = func(which, key string, args ...string) string {
 					cmd := exec.Command(goBin, args...)
 					if which == "py" {
 						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
 					}
 					cmd.Dir, cmd.Env = dir, env("OPENAI_API_KEY="+key)
 					out, _ := cmd.CombinedOutput()
+					if yes := regexp.MustCompile("`touch ([^`]+)`").FindStringSubmatch(string(out)); yes != nil { // another key is asked about first
+						os.WriteFile(yes[1], nil, 0o644)
+						return string(out) + call(which, key, args...)
+					}
 					return string(out)
 				}
 				out, stages := filepath.Join(dir, "out"), "prepare,execute,verify,teardown,archive"
-				call(first, key, "run", "trial.toml", "--runs", "s-r1", "--stages", stages)
+				if form == "a cleanup with it" {
+					call(first, other, "run", "trial.toml", "--runs", "s-r1", "--stages", "prepare,execute,verify")
+					call(first, key, "run", "trial.toml", "--runs", "s-r1", "--stages", "teardown")
+				} else {
+					call(first, key, "run", "trial.toml", "--runs", "s-r1", "--stages", stages)
+				}
 				harm(out)
 				said := call(then, today, "doctor", "trial.toml")
 				ran := call(then, today, "run", "trial.toml", "--runs", "s-r2", "--stages", stages)
@@ -292,10 +309,14 @@ auth = "k"
 					t.Fatalf("%s, %s then %s: no checks\n%s\n%s", form, first, then, said, ran)
 				}
 				seen, line := fmt.Sprint(checks[0].(map[string]any)["stdout"]), "ajx cannot read which keys and passwords s-r1 was given"
-				if shown := strings.Contains(said+ran+seen, key); shown != (form == "both") || strings.Contains(said, line) != (form == "both") || strings.Contains(ran, line) != (form == "both") {
+				unknown := form == "both" || form == "settings.key too"
+				if form == "settings.key too" {
+					line = "ajx cannot read which keys and passwords an earlier attempt was given: it was deleted"
+				}
+				if shown := strings.Contains(said+ran+seen, key); shown != (form == "both") || strings.Contains(said, line) != unknown || strings.Contains(ran, line) != unknown {
 					t.Errorf("%s, %s then %s: key shown %v\n%s\n%s\n%s", form, first, then, shown, said, ran, seen)
 				}
-				if kept := form == "both" || form == "another tool"; strings.HasPrefix(seen, "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY") == kept || kept && seen != log {
+				if kept := unknown || form == "another tool"; strings.HasPrefix(seen, "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY") == kept || kept && seen != log {
 					t.Errorf("%s, %s then %s: the check's text is %q", form, first, then, seen)
 				}
 				for _, l := range strings.Split(said, "\n") {

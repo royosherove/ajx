@@ -23,6 +23,7 @@ _HERE = secrets.token_hex(32)   # makes the marks where there is no key: only th
 _NO_KEY = "no key "   # their sign begins so
 _told_older, _told_keyless, _told_beside = [], [], []
 keys = {}         # the sign of each settings.key that this process had: the key
+_in_settings = set()   # values in the settings of an attempt's workspace: the next attempt brings the same ones
 _elsewhere = {}   # state.json of another attempt: (its stamp and how many values were known, what _look found in it, its _tokens)
 # Claude Code gives each of its sessions a new one, for messages on this machine: it would hold back the output of whoever goes on in a new session.
 _EACH_SESSION = "CLAUDE_CODE_MESSAGING_TOKEN"
@@ -109,44 +110,81 @@ def gone(run):
 def _gone_elsewhere(run):
     """gone for the other attempts of this output folder, and for this one before it was prepared again: (the variables, the marks of one
     cannot be read)."""
-    from . import spec as specmod   # it imports this module
+    from . import kept_reports, spec as specmod   # they import this module
     _take_sign_ins()
     run._salt(False)   # keys has today's then
     known, runs = {*_values, *os.environ.values()}, run.run_dir.parent
-    for path in runs.glob("*/state.json"):
-        with contextlib.suppress(OSError, ValueError, RecursionError):   # a damaged one is told elsewhere
-            info = os.stat(path)
+    copies = {runs / f"copy of {path.parent.name}" / "state.json": path for path in Path(kept_reports.place(runs.parent)).glob("runs/*/state.json")}   # an ajx that was killed left them
+    for at, path in {**copies, **{path: path for path in runs.glob("*/state.json")}}.items():
+        with contextlib.suppress(OSError):
+            info, name = os.stat(path), path.parent.name
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
-            if path.parent != run.run_dir and _elsewhere.get(path, ("",))[0] != stamp:
-                theirs = specmod._of_person(runs.parent, run.spec, path.parent.name)
-                state = {} if theirs else read_json(path, {})
-                _elsewhere[path] = stamp, _look(state, known, path.parent), _tokens(state)
+            if name != run.run_dir.name and _elsewhere.get(at, ("",))[0] != stamp:
+                state = {} if at == path and specmod._of_person(runs.parent, run.spec, name) else _state(path)   # a damaged one is told elsewhere
+                _elsewhere[at] = stamp, _look(state, known, runs / name), _tokens(state)
     _look_plan(run, known)
     found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]
     return sorted({name for names, *_ in found for name in names}), any(unread for _, unread, _ in found)
 
 
 def _tokens(state):
-    """They tell the marks of one attempt, and of its tries before, from those of another."""
-    tokens = []
+    """The attempt, its tries before, and each of their marks: with them _unseen tells what another record adds."""
+    seen = []
     while isinstance(state, dict) and state:
         if isinstance(state.get("given"), dict):
-            tokens.append(state.get("run_token"))
+            token = state.get("run_token") or ""
+            seen += [token, *(f"{token} {mark}" for marks in state["given"].values() if isinstance(marks, dict) for mark in marks)]
         state = state.get("given_before")
-    return tokens
+    return seen
+
+
+def _table(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _unseen(record, seen):
+    """The record without the marks that are in seen, None when nothing is left. A state.json can be an older one than the plan."""
+    token = record.get("run_token") or ""
+    left = {sign: new for sign, marks in _table(record.get("given")).items()
+            if (new := {mark: name for mark, name in _table(marks).items() if f"{token} {mark}" not in seen})}
+    before = _unseen(_table(record.get("given_before")), seen) if _table(record.get("given_before")) else None
+    if not left and before is None and token in seen:
+        return None
+    return {**({"attempt": record["attempt"]} if isinstance(record.get("attempt"), str) else {}), "run_token": token, "given": left, **({"given_before": before} if before else {})}
 
 
 def _look_plan(run, known):
-    """_look for the attempts whose marks are only in matrix-plan.json (marks_to_keep) by now."""
+    """_look for the marks that are only in matrix-plan.json (marks_to_keep) by now."""
     runs = run.run_dir.parent
-    here = _tokens(run.state) + [token for path, (*_, tokens) in list(_elsewhere.items()) if path.parent.parent == runs for token in tokens]
+    seen = _tokens(run.state) + [token for path, (*_, tokens) in list(_elsewhere.items()) if path.parent.parent == runs for token in tokens]
     plan, at = runs.parent / "matrix-plan.json", runs / "in the plan" / "state.json"
     with contextlib.suppress(OSError):   # a command can delete it: then what it said holds
         info = os.stat(plan)
-        stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys), len(here)
+        stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys), len(_in_settings), len(seen)
         if _elsewhere.get(at, ("",))[0] != stamp:
-            found = [_look(kept, known, runs / str(kept.get("attempt"))) for kept in _kept(plan) if kept.get("run_token") not in here]
+            found = []
+            for kept in filter(None, (_unseen(kept, seen) for kept in _kept(plan))):
+                folder = runs / kept.get("attempt", "-")
+                if _holds_files(folder) or _readable(kept):   # else it is told once (marks_lost)
+                    found.append(_look(kept, {*known, *_in_settings}, folder))
             _elsewhere[at] = stamp, ({name for names, *_ in found for name in names}, any(unread for _, unread, _ in found), any(keyless for *_, keyless in found)), []
+
+
+def _holds_files(folder):
+    with contextlib.suppress(OSError):
+        return bool(os.listdir(folder))   # a run makes the folders first
+    return False
+
+
+def _readable(record):
+    """A settings.key is there with which one of its marks can be read, or it has none. keys has today's."""
+    given, before = _table(record.get("given")), _table(record.get("given_before"))
+    return any(sign in keys or sign.startswith(_NO_KEY) for sign in given) or bool(before) and _readable(before) or not given
+
+
+def _keys_now(spec):
+    if key := inputfiles.settings_key(Path(spec["path"]).resolve(), False):
+        keys[inputfiles.keyed_digest(key, "key")] = key
 
 
 def _kept(plan):
@@ -157,36 +195,46 @@ def _kept(plan):
 
 def _state(path):
     with contextlib.suppress(OSError, ValueError, RecursionError):
-        state = read_json(path, {})
-        return state if isinstance(state, dict) else {}
+        return _table(read_json(path, {}))
     return {}
 
 
 def marks_to_keep(spec, out):
-    """The marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run."""
+    """The marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run. One without a folder
+    has no name there any more: another attempt can get it. Marks that nobody can read are told before (marks_lost)."""
     from . import spec as specmod   # it imports this module
-    kept, here = [], []
-    for path in sorted((Path(out) / "runs").glob("*/state.json")):
-        state = _state(path)
-        if isinstance(state.get("given"), dict) and not specmod._of_person(out, spec, path.parent.name):
-            kept.append({"attempt": path.parent.name, **{key: state[key] for key in ("run_token", "given", "given_before") if state.get(key) is not None}})
-            here += _tokens(state)
-    return kept + [marks for marks in _kept(Path(out) / "matrix-plan.json") if marks.get("run_token") not in here]
+    _keys_now(spec)
+    kept, seen, tries, runs = [], [], {}, Path(out) / "runs"
+    for path in sorted(runs.glob("*/state.json")):
+        state, name = _state(path), path.parent.name
+        if isinstance(state.get("given"), dict) and not specmod._of_person(out, spec, name):
+            kept.append({"attempt": name, **{key: state[key] for key in ("run_token", "given", "given_before") if state.get(key) is not None}})
+            tries[name] = _tokens(state)
+            seen += tries[name]
+    for marks in _kept(Path(out) / "matrix-plan.json"):
+        name = marks.get("attempt")
+        there = isinstance(name, str) and _holds_files(runs / name) and (name not in tries or (marks.get("run_token") or "") in tries[name])
+        marks = _unseen(marks, seen)
+        if marks and (there or _readable(marks)):
+            kept.append(marks if there else {key: value for key, value in marks.items() if key != "attempt"})
+    return kept
 
 
 def marks_lost(spec):
-    """What a person must know before the first command when an attempt lost its marks, and the plan has none of it; "" else."""
-    from . import project_files, spec as specmod   # they import this module
+    """What a person must know before the first command when nothing can tell what an attempt was given; "" else."""
+    from . import kept_reports, spec as specmod   # they import this module
+    _keys_now(spec)
     out = Path(spec["trial"]["output_dir"])
-    kept, lost = [marks.get("attempt") for marks in _kept(out / "matrix-plan.json")], []
+    kept, lost, why = _kept(out / "matrix-plan.json"), [], "its state.json is gone or damaged"
     for folder in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
-        state = _state(project_files.state_folder(out, folder.name) / "state.json")
-        with contextlib.suppress(OSError):
-            if folder.name not in kept and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and os.listdir(folder):
-                lost.append(folder.name)
+        state = _state(folder / "state.json") or _state(Path(kept_reports.place(out)) / "runs" / folder.name / "state.json")
+        if _holds_files(folder) and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and not any(marks.get("attempt") == folder.name for marks in kept):
+            lost.append(folder.name)
+    if not lost and any(not _readable(marks) and not _holds_files(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
+        lost, why = ["an earlier attempt"], "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
     if not lost:
         return ""
-    return (f"ajx cannot read which keys and passwords {', '.join(lost)} was given: its state.json is gone or damaged. If one of them is missing or another one in this terminal, a log or a file that "
+    return (f"ajx cannot read which keys and passwords {', '.join(lost)} was given: {why}. If one of them is missing or another one in this terminal, a log or a file that "
             "still holds it shows it in what the commands print: look at verify.json, teardown.json and the reports before you share them")
 
 
@@ -206,7 +254,8 @@ def _look(state, known, run_dir=None):
                 known = {*known, *_values}
             for workspace in {str(place) for place in ((state.get("paths") or {}).get("workspace"), (state.get("archived") or {}).get("workspace"), run_dir and run_dir / "workspace") if place}:
                 # a [[setup]] brings the settings of the project, and with them the value: nothing here has it before that
-                known = {*known, *(value for _, values in ClaudeCode().settings_env({}, workspace) for value in values.values())}
+                _in_settings.update(brought := {value for _, values in ClaudeCode().settings_env({}, workspace) for value in values.values()})
+                known = {*known, *brought}
             for sign, marks in (state.get("given") or {}).items():
                 if sign.startswith(_NO_KEY):   # of this process, or nobody can read them
                     keyless = keyless or not sign.endswith(inputfiles.keyed_digest(_HERE, "key"))

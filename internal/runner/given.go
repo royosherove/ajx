@@ -117,7 +117,8 @@ var givenElsewhere = struct {
 	sync.Mutex
 	keys map[string]string
 	runs map[string]givenThere
-}{keys: map[string]string{}, runs: map[string]givenThere{}}
+	sets map[string]bool // values in the settings of an attempt's workspace: the next attempt brings the same ones
+}{keys: map[string]string{}, runs: map[string]givenThere{}, sets: map[string]bool{}}
 
 type givenThere struct {
 	stamp   string   // of its state.json, and how many values were known
@@ -140,21 +141,29 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	}
 	runs := filepath.Dir(r.RunDir)
 	givenElsewhere.Lock()
+	files := map[string]string{}
+	for _, path := range util.GlobIn(spec.KeptFor(filepath.Dir(runs)).Reports(), "runs/*/state.json") { // an ajx that was killed left it
+		files[filepath.Join(runs, "copy of "+filepath.Base(filepath.Dir(path)), "state.json")] = path
+	}
 	for _, path := range util.GlobIn(runs, "*/state.json") {
+		files[path] = path
+	}
+	for at, path := range files {
 		st, err := os.Stat(path)
-		if err != nil || filepath.Dir(path) == r.RunDir {
+		id := filepath.Base(filepath.Dir(path))
+		if err != nil || id == filepath.Base(r.RunDir) {
 			continue
 		}
 		dev, ino := util.FileID(path)
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
-		if givenElsewhere.runs[path].stamp != stamp {
+		if givenElsewhere.runs[at].stamp != stamp {
 			state, found := util.ReadMap(path), givenThere{} // a damaged one is told elsewhere
-			if !spec.OfPerson(filepath.Dir(runs), r.Spec, filepath.Base(filepath.Dir(path))) {
-				found = lookGiven(state, known, filepath.Dir(path))
+			if at != path || !spec.OfPerson(filepath.Dir(runs), r.Spec, id) {
+				found = lookGiven(state, known, filepath.Join(runs, id))
 				found.tokens = tokensOf(state)
 			}
 			found.stamp = stamp
-			givenElsewhere.runs[path] = found
+			givenElsewhere.runs[at] = found
 		}
 	}
 	before := lookGiven(util.MapOr(r.State["given_before"]), known, "")
@@ -167,40 +176,94 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	return slices.Compact(names), unread
 }
 
-// tokensOf tells the marks of one attempt, and of its tries before, from those of another.
-func tokensOf(state M) (tokens []string) {
+// tokensOf are the attempt, its tries before, and each of their marks: with them unseen tells what another record adds.
+func tokensOf(state M) (seen []string) {
 	for ; len(state) > 0; state = util.MapOr(state["given_before"]) {
-		if util.Map(state["given"]) != nil {
-			tokens = append(tokens, util.S(state["run_token"]))
+		token := util.S(state["run_token"])
+		if given := util.Map(state["given"]); given != nil {
+			seen = append(seen, token)
+			for _, marks := range given {
+				for mark := range util.MapOr(marks) {
+					seen = append(seen, token+" "+mark)
+				}
+			}
 		}
 	}
-	return tokens
+	return seen
 }
 
-// lookPlan is lookGiven for the attempts whose marks are only in matrix-plan.json (marksToKeep) by now. The caller holds the lock.
+// unseen is the record without the marks that are in seen, nil when nothing is left. A state.json can be an older one than the plan.
+func unseen(record M, seen []string) M {
+	token, left := util.S(record["run_token"]), M{}
+	for sign, marks := range util.MapOr(record["given"]) {
+		for mark, name := range util.MapOr(marks) {
+			if !slices.Contains(seen, token+" "+mark) {
+				of := util.MapOr(left[sign])
+				of[mark] = name
+				left[sign] = of
+			}
+		}
+	}
+	rest := M{"attempt": record["attempt"], "run_token": token, "given": left}
+	if before := util.MapOr(record["given_before"]); len(before) > 0 {
+		if before = unseen(before, seen); before != nil {
+			delete(before, "attempt")
+			rest["given_before"] = before
+		}
+	}
+	if len(left) == 0 && rest["given_before"] == nil && slices.Contains(seen, token) {
+		return nil
+	}
+	return rest
+}
+
+// lookPlan is lookGiven for the marks that are only in matrix-plan.json (marksToKeep) by now. The caller holds the lock.
 func (r *Run) lookPlan(runs string, known map[string]bool) {
-	here := tokensOf(r.State)
+	seen := tokensOf(r.State)
 	for path, found := range givenElsewhere.runs {
 		if filepath.Dir(filepath.Dir(path)) == runs {
-			here = append(here, found.tokens...)
+			seen = append(seen, found.tokens...)
 		}
 	}
 	plan, at, stamp := filepath.Join(filepath.Dir(runs), "matrix-plan.json"), filepath.Join(runs, "in the plan", "state.json"), ""
 	if st, err := os.Stat(plan); err == nil {
 		dev, ino := util.FileID(plan)
-		stamp = fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys), len(here))
+		stamp = fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys), len(givenElsewhere.sets), len(seen))
 	} // a command can delete it: then what it said holds
 	if stamp == "" || givenElsewhere.runs[at].stamp == stamp {
 		return
 	}
-	all := givenThere{stamp: stamp}
+	all, known := givenThere{stamp: stamp}, maps.Clone(known)
+	maps.Copy(known, givenElsewhere.sets)
 	for _, kept := range keptMarks(plan) {
-		if token := util.S(kept["run_token"]); !slices.Contains(here, token) {
-			found := lookGiven(kept, known, filepath.Join(runs, util.S(kept["attempt"])))
-			all.names, all.unread, all.keyless = append(all.names, found.names...), all.unread || found.unread, all.keyless || found.keyless
+		folder := filepath.Join(runs, util.OrStr(util.S(kept["attempt"]), "-"))
+		if kept = unseen(kept, seen); kept == nil || !holdsFiles(folder) && !readable(kept, givenElsewhere.keys) { // the last is told once (MarksLost)
+			continue
 		}
+		found := lookGiven(kept, known, folder)
+		all.names, all.unread, all.keyless = append(all.names, found.names...), all.unread || found.unread, all.keyless || found.keyless
 	}
 	givenElsewhere.runs[at] = all
+}
+
+// readable: a settings.key is there with which one of its marks can be read, or it has none.
+func readable(record M, keys map[string]string) bool {
+	given := util.MapOr(record["given"])
+	for sign := range given {
+		if keys[sign] != "" || strings.HasPrefix(sign, keyless) {
+			return true
+		}
+	}
+	before := util.MapOr(record["given_before"])
+	return len(before) > 0 && readable(before, keys) || len(given) == 0
+}
+
+// keysNow is givenElsewhere.keys with today's in it.
+func keysNow(sp M) map[string]string {
+	(&Run{Spec: sp, State: M{}}).salt(false)
+	givenElsewhere.Lock()
+	defer givenElsewhere.Unlock()
+	return maps.Clone(givenElsewhere.keys)
 }
 
 func keptMarks(plan string) []M {
@@ -208,8 +271,9 @@ func keptMarks(plan string) []M {
 }
 
 // marksToKeep are the marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run.
+// One without a folder has no name there any more: another attempt can get it. Marks that nobody can read are told before (MarksLost).
 func marksToKeep(sp M, out string) []any {
-	kept, here := []any{}, []string{}
+	kept, seen, keys, tries := []any{}, []string{}, keysNow(sp), map[string][]string{}
 	for _, a := range spec.AllAttempts(out) {
 		if id := filepath.Base(a.Dir); util.Map(a.State["given"]) != nil && !spec.OfPerson(out, sp, id) {
 			marks := M{"attempt": id}
@@ -218,34 +282,51 @@ func marksToKeep(sp M, out string) []any {
 					marks[key] = a.State[key]
 				}
 			}
-			kept, here = append(kept, marks), append(here, tokensOf(a.State)...)
+			tries[id] = tokensOf(a.State)
+			kept, seen = append(kept, marks), append(seen, tries[id]...)
 		}
 	}
 	for _, marks := range keptMarks(filepath.Join(out, "matrix-plan.json")) {
-		if !slices.Contains(here, util.S(marks["run_token"])) {
+		id := util.S(marks["attempt"])
+		there := id != "" && holdsFiles(filepath.Join(out, "runs", id)) && (tries[id] == nil || slices.Contains(tries[id], util.S(marks["run_token"])))
+		if marks = unseen(marks, seen); marks != nil && (there || readable(marks, keys)) {
+			if !there {
+				delete(marks, "attempt")
+			}
 			kept = append(kept, marks)
 		}
 	}
 	return kept
 }
 
-// MarksLost is what a person must know before the first command when an attempt lost its marks, and the plan has none of it; "" else.
+// MarksLost is what a person must know before the first command when nothing can tell what an attempt was given; "" else.
 func MarksLost(sp M) string {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	ids, _ := spec.AttemptsIn(out, sp)
-	kept, lost := keptMarks(filepath.Join(out, "matrix-plan.json")), []string{}
+	kept, lost, keys, why := keptMarks(filepath.Join(out, "matrix-plan.json")), []string{}, keysNow(sp), "its state.json is gone or damaged"
 	for _, id := range ids {
-		state := util.ReadMap(StateOf(out, id))
-		if files, _ := os.ReadDir(filepath.Join(out, "runs", id)); len(files) > 0 && util.Map(state["given"]) == nil && util.Map(state["stages"]) == nil &&
+		state := util.ReadMap(filepath.Join(out, "runs", id, "state.json"))
+		if len(state) == 0 {
+			state = util.ReadMap(filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"))
+		}
+		if holdsFiles(filepath.Join(out, "runs", id)) && util.Map(state["given"]) == nil && util.Map(state["stages"]) == nil &&
 			!slices.ContainsFunc(kept, func(marks M) bool { return marks["attempt"] == id }) {
 			lost = append(lost, id)
 		}
 	}
 	if len(lost) == 0 {
+		why = "it was deleted, and so was the .ajx-console/settings.key that its marks were made with"
+		if slices.ContainsFunc(kept, func(marks M) bool {
+			return !readable(marks, keys) && !holdsFiles(filepath.Join(out, "runs", util.OrStr(util.S(marks["attempt"]), "-")))
+		}) {
+			lost = append(lost, "an earlier attempt")
+		}
+	}
+	if len(lost) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("ajx cannot read which keys and passwords %s was given: its state.json is gone or damaged. If one of them is missing or another one in this terminal, a log or a file that "+
-		"still holds it shows it in what the commands print: look at verify.json, teardown.json and the reports before you share them", strings.Join(lost, ", "))
+	return fmt.Sprintf("ajx cannot read which keys and passwords %s was given: %s. If one of them is missing or another one in this terminal, a log or a file that "+
+		"still holds it shows it in what the commands print: look at verify.json, teardown.json and the reports before you share them", strings.Join(lost, ", "), why)
 }
 
 func (r *Run) lookedElsewhere() (all []givenThere) {
@@ -275,7 +356,7 @@ func lookGiven(state M, known map[string]bool, runDir string) (found givenThere)
 		known = maps.Clone(known)
 		for _, layer := range (&builtin.ClaudeCode{}).SettingsEnv(nil, workspace) {
 			for _, value := range layer.Env {
-				known[value] = true
+				known[value], givenElsewhere.sets[value] = true, true
 			}
 		}
 	}
