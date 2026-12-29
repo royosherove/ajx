@@ -713,9 +713,32 @@
    "held": "volume shop_data"
   },
   {
-   "name": "another attempt met the volume that a worker made: nobody knows whose it is",
+   "name": "another attempt met a volume, and the worker's record does not name it: nobody knows whose it is",
    "volume": false,
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1"
+  },
+  {
+   "name": "the same, and the worker's record names it",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; echo w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "the same, and its name has that of the attempt's workspace",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1-$(basename $PWD)#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1-$(basename $PWD); touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "the same, and the record has only a longer name",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; echo w1-old my-w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [
     "volume w1"
    ],
@@ -734,12 +757,9 @@
   {
    "name": "another attempt met the volume of a worker's stack that was down",
    "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1 up -d; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [
-    "container w1-db-1",
-    "volume w1_data"
-   ],
-   "held": "volume w1_data"
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1 up -d; echo w1_data Created; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
   }
  ]
 }

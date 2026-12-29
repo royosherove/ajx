@@ -235,6 +235,16 @@ def after(run):
         _look(run)
 
 
+def _worker_said(run, name):
+    """The name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's."""
+    said = re.compile(rb"(^|\\[nrt]|[^\w.-])" + re.escape(name.encode()) + rb"([^\w.-]|$)")
+    for file in ("execute.raw.jsonl", "execute.stderr.txt"):
+        with contextlib.suppress(OSError), open(run.run_dir / file, "rb") as lines:
+            if any(map(said.search, lines)):
+                return True
+    return False
+
+
 def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME", "network NAME"]; None when docker gives no answer.
     first: before the first command of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's."""
@@ -328,11 +338,13 @@ def _look(run, first=False):
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
+        by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
+        if by_worker and key in not_its and key not in theirs and not others and (any(home and home in name for home in homes) or _worker_said(run, name)):
+            return   # another attempt began while it was there, and met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
             return
-        by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
             is_theirs = others or project not in busy

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -433,6 +434,19 @@ func (r *Run) heldDocker(names string) M {
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
 }
 
+// workerSaid: the name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's.
+func (r *Run) workerSaid(name string) bool {
+	said := regexp.MustCompile(`(^|\\[nrt]|[^\w.-])` + regexp.QuoteMeta(name) + `([^\w.-]|$)`)
+	return slices.ContainsFunc([]string{"execute.raw.jsonl", "execute.stderr.txt"}, func(file string) bool {
+		f, err := os.Open(filepath.Join(r.RunDir, file))
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		return said.MatchReader(bufio.NewReader(f))
+	})
+}
+
 // dockersOwn: docker has this network by itself.
 func dockersOwn(name string) bool {
 	return slices.Contains([]string{"bridge", "host", "none", "docker_gwbridge", "ingress"}, name)
@@ -591,12 +605,15 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
 			ours[key] = true
 		}
+		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
+		if byWorker && notIts[key] && !theirs[key] && !others && (slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || r.workerSaid(name)) {
+			return // another attempt began while it was there, and met it
+		}
 		// An attempt made it. A volume that was there without a container the person can have used since.
 		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {
 			delete(theirs, key)
 			return
 		}
-		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
 			isTheirs = others || !busy[project]
