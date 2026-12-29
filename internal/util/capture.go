@@ -79,6 +79,7 @@ func (r *recording) end() (int, error) {
 	if len(r.waiting) > 0 {
 		r.drop()
 	}
+	printedAll(r.file)
 	err := r.file.Close()
 	if r.lines > 0 {
 		err = r.err
