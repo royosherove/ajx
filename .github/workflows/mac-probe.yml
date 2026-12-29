@@ -19,7 +19,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The Python files that this touches
-        run: for t in whose_reports fixture_copy attempts_in_runs input_files rerun_inputs console kept project_files; done
+        run: for t in whose_reports fixture_copy attempts_in_runs input_files rerun_inputs console kept project_files; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
       - name: The whole Go suite
         if: ${{ !cancelled() }}
         env:
