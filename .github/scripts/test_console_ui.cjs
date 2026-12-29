@@ -186,7 +186,7 @@ test("Run again names each agent it starts, and those it leaves", () => {
   assert.doesNotMatch(press(s, "Run again in a fresh folder"), /not confirmed/);
   s.runs[0].teardown = "failed";
   assert.match(press(s, "Run again in a fresh folder"), /The cleanup of a-r1 is not confirmed, and this does not do it/);
-  s.output.run_again.later = "Later, the next Resume also starts 1 agent (b-r3).";
+  s.output.run_again.later = "Later, the next `Resume` also starts 1 agent (b-r3).";
   assert.match(press(s, "Run again here"), /Later, the next Resume also starts 1 agent \(b-r3\)\./);
   assert.match(ui.runAgainBox(s).textContent, /starts 1 agent \(a-r4\)\. Later, the next Resume also starts 1 agent \(b-r3\)\. In a fresh folder/);
   assert.doesNotMatch(press(s, "Run again in a fresh folder"), /Later/);

@@ -471,7 +471,7 @@
   const toStart = (s) => s.output.to_start || s.output.unstarted || [];
   // The same, once the run that works now is stopped.
   const afterStop = (s) => s.runs.filter((r) => r.planned && r.after_stop).map((r) => r.id);
-  const againLater = (s) => (s.output.run_again || {}).later || "";
+  const againLater = (s) => ((s.output.run_again || {}).later || "").replace(/`/g, "");
   const againIds = (s, where) => (s.output.run_again || {})[where] || [];
   // Attempts whose worker ended, or was cut, before the report was written: a start finishes that.
   const owedReports = (s) => (s.runs || []).filter((r) => r.planned && r.started && !r.complete && !r.to_start && !r.never_ran).map((r) => r.id);
