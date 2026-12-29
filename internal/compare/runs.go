@@ -281,21 +281,41 @@ func reference(name string) (repository, tag, digest string) {
 	return repository, tag, digest
 }
 
-// versions compares the harness versions of the two sides when some attempt recorded only a part of its own.
+// versions compares the harness versions of the two sides when some attempt
+// recorded only a part of its own: agent by agent, unless the agents differ.
 func versions(before, after []Run) sameness {
-	whole := func(runs []Run) (out []string) {
+	harness := func(r Run) string { return r.Harness }
+	if !sameShares(tally(before, harness), tally(after, harness), len(before), len(after)) {
+		harness = func(Run) string { return "" }
+	}
+	whole := func(runs []Run) map[string][]string {
+		out := map[string][]string{}
 		for _, r := range runs {
 			if r.HarnessVersion != "" && !r.VersionInPart() {
-				out = append(out, r.HarnessVersion)
+				out[harness(r)] = append(out[harness(r)], r.HarnessVersion)
 			}
 		}
 		return out
 	}
 	b, a := whole(before), whole(after)
-	if len(b) > 0 && len(a) > 0 && !slices.ContainsFunc(b, func(v string) bool { return slices.Contains(a, v) }) {
-		return other // what is whole says it; the rest could only be alike if both sides had changed places meanwhile
+	for name := range b {
+		if len(a[name]) > 0 && !slices.ContainsFunc(b[name], func(v string) bool { return slices.Contains(a[name], v) }) {
+			return other // what is whole says it; the rest could only be alike if both sides had changed places meanwhile
+		}
 	}
-	return alikeAs(before, after, func(r Run) string { return r.HarnessVersion }, sameVersion)
+	key := func(r Run) string {
+		return strings.Join([]string{r.Harness, r.HarnessVersion, r.Image, r.imageRan}, "\x00")
+	}
+	return alikeAs(before, after, key, func(b, a Run) sameness {
+		if harness(b) != harness(a) {
+			return other
+		}
+		how := sameVersion(b, a)
+		if how == mayBeSame && b.Image != notSet && sameImage(b, a) == same {
+			return same // the same image has the same one
+		}
+		return how
+	})
 }
 
 // sameVersion compares what two attempts recorded of the agent's version. ajx
@@ -334,7 +354,7 @@ func (r Run) VersionInPart() bool {
 	return strings.HasPrefix(r.HarnessVersion, "s:") && util.VersionInPart(r.HarnessVersion[2:])
 }
 
-// VersionNumbers are the numbers of the harness versions of a side. Not the
+// VersionNumbers are the agents of a side, each with the number of its version. Not the
 // text: beside a partial version, a whole one of an older ajx can hold the value.
 func VersionNumbers(runs []Run) string {
 	out := []string{}
@@ -343,7 +363,7 @@ func VersionNumbers(runs []Run) string {
 		if strings.HasPrefix(r.HarnessVersion, "s:") {
 			number, _ = versionNumber(r.HarnessVersion[2:])
 		}
-		out = append(out, util.OrStr(number, "no number"))
+		out = append(out, Label(r.Harness)+" "+util.OrStr(number, "without a number"))
 	}
 	slices.Sort(out)
 	return strings.Join(slices.Compact(out), ", ")

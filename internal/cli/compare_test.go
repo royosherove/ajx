@@ -1355,7 +1355,7 @@ func TestCompareCannotTellAVersionThatIsKeptInPart(t *testing.T) {
 	doc := compareJSON(t, 0, before, after)
 	told := strings.Join(util.Strings(doc["warnings"]), "\n")
 	if fair, there := doc["fair"]; !there || fair != nil || len(util.List(doc["differences"])) > 0 || !slices.Contains(util.Strings(doc["not_checked"]), "harness version") ||
-		!strings.Contains(told, "ajx cannot tell whether the harness version was the same") || !strings.Contains(told, "Before: 2.1.400. After: 2.1.400.") {
+		!strings.Contains(told, "ajx cannot tell whether the harness version was the same") || !strings.Contains(told, "Before: codex 2.1.400. After: codex 2.1.400.") {
 		t.Errorf("fair %v, %v, %v\n%s", doc["fair"], doc["differences"], doc["not_checked"], told)
 	}
 	_, text, _ := run(t, "compare", before, after)

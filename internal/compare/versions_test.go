@@ -1,6 +1,9 @@
 package compare
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // What is not kept of a version is never a difference, and never the same.
 func TestHarnessVersionsOfSeveralAttempts(t *testing.T) {
@@ -31,11 +34,26 @@ func TestHarnessVersionsOfSeveralAttempts(t *testing.T) {
 		{"a hidden part beside another build", []string{"<redacted> build 7"}, []string{"<redacted> build 8"}, "differ"},
 		{"hidden in one alone", []string{"for me-too build 7"}, []string{"for <redacted> build 7"}, "unchecked"},
 		{"hidden in one alone, another build", []string{"for me-too build 7"}, []string{"for <redacted> build 8"}, "differ"},
+		{"two agents, each whole on another side", []string{"c|" + whole, "x|0.130.0 (the rest is not kept)"}, []string{"c|" + held, "x|codex-cli 0.130.0"}, "unchecked"},
+		{"one of two agents changed", []string{"c|" + whole, "k|" + none}, []string{"c|2.1.401 (Claude Code)", "k|" + none}, "differ"},
+		{"one of two agents changed, in part", []string{"c|" + held, "k|0.1"}, []string{"c|2.1.401 (the rest is not kept)", "k|0.1"}, "differ"},
+		{"one image", []string{whole + "@a"}, []string{held + "@a"}, "equal"},
+		{"one image, another number", []string{whole + "@a"}, []string{"2.1.401 (the rest is not kept)@a"}, "differ"},
+		{"two images", []string{whole + "@a"}, []string{held + "@b"}, "unchecked"},
+		{"one image, and an attempt outside of it", []string{whole + "@a", whole}, []string{whole + "@a", held}, "unchecked"},
 		{"not recorded", []string{""}, []string{held}, "differ"},
 	} {
 		runs := func(versions []string) (out []Run) {
-			for _, v := range versions {
-				out = append(out, Run{HarnessVersion: condition(v)})
+			for _, v := range versions { // "agent|version@image": the agent and the image can be left out
+				r := Run{Image: notSet}
+				if agent, rest, ok := strings.Cut(v, "|"); ok {
+					r.Harness, v = "s:"+agent, rest
+				}
+				if version, image, ok := strings.Cut(v, "@"); ok {
+					r.Image, v = "s:"+full(image), version
+				}
+				r.HarnessVersion = condition(v)
+				out = append(out, r)
 			}
 			return out
 		}
