@@ -27,8 +27,8 @@ import (
 // onlyHere makes the marks where there is no key: only this process can read them again.
 var onlyHere = rand.Text()
 
-// noKey begins their sign.
-const noKey = "no key "
+// keyless begins their sign.
+const keyless = "no key "
 
 var toldOlder, toldKeyless sync.Once
 
@@ -36,7 +36,7 @@ var toldOlder, toldKeyless sync.Once
 func (r *Run) marks(create bool) (mark func(string) string, sign string) {
 	salt, sign := r.salt(create)
 	if sign == "" {
-		salt, sign = onlyHere, noKey+spec.KeyedDigest(onlyHere, "key")
+		salt, sign = onlyHere, keyless+spec.KeyedDigest(onlyHere, "key")
 	}
 	return func(value string) string { return spec.KeyedDigest(salt, value)[:16] }, sign
 }
@@ -178,7 +178,7 @@ func lookGiven(state M, known map[string]bool) (found givenThere) {
 		}
 	}
 	for sign, marks := range util.MapOr(state["given"]) {
-		if strings.HasPrefix(sign, noKey) { // of this process, or nobody can read them
+		if strings.HasPrefix(sign, keyless) { // of this process, or nobody can read them
 			found.keyless = found.keyless || !strings.HasSuffix(sign, spec.KeyedDigest(onlyHere, "key"))
 			continue
 		}
