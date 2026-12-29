@@ -334,9 +334,19 @@ func (r Run) VersionInPart() bool {
 	return strings.HasPrefix(r.HarnessVersion, "s:") && util.VersionInPart(r.HarnessVersion[2:])
 }
 
-// Versions are the harness versions that the attempts of a side recorded.
-func Versions(runs []Run) []string {
-	return shown(tally(runs, func(r Run) string { return r.HarnessVersion }), len(runs), false)
+// VersionNumbers are the numbers of the harness versions of a side. Not the
+// text: beside a partial version, a whole one of an older ajx can hold the value.
+func VersionNumbers(runs []Run) string {
+	out := []string{}
+	for _, r := range runs {
+		number := ""
+		if strings.HasPrefix(r.HarnessVersion, "s:") {
+			number, _ = versionNumber(r.HarnessVersion[2:])
+		}
+		out = append(out, util.OrStr(number, "no number"))
+	}
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), ", ")
 }
 
 // versionNumber is the number in a recorded version, "" for none; not known when what is not kept can be it.

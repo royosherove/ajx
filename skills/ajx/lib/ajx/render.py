@@ -1141,9 +1141,10 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
-    if len(rows) > 1 and any(given.version_in_part(r["harness_version"]) for r in rows):
+    agents = [r["harness"] for r in rows]
+    if any(given.version_in_part(r["harness_version"]) and agents.count(r["harness"]) > 1 for r in rows):
         consistency["harness_versions_note"] = ("For some run only a part of the harness version is on record, as ajx holds back what could be a key or password. "
-                                                "Two runs with the same number can have had two versions, and a version without a number can be any of them.")
+                                                "ajx cannot tell whether runs with the same number, or one without a number, had the same version.")
     sharing = {c["id"] for c in spec.get("cells") or [] if specmod.shares_home(spec, c)}
     if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
         consistency["shared_home"] = specmod.SHARED_HOME_RESULT

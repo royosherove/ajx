@@ -525,7 +525,7 @@ compared is in `not_checked[]`, and `fair` is then `null`, never `true`. Two do 
 because your own agent settings are never fully compared, and the `harness version` inside an image, when the image is the same.
 ajx keeps only the number of an agent's version, or nothing of it, while a key or sign-in of an earlier attempt is missing or was renewed
 (`2.1.400 (the rest is not kept)`, `not kept: ...`). Another number is another version (`fair` is `false`). The same number, or none, does not
-tell: then `harness version` is in `not_checked[]`, `fair` is `null`, and `warnings[]` shows what each side recorded. `matrix.md` and
+tell: then `harness version` is in `not_checked[]`, `fair` is `null`, and `warnings[]` shows the numbers that each side recorded. `matrix.md` and
 `index.html` say it as `harness_versions_note`.
 The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
