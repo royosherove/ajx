@@ -203,7 +203,7 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 		for _, args := range [][]string{{"validate"}, {"run", "--dry-run"}} {
 			for _, argv := range [][]string{{goBin}, {python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}} {
 				cmd := exec.Command(argv[0], append(append(argv[1:], args[0], filepath.Join(dir, "trial.toml")), args[1:]...)...)
-				cmd.Env = append(env(), "HOME="+dir+"/home", "PATH="+dir+"/bin:"+os.Getenv("PATH"))
+				cmd.Env = append(env(), "HOME="+dir+"/home", "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
 				if c.key != "" {
 					cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY="+c.key)
 				}
