@@ -48,7 +48,7 @@ func ofPerson(out string, sp M, id string) bool {
 		if name == ".gitignore" {
 			return util.IgnoreMarked(dir)
 		}
-		return archives.MatchString(name) || begins.MatchString(name) || noNote.MatchString(name) || holdsSignIns.MatchString("/"+name) || strings.HasSuffix(name, ".process.json")
+		return archives.MatchString(name) || takesAway.MatchString(name) || begins.MatchString(name) || noNote.MatchString(name) || holdsSignIns.MatchString("/"+name) || strings.HasSuffix(name, ".process.json")
 	}) && !slices.Contains(ReportsLeft(out), id) && !slices.Contains(util.List(util.ReadMap(out + "/matrix-plan.json")["order"]), any(id)) && !InPlan(out, sp, id)
 }
 

@@ -1886,7 +1886,7 @@ def _of_person(out, spec, name):
     def left(one):
         if one == ".gitignore":
             return ignore_marked(folder)
-        return (_ARCHIVES.fullmatch(one) or project_files.BEGINS.fullmatch(one) or project_files.NO_NOTE.match(one)
+        return (_ARCHIVES.fullmatch(one) or project_files.TAKES_AWAY.fullmatch(one) or project_files.BEGINS.fullmatch(one) or project_files.NO_NOTE.match(one)
                 or kept_reports.HOLDS_SIGN_INS.fullmatch(one) or one.endswith(".process.json"))
     return bool(names) and not any(map(left, names)) and name not in kept_reports.left(out) and name not in (_plan_of(out).get("order") or ()) and not in_plan(out, spec, name)
 
