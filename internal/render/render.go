@@ -1920,6 +1920,16 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if o.ChangedSince != "" {
 		consistency["changed_since_these_runs"] = o.ChangedSince
 	}
+	agents := map[string]int{}
+	for _, r := range rows {
+		agents[pyfmt.Str(r["harness"])]++
+	}
+	if slices.ContainsFunc(rows, func(r M) bool {
+		return util.VersionInPart(util.S(r["harness_version"])) && agents[pyfmt.Str(r["harness"])] > 1
+	}) {
+		consistency["harness_versions_note"] = "For some run only a part of the harness version is on record, as ajx holds back what could be a key or password. " +
+			"ajx cannot tell whether runs with the same number, or one without a number, had the same version."
+	}
 	sharing := 0
 	for _, c := range util.Maps(sp["cells"]) {
 		if spec.SharesHome(sp, c) {

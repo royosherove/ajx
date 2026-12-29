@@ -302,6 +302,11 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			unsure = append(unsure, compare.Image)
 			warnings = append(warnings, "ajx cannot tell whether the image was the same: for some attempt only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
 		}
+		if slices.Contains(unchecked, compare.HarnessVersion) && slices.ContainsFunc(all, compare.Run.VersionInPart) {
+			unsure = append(unsure, compare.HarnessVersion)
+			warnings = append(warnings, "ajx cannot tell whether the harness version was the same: for some attempt only a part of it is on record, as ajx holds back what could be a key or password. "+
+				"Before: "+cut(compare.VersionNumbers(plain["before"]), compareBehaviorMax)+". After: "+cut(compare.VersionNumbers(plain["after"]), compareBehaviorMax)+".")
+		}
 		clean := func(names []string) (out []string) { // a cell's key is a word of the trial file
 			for _, name := range names {
 				out = append(out, cut(name, resultsTitleMax))
@@ -335,7 +340,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	doc["fair"], doc["differences"], doc["not_checked"] = len(differences) == 0, differences, strs(unchecked)
 	open := slices.ContainsFunc(unchecked, func(what string) bool {
 		// your own agent settings are never compared, and these folders are a part of them that ajx looks at where it can
-		return what != spec.OwnFolders && !(what == compare.HarnessVersion && slices.Contains(same, compare.Image))
+		return what != spec.OwnFolders && !(what == compare.HarnessVersion && slices.Contains(same, compare.Image) && !slices.Contains(unsure, what))
 	})
 	if len(differences) == 0 && (open || len(sides["before"]) == 0 || len(sides["after"]) == 0) {
 		doc["fair"] = nil

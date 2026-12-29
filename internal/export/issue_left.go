@@ -69,6 +69,9 @@ var (
 	withSignRe   = whole(`[A-Z][a-z]{3,}[:;,][0-9]{2,4}`)                                                           // Welcome:123
 	oddSignRe    = regexp.MustCompile(`[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\z|^![a-z]{5,}\z`) // silver#river, letmein!
 	signFirstRe  = atStart(`[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\z`)                                          // '!letmein', 'letmein?'
+	// What can hang in front of a word and is no part of it: the n of \n, the p of -pV, the 0A of %0A, the 32m of [32mV.
+	hangsRe      = regexp.MustCompile(`[^A-Za-z0-9 \t\n](?:[A-Za-z]|[A-Za-z0-9]*[0-9][A-Za-z0-9]*)\z`)
+	newWordRe    = atStart(`[a-z][A-Z]`) // 'V' and then 'Error: refused', with no line end between
 	leftFenceRe  = regexp.MustCompile("^`{3,}")
 	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
 	nameLikeRe   = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
@@ -338,7 +341,7 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 			}
 			var lines []any
 			for _, m := range regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(word), " ", "[ \t\n]+")).FindAllStringIndex(line[body:], -1) {
-				if n := int64(1 + strings.Count(text[:body+m[0]], "\n")); !letterAt(line, body+m[0]-1) && !letterAt(line, body+m[1]) && !slices.Contains(lines, any(n)) {
+				if n := int64(1 + strings.Count(text[:body+m[0]], "\n")); standsThere(line, body+m[0], body+m[1]) && !slices.Contains(lines, any(n)) {
 					lines = append(lines, n)
 				}
 			}
@@ -378,6 +381,17 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 		return cmp.Or(cmp.Compare(a.crowd, b.crowd), cmp.Compare(stems[stem(a)], stems[stem(b)]), cmp.Compare(b.score, a.score))
 	})
 	return found
+}
+
+// standsThere: a hidden word is whole there and no piece of another one, as art
+// in start and postgres in postgresql are: no letter goes on behind it but a new
+// word's capital, and what touches it in front is no word, or it is too long to
+// stand in one by chance.
+func standsThere(text string, start, end int) bool {
+	if letterAt(text, end) && !newWordRe.MatchString(text[end-1:]) {
+		return false
+	}
+	return utf8.RuneCountInString(text[start:end]) >= 8 || !letterAt(text, start-1) || hangsRe.MatchString(text[backward(text, start, 9):start])
 }
 
 func letterAt(text string, at int) bool {

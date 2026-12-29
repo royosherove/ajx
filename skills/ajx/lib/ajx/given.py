@@ -388,6 +388,11 @@ def program_version(run, text, before=None):
     return why
 
 
+def version_in_part(text):
+    """The record of a version holds only a part of what the program said, so it does not tell two builds apart."""
+    return isinstance(text, str) and (text.startswith("not kept: ") or text.endswith(" (the rest is not kept)") or known_values.REDACTED in text)
+
+
 def _tell(run, why, more):
     if run.run_id and not getattr(run, "_told_gone", False):
         run._told_gone = True

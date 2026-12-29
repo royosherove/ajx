@@ -17,7 +17,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui, spec as specmod
+from . import __version__, envcheck, evidence, given, inputfiles, known_values, mdlite, older, plugins, report_ui, spec as specmod
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
@@ -1141,6 +1141,10 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
+    agents = [r["harness"] for r in rows]
+    if any(given.version_in_part(r["harness_version"]) and agents.count(r["harness"]) > 1 for r in rows):
+        consistency["harness_versions_note"] = ("For some run only a part of the harness version is on record, as ajx holds back what could be a key or password. "
+                                                "ajx cannot tell whether runs with the same number, or one without a number, had the same version.")
     sharing = {c["id"] for c in spec.get("cells") or [] if specmod.shares_home(spec, c)}
     if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
         consistency["shared_home"] = specmod.SHARED_HOME_RESULT
