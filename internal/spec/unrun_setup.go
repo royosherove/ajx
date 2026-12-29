@@ -30,9 +30,9 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
-	beforeKey     = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|;).*`)                                        // comments; not --, which begins an option too
-	noKey         = regexp.MustCompile(`^(?:(?i:\d+|true|false|null|none|string|str)|[A-Z][A-Z0-9_]*)$`) // the last is the next name of a list
-	someName      = regexp.MustCompile(`\w+`)
+	onlySample    = regexp.MustCompile(`(?i)(?:^|[/._-])(?:example|sample)(?:[._-][^/]*)?$|(?:^|/)\.env\.(?:[^/]*[._-])?(?:template|tpl|tmpl|dist)(?:\.[^/]*)?$`) // for a key: template.yaml and config.default.js are read for real
+	onlySetting   = regexp.MustCompile(`(?i)\.(?:env|ya?ml|json[c5]?|toml|ini|cfg|conf|config|properties|xml|example|sample)$|(?:^|/)\.env(?:\.[^/]*)?$`)         // only of these the name says that it is a sample or for tests
+	testName      = regexp.MustCompile(`[._-](?:test|spec)(\.\w+)$`)
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
@@ -954,14 +954,10 @@ func OwnKeys(root string) (names []string) {
 	return names
 }
 
-// givesKey: NAME=v, "NAME": "v", ${NAME:-v}, ("NAME", "v"), NAME || "v", name: NAME and value: v, ENV NAME v, set -x NAME v.
-// shortcut: it knows these usual forms, not each language; ask for any file with the name when a hunt finds one more.
-const givesKey = `(?m)(?:(?:^|[^\w$])NAME["'\])]*[ \t]*(?::=|:-|\?\?=?|\?=|\|\|=?|=|or[ \t])|\{NAME-|(?:^[ \t-]*|[{,][ \t]*)["']?NAME["']?[ \t]*:|(?:^|[^\w$])NAME["']?[\s,/]*["']?value["']?[ \t]*[:=]|(?:get|getenv|setdefault|fetch|env)\(\s*["']NAME["']\s*,\s*|^[ \t]*(?:ENV|setenv|set(?:[ \t]+-\w+)+)[ \t]+NAME[ \t])[ \t]*QUOTE(?:\$\{\w+:?-)?` +
-	"([^\\s\"'$`{}()<>\\[\\]?+,;=|&-][^\\s\"'},]*|OTHER)"
-
-// KeysInFiles: which of these variables a file of the project, or one beside the trial, gives a value (sets), and which one has by its name
-// (named), tests and scripts too. No prose, no sample, no trial file, no reports.
-func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) {
+// KeysInFiles: which of these variables a file of the project, or one beside the trial, has by the name, whatever it does with it: no list of
+// the ways to give a value is ever whole. Also openai_api_key and openai.api-key, from which libraries make the name. Tests and scripts too. No
+// prose, no sample, no trial file, no reports.
+func KeysInFiles(sp M, workspace string, names []string) (named []string) {
 	past := []string{util.S(util.Get(sp, "trial", "output_dir")), util.S(util.Get(sp, "trial", "workspace_root"))}
 	for _, root := range []string{workspace, util.S(util.Get(sp, "task", "fixture_dir")), filepath.Dir(Resolve(util.S(sp["path"])))} {
 		if root == "" || slices.Contains(past[2:], root) {
@@ -970,30 +966,24 @@ func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) 
 		files := smallFiles(root, past...)
 		past = append(past, root) // what lies below another one is read there
 		for rel := range files {
-			code, text := realThings().Code.MatchString(rel), textOf(root, rel)
-			if !code && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
+			text := textOf(root, rel)
+			setting, name := onlySetting.MatchString(rel), rel
+			if !setting { // a script is run whatever it is called, in any language
+				name = testName.ReplaceAllString(filepath.Base(rel), "$1")
+			}
+			if !realThings().Code.MatchString(rel) && realThings().Aside.MatchString(name) || setting && onlySample.MatchString(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
 				continue
 			}
-			words := someName.FindAllString(text, -1)
+			folded := strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToLower(text)) // a quick look first
 			for _, name := range names {
-				if !slices.Contains(words, name) {
-					continue
-				}
-				named = append(named, name)
-				quote, other := `(?:["'][ \t]*)?`, "|\\$\\(|`"
-				if code { // only a text in quotes
-					quote, other = `["'][ \t]*`, ""
-				}
-				gives := regexp.MustCompile(strings.NewReplacer("NAME", name, "QUOTE", quote, "|OTHER", other).Replace(givesKey))
-				for _, found := range gives.FindAllStringSubmatch(beforeKey.ReplaceAllString(text, ""), -1) {
-					if !realThings().Aside.MatchString(rel) && !noKey.MatchString(found[1]) {
-						sets = append(sets, name)
-					}
+				if !slices.Contains(named, name) && strings.Contains(folded, strings.ToLower(name)) &&
+					regexp.MustCompile(`(?i)(?:^|[^_])`+strings.ReplaceAll(name, "_", "[._-]")+`\b`).MatchString(text) { // what goes before can be \n, -e or -D
+					named = append(named, name)
 				}
 			}
 		}
 	}
-	return sets, named
+	return named
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

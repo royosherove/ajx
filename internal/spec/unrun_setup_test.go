@@ -281,12 +281,12 @@ func TestWhatRunsAsThePersonIsNamed(t *testing.T) {
 	}
 }
 
-// The ways in which a file gives an agent's key a value, and those in which it only speaks of it. test_other_shell.py reads the same cases.
+// Files that have the name of an agent's key, whatever they do with it, and those that have not or do not count. test_other_shell.py reads the same cases.
 func TestKeysInFiles(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/agent_keys.json")
 	var cases []struct {
 		File, Text string
-		Gives      bool
+		Names      bool
 	}
 	if err != nil || json.Unmarshal(data, &cases) != nil || len(cases) < 20 {
 		t.Fatal(err, len(cases))
@@ -296,8 +296,8 @@ func TestKeysInFiles(t *testing.T) {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, "p", c.File)), 0o755)
 		os.WriteFile(filepath.Join(dir, "p", c.File), []byte(c.Text), 0o644)
 		sp := M{"path": filepath.Join(dir, "trial.toml"), "task": M{"fixture_dir": filepath.Join(dir, "p")}, "trial": M{"output_dir": filepath.Join(dir, "out"), "workspace_root": filepath.Join(dir, "ws")}}
-		if sets, _ := KeysInFiles(sp, filepath.Join(dir, "p"), []string{"OPENAI_API_KEY"}); len(sets) > 0 != c.Gives {
-			t.Errorf("%s %q: %v, want %v", c.File, c.Text, sets, c.Gives)
+		if named := KeysInFiles(sp, filepath.Join(dir, "p"), []string{"OPENAI_API_KEY"}); len(named) > 0 != c.Names {
+			t.Errorf("%s %q: %v, want %v", c.File, c.Text, named, c.Names)
 		}
 	}
 }

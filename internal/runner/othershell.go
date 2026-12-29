@@ -149,13 +149,9 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 	found = map[string]string{}
 	home, keys := plugin.AgentsOwn(r.Spec)
 	anew, job := slices.Concat(terminals().anew, home), strings.Fields(terminals().Job)
-	inFiles := sync.OnceValues(func() (sets, named []string) {
+	inFiles := sync.OnceValue(func() []string { // a missing key leads on where a file has another one, a renewed one where a script reads it
 		return spec.KeysInFiles(r.Spec, r.workspaceNow(), append(plugin.AgentKeys(), keys...))
 	})
-	leads := func(name string, set bool) bool { // a missing key leads on where a file has another one, a renewed one where a script reads it
-		sets, named := inFiles()
-		return slices.Contains(sets, name) || set && slices.Contains(named, name)
-	}
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
@@ -163,7 +159,7 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 			continue
 		} else if then == "" && saved["type_names"] == nil && auth != nil && cloudauth.Matches(name, auth.Unset()) {
 			continue // an older ajx kept no mark of what the sign-in type keeps from the agent, and gave it to no command
-		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !leads(name, set)) {
+		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !slices.Contains(inFiles(), name)) {
 			continue // a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
 		} else if itsOwn := terminalSets(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {

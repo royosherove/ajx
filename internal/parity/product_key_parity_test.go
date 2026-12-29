@@ -222,3 +222,82 @@ func TestParityTheKeyOfTheCommandsIsSaidOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestParityAnOwedCleanupAsksForTheProductsKey: beside claude-subscription the cleanup gets the key too. Gone later, it holds the cleanup when a
+// file of the project has its name, for that can lead to another account; else, and for an older ajx's attempt, nothing is asked.
+func TestParityAnOwedCleanupAsksForTheProductsKey(t *testing.T) {
+	const says = "ANTHROPIC_API_KEY is not set, and was when this attempt began"
+	for _, c := range []struct {
+		name, code string
+		older      bool // begun by an ajx that kept no mark of it
+		asks       bool
+	}{
+		{name: "a file has its name", code: `key = os.getenv("ANTHROPIC_API_KEY", default="v")`, asks: true},
+		{name: "no file has it", code: "key = 1"},
+		{name: "a file has its name, begun by an older ajx", code: `key = os.getenv("ANTHROPIC_API_KEY", default="v")`, older: true},
+	} {
+		for _, which := range []string{"py", "go"} {
+			t.Run(which+" "+c.name, func(t *testing.T) {
+				t.Parallel()
+				dir, away := realpath(t.TempDir()), realpath(t.TempDir())
+				at := func(name string) string { return filepath.Join(dir, name) }
+				standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, text := range map[string]string{"task-prompt.md": "Make made.txt\n", "p/app.py": c.code + "\n", "p/clean.sh": "echo cleaned >> \"" + away + "/cleaned\"\n",
+					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + away + "/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\nfixture_dir = \"p\"\n" +
+						"[reporter]\nharness = \"claude-code\"\nauth = \"claude-subscription\"\n[[verify]]\nname = \"v\"\nrun = \"test -f made.txt\"\n[[teardown]]\nrun = \"sh clean.sh\"\n" +
+						"[[cells]]\nid = \"c\"\nharness = \"claude-code\"\nauth = \"claude-subscription\"\n"} {
+					_ = os.MkdirAll(filepath.Dir(at(name)), 0o755)
+					if err := os.WriteFile(at(name), []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_ = os.Mkdir(filepath.Join(away, "bin"), 0o755)
+				_ = os.Mkdir(filepath.Join(away, "home"), 0o700)
+				if err := os.WriteFile(filepath.Join(away, "bin", "claude"), standin, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				ajx := func(key bool, args ...string) (int, string) {
+					argv := []string{goBin}
+					if which == "py" {
+						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+					}
+					cmd := exec.Command(argv[0], append(append(argv[1:], "run", at("trial.toml")), args...)...)
+					cmd.Env = append(env(), "HOME="+filepath.Join(away, "home"), "PATH="+filepath.Join(away, "bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+filepath.Join(away, "rec"))
+					if key {
+						cmd.Env = append(cmd.Env, "ANTHROPIC_API_KEY=made-up-value")
+					}
+					out, _ := cmd.CombinedOutput()
+					return cmd.ProcessState.ExitCode(), string(out)
+				}
+				if code, out := ajx(true, "--stages", "prepare,execute"); code != 0 {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+				if c.older {
+					state := at("ajx-reports/p/t/runs/c-r1/state.json")
+					record := readJSON(state)
+					marks := record["shell_values"].(map[string]any)
+					delete(marks, "type_names")
+					delete(marks["values"].(map[string]any), "ANTHROPIC_API_KEY")
+					text, _ := json.Marshal(record)
+					if err := os.WriteFile(state, text, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				code, out := ajx(false)
+				_, err = os.Stat(filepath.Join(away, "cleaned"))
+				if want := map[bool]int{true: 2}[c.asks]; code != want || strings.Contains(out, says) != c.asks || (err == nil) == c.asks {
+					t.Errorf("exit %d, cleaned %v\n%s", code, err == nil, out)
+				}
+				if !c.asks {
+					return
+				}
+				if code, out = ajx(true); code != 0 || strings.Contains(out, says) { // the key is back
+					t.Errorf("exit %d\n%s", code, out)
+				}
+			})
+		}
+	}
+}
