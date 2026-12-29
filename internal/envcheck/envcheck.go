@@ -300,7 +300,7 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 		if spec.GitLock(s) {
 			continue
 		}
-		if !e.Type().IsRegular() && leaveOut(s) {
+		if leaveOut(s) {
 			continue
 		}
 		st, err := os.Stat(s)

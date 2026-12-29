@@ -363,7 +363,9 @@ func (b *waysBack) look(dir string) {
 			return nil
 		}
 		if d.Type().IsRegular() {
-			b.names(path, rel, "")
+			if b.copied || !b.leaveOut(path) {
+				b.names(path, rel, "")
+			}
 		} else if to := Resolve(path); b.inner != nil && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) < 3 && b.inner(rel) {
 			if isDir(path) {
 				b.links = append(b.links, to)

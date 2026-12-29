@@ -728,7 +728,7 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 				continue
 			}
 			link := info.Mode()&os.ModeSymlink != 0
-			if (link || info.IsDir()) && leaveOut(path) {
+			if leaveOut(path) {
 				continue
 			}
 			if link {
@@ -794,7 +794,7 @@ func PlanInfo(trial string, sp M) (M, error) {
 // pluginCache names what in a trial's plugins folder is no plugin.
 func pluginCache(path string) bool {
 	name := filepath.Base(path)
-	return name == StateDirName || name == "__pycache__"
+	return (name == StateDirName || name == "__pycache__") && !isFile(path)
 }
 
 // planParts is PlanInfo plus the two halves of the plan id, taken in the same
