@@ -31,7 +31,8 @@ _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _ONLY_SAMPLE = re.compile(r"(?i)(?:^|[/._-])(?:example|sample)(?:[._-][^/]*)?$|(?:^|/)\.env\.(?:[^/]*[._-])?(?:template|tpl|tmpl|dist)(?:\.[^/]*)?$")   # for a key: template.yaml and config.default.js are read for real
-_SHELL_FILE = re.compile(r"(?i)\.(?:ba|z|k|c|fi)?sh$")
+_ONLY_SETTING = re.compile(r"(?i)\.(?:env|ya?ml|json[c5]?|toml|ini|cfg|conf|config|properties|xml|example|sample)$|(?:^|/)\.env(?:\.[^/]*)?$")   # only of these the name says that it is a sample or for tests
+_TEST_NAME = re.compile(r"[._-](?:test|spec)(\.\w+)$", re.A)
 _ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
 _HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
 _PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
@@ -467,8 +468,9 @@ def keys_in_files(spec, workspace, names):
         files, past = _dates(str(root), past), (*past, str(root))   # what lies below another one is read there
         for rel in files:
             text = _text(str(root), rel)
-            runs = _has(LIST["code"], rel) or _SHELL_FILE.search(rel) or text.startswith("#!")   # whatever its name says
-            if not runs and (_has(LIST["aside"], rel) or _ONLY_SAMPLE.search(rel)) or rel.endswith(".toml") and "[[cells]]" in text:
+            setting = _ONLY_SETTING.search(rel)
+            name = rel if setting else _TEST_NAME.sub(r"\1", os.path.basename(rel))   # a script is run whatever it is called, in any language
+            if not _has(LIST["code"], rel) and _has(LIST["aside"], name) or setting and _ONLY_SAMPLE.search(rel) or rel.endswith(".toml") and "[[cells]]" in text:
                 continue
             folded = text.lower().replace(".", "_").replace("-", "_")   # a quick look first
             named |= {name for name in names - named if name.lower() in folded and re.search(rf"(?:^|[^_]){name.replace('_', '[._-]')}\b", text, re.A | re.I)}   # what goes before can be \n, -e or -D

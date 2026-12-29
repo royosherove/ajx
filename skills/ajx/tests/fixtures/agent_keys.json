@@ -82,5 +82,19 @@
  {"file": "seed.sample.sh", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
  {"file": "example.bash", "text": "x OPENAI_API_KEY 'own'\n", "names": true},
  {"file": "bin/load-sample", "text": "#!/bin/sh\nx $OPENAI_API_KEY\n", "names": true},
- {"file": "bin/load-sample", "text": "x $OPENAI_API_KEY\n", "names": false}
+ {"file": "bin/load-sample", "text": "x $OPENAI_API_KEY\n", "names": true},
+ {"file": "mk/sample-data.mk", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "mk/db-test.mk", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "scripts/db-test.pl", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "lib/tasks/sample_data.rake", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "example.ps1", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "a.ipynb", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "db_test.dart", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": ".github/scripts/reset.sh", "text": "x OPENAI_API_KEY\n", "names": true},
+ {"file": "config.yml.example", "text": "x OPENAI_API_KEY\n", "names": false},
+ {"file": "config.php.sample", "text": "x OPENAI_API_KEY\n", "names": false},
+ {"file": "k8s/sample-app.yaml", "text": "x OPENAI_API_KEY\n", "names": false},
+ {"file": "notes-test.md", "text": "x OPENAI_API_KEY\n", "names": false},
+ {"file": "seed.sh.bak", "text": "x OPENAI_API_KEY\n", "names": false},
+ {"file": "config-test.json", "text": "x OPENAI_API_KEY\n", "names": false}
 ]
