@@ -332,7 +332,7 @@ var ourIdentityWords = regexp.MustCompile(`^identity check failed \([^()\n]*\)(?
 
 func withheld(text, why string) string {
 	var out []string
-	for _, line := range util.SplitLines(text) { // whole: AuthErrorLines cuts a line, and the verdict needs the words
+	for _, line := range util.PlainLines(text) { // whole: AuthErrorLines cuts a line, and the verdict needs the words
 		if len(out) < 5 && len(util.AuthErrorLines(line)) > 0 {
 			out = append(out, errorWords(line, why))
 		}
@@ -356,12 +356,15 @@ func (r *Run) identityGiven(v any) any {
 	return res
 }
 
+// ourUnavailable is what VersionOf says where it got no version.
+var ourUnavailable = regexp.MustCompile(`^unavailable \((?:timed out|exit -?\d+|[*\w.]*Error)\)$`)
+
 var versionNumber = regexp.MustCompile(`(?:^|[^\w.-])(\d{1,5}(?:\.\d{1,5}){1,3})(?:$|[^\w.])`)
 
 // ProgramVersion is what an agent or a tool says of its version: the number stays.
 // before: what this attempt has on record.
 func (r *Run) ProgramVersion(text string, before any) string {
-	if text == "" || text == before || strings.HasPrefix(text, noVersion) {
+	if text == "" || text == before || ourUnavailable.MatchString(text) {
 		return util.Hide(text)
 	}
 	why, more := r.whyNotKept()

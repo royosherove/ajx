@@ -935,7 +935,7 @@ func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed
 			return "", "", "", err
 		}
 		if code, isNum := util.Num(res["exit_code"]); !isNum || code != 0 || util.Truthy(res["timed_out"]) {
-			said := said(util.OneLine(util.Hide(util.OrStr(util.S(res["stderr"]), util.S(res["stdout"]))), 200))
+			said := said(util.OneLine(util.OrStr(util.HideTail(util.S(res["stderr"]), 4000), util.HideTail(util.S(res["stdout"]), 8000)), 200))
 			return "", mayInstall, fmt.Sprintf("%s is there and does not start in this environment (%s: %s)", path, why(res), said), nil
 		}
 	}
