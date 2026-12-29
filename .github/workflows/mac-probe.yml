@@ -31,4 +31,4 @@ jobs:
         env:
           GOFLAGS: -mod=vendor
           AJX_PARITY: '1'
-        run: go test -count=1 -timeout 25m ./internal/parity/ -run 'YoursStays|DockerGuard'
+        run: go test -count=1 -timeout 25m ./internal/parity/ -run 'YoursStays|DockerGuard|AnotherServer'
