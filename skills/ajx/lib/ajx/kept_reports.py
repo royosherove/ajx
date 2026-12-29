@@ -443,7 +443,7 @@ class Reports:
             try:
                 self.kept._begin(self.say)
                 source = self.kept.at(name)
-                if os.path.lexists(f"{at}/state.json") and _archived(at) and not (begins and os.path.lexists(f"{source}/state.json") and not other_reports(source, at)) and (not os.path.lexists(f"{source}/state.json") or other_reports(source, at) or _same_state(at, source)):
+                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or other_reports(source, at) or not begins and _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 # What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
                 for one in (whole, before):
@@ -663,9 +663,7 @@ def edited_in(there, copy):
     """(these pages of an attempt, and files of the person beside them; those that an older ajx wrote, of which nothing tells). What ajx itself
     wrote is never among them: a person can have taken a secret out of it."""
     from .project_files import NO_NOTE   # it imports this module
-    theirs, unknown, pages = [], [], None
-    with suppress(OSError, ValueError, AttributeError, TypeError, RecursionError):
-        pages = read_json(f"{copy}/state.json", {}).get("pages")
+    theirs, unknown, pages = [], [], _record(f"{copy}/state.json").get("pages")
     pages = pages if isinstance(pages, dict) else None
     for file in sorted(os.listdir(copy), key=os.fsencode) if os.path.isdir(copy) else ():
         path, info = f"{copy}/{file}", _info(f"{there}/{file}")

@@ -411,10 +411,12 @@ of the finished attempts has a second name in the store.
 - When other reports stand in the place of a finished attempt at the end, all or some of them, ajx puts back those that it wrote last, moves the others to
   `replaced/<attempt>-<random>` in the output folder, and says so. That is so after `git checkout .` or `git stash` of reports that you committed before you made the attempt
   anew, and after `git pull` of a colleague's. So the verdict that counts, and the exit code, are of the attempt that ran. ajx tells them by the times and the `run_token` in `state.json`,
-  by the times and the outcome in `verify.json`, by the times in `run.json` and by the task window in `report.html`. After a kill, or when they cannot be moved, the next `ajx run` does it; `ajx report` and `ajx export` do it then too.
+  by the times and the outcome in `verify.json` and by the task window in `report.html`. After a kill, or when they cannot be moved, the next `ajx run` does it; `ajx report` and `ajx export` do it then too.
   When only other files are changed, such as `asks.json` or `telemetry.execute.json`, ajx does not see it.
 - An attempt that was not there when the run began, and that comes in while ajx works on others (`--cells`, `--runs`), does not count: ajx cannot tell from which files it was made. It goes to `replaced/<attempt>-<random>`, ajx says so, and
   the next `ajx run` makes that attempt. The attempts that lay there before the run stay. When such an attempt came after an ajx was killed there, for example because you went on on another machine, it counts, and the next `ajx run` names it.
+- **Not covered: files that you delete after a kill.** ajx cannot tell your deletion from the one of a command, so they come back with the next `ajx run`, also one that you deleted for a secret in it. Delete the folder that `ajx status` names too, or let one `ajx run` end first and delete them then.
+- **It costs time when many attempts lie there:** beside 40 finished ones each `ajx run` takes about 1 second longer with the Go `ajx`, and 2 to 5 seconds with the Python one.
 - **After `ajx run` or `ajx ci` has ended, git is your own act:** `git checkout .` or `git pull` then puts other reports there, and ajx takes them as they are. Commit or copy your own first. One exception: an attempt whose cleanup is owed comes back with the next `ajx run`, so that the cleanup is not forgotten.
 - The same holds while an attempt is at work, in each stage: ajx knows each file that it wrote for it. Another one in the place of its checks, its costs or what its worker
   printed goes to `replaced/` too, and ajx's own comes back. When an old folder of an attempt comes back before that attempt began, all of it goes there, and the attempt

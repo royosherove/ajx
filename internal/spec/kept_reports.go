@@ -594,7 +594,7 @@ func (r *Reports) keep(id string, copies, begins bool) {
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && archived(place) && !(begins && lexistsThere(from+"/state.json") && !OtherReports(from, place)) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || sameBytes(at, from+"/state.json")) {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || !begins && sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
 		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
