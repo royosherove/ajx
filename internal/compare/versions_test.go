@@ -19,6 +19,8 @@ func TestHarnessVersionsOfSeveralAttempts(t *testing.T) {
 		{"another number", []string{held}, []string{"2.1.401 (the rest is not kept)"}, "differ"},
 		{"another number, one whole", []string{"2.1.401 (Claude Code)"}, []string{held}, "differ"},
 		{"one attempt differs for sure", []string{whole, held}, []string{"2.1.401 (Claude Code)", held}, "differ"},
+		{"two builds with one number, each whole once", []string{"2.1.400-beta.1", held}, []string{"2.1.400-beta.7", held}, "differ"},
+		{"one of two builds in both", []string{whole, "2.1.401 (Claude Code)"}, []string{whole, "2.1.401 (the rest is not kept)"}, "unchecked"},
 		{"no number in the whole one", []string{"v2.1.400"}, []string{held}, "differ"},
 		{"nothing kept", []string{none}, []string{"v2.1.400"}, "unchecked"},
 		{"nothing kept of both", []string{none}, []string{none}, "unchecked"},

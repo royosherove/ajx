@@ -281,6 +281,23 @@ func reference(name string) (repository, tag, digest string) {
 	return repository, tag, digest
 }
 
+// versions compares the harness versions of the two sides when some attempt recorded only a part of its own.
+func versions(before, after []Run) sameness {
+	whole := func(runs []Run) (out []string) {
+		for _, r := range runs {
+			if r.HarnessVersion != "" && !r.VersionInPart() {
+				out = append(out, r.HarnessVersion)
+			}
+		}
+		return out
+	}
+	b, a := whole(before), whole(after)
+	if len(b) > 0 && len(a) > 0 && !slices.ContainsFunc(b, func(v string) bool { return slices.Contains(a, v) }) {
+		return other // what is whole says it; the rest could only be alike if both sides had changed places meanwhile
+	}
+	return alikeAs(before, after, func(r Run) string { return r.HarnessVersion }, sameVersion)
+}
+
 // sameVersion compares what two attempts recorded of the agent's version. ajx
 // keeps only a part of the text while a key of an earlier attempt is missing:
 // then another number tells two versions apart, and the same one says nothing.
@@ -718,7 +735,7 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 		if c.what == Image {
 			get, how = images(before, after)
 		} else if c.what == HarnessVersion && slices.ContainsFunc(append(slices.Clone(before), after...), Run.VersionInPart) {
-			how = alikeAs(before, after, get, sameVersion)
+			how = versions(before, after)
 		}
 		b, a := tally(before, get), tally(after, get)
 		switch {
