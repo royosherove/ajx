@@ -128,7 +128,13 @@ func (r *Run) dockerIsRight(docker string, env []string) {
 
 // setupSwitched: a setup typed `docker context use`. That server is the attempt's, by the script's note of it, also after a kill.
 func (r *Run) setupSwitched(docker string, env []string) {
-	note, _ := os.ReadFile(filepath.Join(util.OrStr(r.guardFolder, filepath.Join(r.RunDir, guardName)), "switched"))
+	var note []byte
+	for _, place := range append(r.guardPlaces(), filepath.Join(r.RunDir, guardName)) {
+		if text, err := os.ReadFile(filepath.Join(place, "switched")); err == nil {
+			note = text
+			break
+		}
+	}
 	was := util.S(util.Map(r.State["docker_seen"])["server"])
 	if id := strings.TrimSpace(string(note)); id != "" && was != "" && id != was {
 		r.takeDocker(docker, env, id)

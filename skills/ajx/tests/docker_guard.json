@@ -1,8 +1,9 @@
 {
- "docker": "#!/bin/sh\n# A docker for tests. HERE/d/c: containers (id, name, compose project, folder), HERE/d/v: volumes (name, project, since), HERE/d/calls: what it was asked.\nD=HERE/d${DOCKER_HOST:-$(cat HERE/now 2>/dev/null)} # another server has another folder\necho \"$*\" >>$D/calls\n[ ! -e $D/off ] || { echo \"Cannot connect to the Docker daemon\" >&2; exit 1; }\nwithout() { awk -F'\\t' -v n=\"$2\" -v k=\"$3\" '$k != n && $1 != n' \"$D/$1\" >\"$D/new\"; mv \"$D/new\" \"$D/$1\"; }\nwhile :; do\n  case $1 in\n  -H | --context | -c) shift 2 ;;\n  -*) shift ;;\n  *) break ;;\n  esac\ndone\nsay=$1.$2\ncase $say in\nps.*)\n  case \"$*\" in *no-trunc*) cat $D/c ;; *\"container {{\"*) awk -F'\\t' '{print \"container \" $2}' $D/c ;; esac\n  ;;\nversion.--format) echo 1.47 ;;\ninfo.--format) [ ! -e $D/late ] || sleep 9; [ ! -e $D/random ] || echo $$; cat $D/id 2>/dev/null ;;\ncontext.inspect) echo \"${D##*/}\tunix:///${D##*/}\" ;;\ncontext.use) echo $3 >HERE/now ;;\nvolume.ls) case \"$*\" in *volume.anonymous*) ;; *\"volume {{\"*) awk -F'\\t' '{print \"volume \" $1}' $D/v ;; *) cut -f1 $D/v ;; esac ;;\nvolume.inspect)\n  how=$4\n  shift 4\n  for v; do awk -F'\\t' -v v=\"$v\" -v how=\"$how\" '$1 == v {print how ~ /^volume/ ? \"volume \" $1 \" \" $3 : $0}' $D/v; done\n  ;;\ncontainer.inspect)\n  how=$4 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n  shift 4\n  for a; do awk -F'\\t' -v a=\"$a\" -v how=\"$how\" -v now=\"$now\" '$1 == a || $2 == a {print \"container /\" $2 (how ~ /Created/ ? \" \" ($1 ~ /^theirs/ ? \"2026-01-01T00:00:00.5Z\" : now) : \"\")}' $D/c; done\n  ;;\nvolume.rm) shift 2; for a; do without v \"$a\" 1; done ;;\nrm.* | kill.* | stop.*) for a; do without c \"$a\" 2; done ;;\nrun.*) echo \"id-$$\t$4\t\t\" >>$D/c ;;\ncompose.*)\n  shift\n  p=$COMPOSE_PROJECT_NAME dry= dir=$PWD verb=\n  while [ \"$1\" ]; do\n    case $1 in\n    -p) p=$2; shift ;;\n    -p*) p=${1#-p} ;;\n    -f) case $2 in */*) dir=${2%/*} ;; esac; shift ;;\n    --ansi | --workdir) shift ;;\n    --progress) [ ! -e $D/older ] || { echo \"unknown flag: --progress\" >&2; exit 16; }; shift ;;\n    --dry-run) [ ! -e $D/old ] || { echo \"unknown flag: --dry-run\" >&2; exit 16; }; dry=1 ;;\n    -*) ;;\n    *) verb=$1; break ;;\n    esac\n    shift\n  done\n  case $verb in\n  up)\n    [ ! -e $D/slow ] || sleep 1\n    without c \"$p-db-1\" 2\n    echo \"id-$$\t$p-db-1\t$p\t$dir\" >>$D/c\n    grep -q \"^${p}_data\t\" $D/v || echo \"${p}_data\t$p\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>$D/v\n    ;;\n  ps) awk -F'\\t' -v p=\"$p\" '$3 == p {print $1}' $D/c ;;\n  down)\n    awk -F'\\t' -v p=\"$p\" '$3 == p {print \" Container \" $2 \" Removed \"}' $D/c >&2\n    case $* in *-v*) all=1 ;; *) all= ;; esac\n    [ ! \"$all\" ] || awk -F'\\t' -v p=\"$p\" '$2 == p {print \" Volume \" $1 \" Removed \"}' $D/v >&2\n    [ \"$dry\" ] || { without c \"$p\" 3; [ ! \"$all\" ] || without v \"$p\" 2; }\n    ;;\n  esac\n  ;;\n*)\n  printf '<%s>' \"$@\"\n  exit 7\n  ;;\nesac\nexit 0\n",
+ "docker": "#!/bin/sh\n# A docker for tests. HERE/d/c: containers (id, name, compose project, folder), HERE/d/v: volumes (name, project, since), HERE/d/n: networks (id, name, project, since), HERE/d/calls: what it was asked.\nD=HERE/d${DOCKER_HOST:-$(cat HERE/now 2>/dev/null)} # another server has another folder\necho \"$*\" >>$D/calls\n[ ! -e $D/off ] || { echo \"Cannot connect to the Docker daemon\" >&2; exit 1; }\nwithout() { awk -F'\\t' -v n=\"$2\" -v k=\"$3\" '$k != n && $1 != n' \"$D/$1\" >\"$D/new.$$\"; mv \"$D/new.$$\" \"$D/$1\"; }\nwhile :; do\n  case $1 in\n  -H | --context | -c) shift 2 ;;\n  -*) shift ;;\n  *) break ;;\n  esac\ndone\nsay=$1.$2\ncase $say in\nps.*)\n  case \"$*\" in *no-trunc*) cat $D/c ;; *\"container {{\"*) awk -F'\\t' '{print \"container \" $2}' $D/c ;; esac\n  ;;\nversion.--format) echo 1.47 ;;\ninfo.--format) [ ! -e $D/late ] || sleep 9; [ ! -e $D/random ] || echo $$; cat $D/id 2>/dev/null ;;\ncontext.inspect) echo \"${D##*/}\tunix:///${D##*/}\" ;;\ncontext.use) echo $3 >HERE/now ;;\nnetwork.ls) case \"$*\" in *dangling*) awk -F'\\t' '{print \"network \" $2}' $D/n ;; *\"network {{\"*) awk -F'\\t' '{print \"network \" $2}' $D/n 2>/dev/null ;; *project=*) awk -F'\\t' -v p=\"${*##*project=}\" '$3 == p {print $1}' $D/n 2>/dev/null ;; *) cat $D/n 2>/dev/null ;; esac; exit 0 ;;\nnetwork.inspect) how=$4; for a; do awk -F'\\t' -v a=\"$a\" -v how=\"$how\" '$1 == a || $2 == a {print \"network \" $2 (how ~ /Created/ ? \" \\\"\" $4 \"\\\"\" : \"\")}' $D/n; done ;;\nvolume.create) echo \"$3\t\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>$D/v ;;\nnetwork.create) echo \"n-$$\t$3\t\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>$D/n ;;\nnetwork.rm) shift 2; for a; do without n \"$a\" 2; done ;;\nvolume.ls) case \"$*\" in *volume.anonymous*) ;; *\"volume {{\"*) awk -F'\\t' '{print \"volume \" $1}' $D/v ;; *project=*) awk -F'\\t' -v p=\"${*##*project=}\" '$2 == p {print $1}' $D/v ;; *) cut -f1 $D/v ;; esac ;;\nvolume.inspect)\n  how=$4\n  shift 4\n  for v; do awk -F'\\t' -v v=\"$v\" -v how=\"$how\" '$1 == v {print how ~ /^volume/ ? \"volume \" $1 \" \" $3 : $0}' $D/v; done\n  ;;\ncontainer.inspect)\n  how=$4 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n  shift 4\n  for a; do awk -F'\\t' -v a=\"$a\" -v how=\"$how\" -v now=\"$now\" '$1 == a || $2 == a {print \"container /\" $2 (how ~ /Created/ ? \" \" ($1 ~ /^theirs/ ? \"2026-01-01T00:00:00.5Z\" : now) : \"\")}' $D/c; done\n  ;;\nvolume.rm) shift 2; for a; do without v \"$a\" 1; done ;;\nrm.* | kill.* | stop.*) for a; do without c \"$a\" 2; done ;;\nrun.*) echo \"id-$$\t$4\t\t\" >>$D/c ;;\ncompose.*)\n  shift\n  p=$COMPOSE_PROJECT_NAME dry= dir=$PWD verb=\n  while [ \"$1\" ]; do\n    case $1 in\n    -p) p=$2; shift ;;\n    -p*) p=${1#-p} ;;\n    -f) case $2 in */*) dir=${2%/*} ;; esac; shift ;;\n    --ansi | --workdir) shift ;;\n    --progress) [ ! -e $D/older ] || { echo \"unknown flag: --progress\" >&2; exit 16; }; shift ;;\n    --dry-run) [ ! -e $D/old ] || { echo \"unknown flag: --dry-run\" >&2; exit 16; }; dry=1 ;;\n    -*) ;;\n    *) verb=$1; break ;;\n    esac\n    shift\n  done\n  case $verb in\n  up)\n    [ ! -e $D/slow ] || sleep 1\n    tries=0; until mkdir $D/busy 2>/dev/null || [ $((tries += 1)) -gt 200 ]; do sleep .02; done # two trials at once\n    without c \"$p-db-1\" 2\n    echo \"id-$$\t$p-db-1\t$p\t$dir\" >>$D/c\n    grep -q \"^${p}_data\t\" $D/v || echo \"${p}_data\t$p\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>$D/v\n    rmdir $D/busy\n    ;;\n  ps) awk -F'\\t' -v p=\"$p\" '$3 == p {print $1}' $D/c ;;\n  down)\n    awk -F'\\t' -v p=\"$p\" '$3 == p {print \" Container \" $2 \" Removed \"}' $D/c >&2\n    case $* in *-v*) all=1 ;; *) all= ;; esac\n    [ ! \"$all\" ] || awk -F'\\t' -v p=\"$p\" '$2 == p {print \" Volume \" $1 \" Removed \"}' $D/v >&2\n    [ \"$dry\" ] || { without c \"$p\" 3; [ ! \"$all\" ] || without v \"$p\" 2; }\n    ;;\n  esac\n  ;;\n*)\n  printf '<%s>' \"$@\"\n  exit 7\n  ;;\nesac\nexit 0\n",
  "theirs": {
   "c": "theirs-1\tshop-db-1\tshop\t/home/me/shop\ntheirs-2\tt1\t\t\n",
-  "v": "shop_data\tshop\t2026-01-01T00:00:00Z\n"
+  "v": "shop_data\tshop\t2026-01-01T00:00:00Z\n",
+  "n": "theirs-n\tdevnet\t\t2026-01-01T00:00:00Z\n"
  },
  "cases": [
   {
@@ -11,6 +12,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -25,6 +27,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -36,6 +39,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -47,6 +51,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -59,6 +64,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -71,6 +77,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -97,6 +104,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -114,6 +122,7 @@
    "teardown": "docker rm -f t1",
    "left": [
     "container shop-db-1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -133,6 +142,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "?",
@@ -144,6 +154,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -164,6 +175,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -176,6 +188,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -188,6 +201,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -200,6 +214,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -212,6 +227,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -224,6 +240,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -236,6 +253,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -249,6 +267,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -262,6 +281,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -274,6 +294,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "",
@@ -287,6 +308,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "?",
@@ -308,6 +330,7 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -321,11 +344,124 @@
    "left": [
     "container shop-db-1",
     "container t1",
+    "network devnet",
     "volume shop_data"
    ],
    "held": "container shop-db-1",
    "old": true,
    "theirs": true
+  },
+  {
+   "name": "one cleanup command removes the reports first",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "theirs": true
+  },
+  {
+   "name": "one cleanup command empties TMPDIR and the reports first",
+   "teardown": "rm -rf HERE/own HERE/tmp/*; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "theirs": true
+  },
+  {
+   "name": "the list in the reports goes, the other one stands",
+   "teardown": "rm -f HERE/own/runs/a-r1/docker-guard/theirs; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "theirs": true
+  },
+  {
+   "name": "both lists go",
+   "teardown": "rm -f HERE/own/runs/a-r1/docker-guard/theirs HERE/state/ajx/docker/guard-*/theirs; docker compose -p shop down -v || true",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "?",
+   "theirs": true,
+   "says": "the list of what docker had before this attempt was gone while the cleanup ran"
+  },
+  {
+   "name": "its own stack, and the reports go first",
+   "setup": "docker compose -p shop up -d",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [],
+   "held": "?"
+  },
+  {
+   "name": "a network",
+   "teardown": "docker network rm devnet || true",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "network devnet",
+   "theirs": true
+  },
+  {
+   "name": "its own network",
+   "setup": "docker network create devnet",
+   "teardown": "docker network rm devnet",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "no second folder in the home, and the reports go first",
+   "state": "trial.toml",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "theirs": true
+  },
+  {
+   "name": "no second folder anywhere",
+   "state": "trial.toml",
+   "tmp": "t:mp",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "?",
+   "theirs": true,
+   "says": "no [[teardown]] command was started: ajx cannot stand before docker (in a second folder, which stays when the reports are deleted: "
+  },
+  {
+   "name": "no second folder anywhere, and only its own stack",
+   "state": "trial.toml",
+   "tmp": "t:mp",
+   "setup": "docker compose -p shop up -d",
+   "teardown": "docker compose -p shop down -v",
+   "left": [],
+   "held": ""
   }
  ],
  "script": [
@@ -377,7 +513,7 @@
   [
    "teardown",
    "docker system prune -f",
-   "container shop-db-1"
+   "container shop-db-1, network devnet"
   ],
   [
    "teardown",
@@ -443,6 +579,167 @@
    "verify",
    "docker compose -p shop down -v",
    "container shop-db-1, volume shop_data"
+  ],
+  [
+   "teardown",
+   "docker network rm devnet other",
+   "network devnet"
+  ],
+  [
+   "teardown",
+   "docker network rm theirs-n",
+   "network devnet"
+  ],
+  [
+   "teardown",
+   "docker network prune -f",
+   "network devnet"
+  ],
+  [
+   "teardown",
+   "docker network rm other",
+   ""
+  ],
+  [
+   "verify",
+   "docker network rm devnet",
+   ""
   ]
+ ],
+ "again": [
+  {
+   "name": "once",
+   "run": "ajx run trial.toml --no-synthesis",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "the reports are deleted",
+   "run": "ajx run trial.toml --no-synthesis; rm -rf own; ajx run trial.toml --no-synthesis",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "another trial",
+   "run": "ajx run trial.toml --no-synthesis; cp trial.toml t2.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"b\\/own\"/' t2.toml; ajx run t2.toml --no-synthesis",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "another trial, and no note of the first",
+   "run": "ajx run trial.toml --no-synthesis; rm -rf HERE/state/ajx/docker; cp trial.toml t2.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"b\\/own\"/' t2.toml; ajx run t2.toml --no-synthesis",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data"
+  },
+  {
+   "name": "two trials at once",
+   "run": "(cp trial.toml t2.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"b\\/own\"/' t2.toml; ajx run t2.toml --no-synthesis) & ajx run trial.toml --no-synthesis; wait",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "by hand as printed, then again",
+   "run": "ajx run trial.toml --no-synthesis; ajx run trial.toml --runs a-r1 --stages teardown,render --cleaned-by-hand; rm -rf own; ajx run trial.toml --no-synthesis",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "an attempt without a cleanup left its own stack",
+   "run": "sed '/teardown/,/^run/d' trial.toml >t0.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"c\\/own\"/' t0.toml; ajx run t0.toml --no-synthesis; rm -rf c; ajx run trial.toml --no-synthesis",
+   "volume": false,
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "the same, and no note of it",
+   "run": "sed '/teardown/,/^run/d' trial.toml >t0.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"c\\/own\"/' t0.toml; ajx run t0.toml --no-synthesis; rm -rf c HERE/state/ajx/docker; ajx run trial.toml --no-synthesis",
+   "volume": false,
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data"
+  },
+  {
+   "name": "its own stack, two trials after each other",
+   "run": "ajx run trial.toml --no-synthesis; cp trial.toml t2.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"b\\/own\"/' t2.toml; ajx run t2.toml --no-synthesis",
+   "volume": false,
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "its own volume, which the person used since",
+   "run": "sed 's/down -v/down/' trial.toml >t0.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"c\\/own\"/' t0.toml; ajx run t0.toml --no-synthesis; ajx run trial.toml --no-synthesis",
+   "volume": false,
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "a network that another trial left",
+   "run": "sed 's/^run = .docker compose -p shop up.*/run = \"docker network create devnet\"/; s/^run = .*down -v.*/run = \"true\"/' trial.toml >t0.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"c\\/own\"/' t0.toml; ajx run t0.toml --no-synthesis; sed -i.bak 's/down -v/down -v; docker network rm devnet/' trial.toml; ajx run trial.toml --no-synthesis",
+   "volume": false,
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "another trial at work claims the person's volume",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#touch HERE/in; while [ ! -e HERE/go ]; do sleep .1; done; docker compose up -d; touch HERE/up#' -e 's#docker compose -p shop down -v#docker compose down -v#' -e 's#^run = '\\'''\\'''\\''true'\\'''\\'''\\''#run = '\\'''\\'''\\''while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'shop_data\\tshop\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; touch HERE/go; while [ ! -e HERE/up ]; do sleep .1; done; sleep 1; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "another attempt met the volume that a worker made: nobody knows whose it is",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1"
+  },
+  {
+   "name": "another trial takes up the person's name while this one begins",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#touch HERE/in; while [ ! -e HERE/go ]; do sleep .1; done; docker compose -p shop up -d; touch HERE/up#' -e 's#docker compose -p shop down -v#true#' -e 's#^run = '\\'''\\'''\\''true'\\'''\\'''\\''#run = '\\'''\\'''\\''while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; sed -e 's#docker compose -p shop up -d#touch HERE/bin2; while [ ! -e HERE/up ]; do sleep .1; done; sleep 1#' trial.toml >t1.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'shop_data\\tshop\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; ajx run t1.toml --no-synthesis >b.log 2>&1 & while [ ! -e HERE/bin2 ]; do sleep .1; done; touch HERE/go; while ! grep -q 'matrix report' b.log; do sleep .1; done; touch HERE/end; wait; cat b.log",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
+   "name": "another attempt met the volume of a worker's stack that was down",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1 up -d; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [
+    "container w1-db-1",
+    "volume w1_data"
+   ],
+   "held": "volume w1_data"
+  }
  ]
 }
