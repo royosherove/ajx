@@ -140,7 +140,7 @@ jobs:
     needs: [test, go, containers, security]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -169,8 +169,8 @@ jobs:
         with:
           python-version: '3.13'
       - name: Test on the package's native platform
-        # The Intel Mac needs up to eleven minutes for one package, and go test's own limit is ten.
-        run: go test -timeout 20m ./...
+        # The Intel Mac needs about 20 minutes for one package, and go test's own limit is ten.
+        run: go test -timeout 40m ./...
       - name: Build and smoke-test the installable package
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
