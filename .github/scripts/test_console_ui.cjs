@@ -543,7 +543,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.equal(box.split('actStop("/api/restart", { mode: ').length, 3, "both ask when the run may belong to another folder");
-  assert.ok(box.includes('{ mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }')
+  assert.ok(box.includes('{ mode: "same-folder", plan, starts: here, later: (s.output.run_again || {}).later, accept_warnings: ui.acceptWarnings }')
     && box.includes('{ mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }'), "both Restart buttons send the plan and the agents they named");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
   assert.ok(all.includes('if (ui.tab !== "plan" || document.hidden) return;'), "only a Plan tab on screen counts as seen");

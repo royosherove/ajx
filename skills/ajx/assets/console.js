@@ -1075,7 +1075,7 @@
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
-    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), starts: mode === "same-folder" ? same : fresh, accept_warnings: ui.acceptWarnings }, msg);
+    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), starts: mode === "same-folder" ? same : fresh, later: mode === "same-folder" ? (out.run_again || {}).later : undefined, accept_warnings: ui.acceptWarnings }, msg);
     const full = Boolean(s.output.run_again) && !same.length;
     const each = same.length > 1 ? ", one new attempt for each worker" : "";
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
@@ -3715,7 +3715,7 @@
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, starts: here, later: (s.output.run_again || {}).later, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox row spread", "data-key": "restarting" },

@@ -119,13 +119,13 @@ func isFree(sp M, out, id string) bool {
 
 // laterRuns is what run again here plans beside its own attempts, for its `repetitions` is a count: the
 // attempts below their number that nobody planned and that are not done. It starts none of them, and the next
-// run does. agents: those get a worker. reports: only their report is owed.
+// run does. agents: those get a worker. reports: only their report calls a model, also after its last try failed.
 func laterRuns(sp M, out string, reps int) (agents, reports []string) {
 	for n := repetitions(sp) + 1; sp != nil && n < min(reps, maxAttempts+1); n++ {
 		for _, id := range numbered(sp, n) {
 			if isFree(sp, out, id) {
 				agents = append(agents, id)
-			} else if r := runView(sp, out, id, false, 0); util.Truthy(r["started"]) && !util.Truthy(r["complete"]) && !util.Truthy(r["never_ran"]) {
+			} else if r := runView(withReps(sp, n), out, id, true, 0); !util.Truthy(r["to_start"]) && util.Truthy(r["report_calls"]) {
 				reports = append(reports, id)
 			}
 		}
@@ -190,13 +190,17 @@ func wouldStart(trial, mode string, restart bool) []string {
 }
 
 // toldOther refuses a press on a button whose page named other agents than it would start by now.
-// told nil: the caller named none. kept: what did not happen.
-func toldOther(told any, now []string, kept string) error {
-	if told == nil || util.PyJSON(told) == util.PyJSON(now) {
+// No `starts` in body: the caller named none. later: laterSays now. kept: what did not happen.
+func toldOther(body M, now []string, later, kept string) error {
+	told, says := body["starts"], body["later"]
+	if (told == nil || util.PyJSON(told) == util.PyJSON(now)) && (says == nil || says == later) {
 		return nil
 	}
+	if later != "" {
+		later += " "
+	}
 	return &Error{Status: 409, Extra: M{"starts": now}, Msg: kept + "the attempts moved on since the page showed what this starts. " +
-		"It is now " + Agents(now) + ". Look at the numbers, then press again."}
+		"It is now " + Agents(now) + ". " + later + "Look at the numbers, then press again."}
 }
 
 func tooMany() error {

@@ -2593,7 +2593,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
         # What can start only since the stop was not named to the person: it stays left. The others go on as they are.
         untold = [rid for rid in named if told is not None and rid not in told]
-        later_ = _later_runs(spec, out, reps)[0]   # planned from now on, and not asked for
+        later_ = sum(_later_runs(spec, out, reps), [])   # planned from now on, and not asked for
         if untold or later_:
             named = [rid for rid in named if rid not in untold]
             runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold and rid not in later_]
@@ -2715,13 +2715,13 @@ def _is_free(spec, out, rid):
 def _later_runs(spec, out, reps):
     """What run again here plans beside its own attempts, for its `repetitions` is a count: the attempts below
     their number that nobody planned and that are not done. It starts none of them, and the next run does.
-    (those that get a worker, those whose report alone is owed)."""
+    (those that get a worker, those whose report alone calls a model, also after its last try failed)."""
     agents_, reports = [], []
     for n in range(spec["trial"]["repetitions"] + 1, min(reps, MAX_ATTEMPTS + 1)) if spec else ():
         for rid in _numbered(spec, n):
             if _is_free(spec, out, rid):
                 agents_.append(rid)
-            elif (r := _run_view(spec, out, rid, False, 0))["started"] and not r["complete"] and not r["never_ran"]:
+            elif not (r := _run_view(_with_reps(spec, n), out, rid, True, 0))["to_start"] and r["report_calls"]:
                 reports.append(rid)
     return agents_, reports
 
@@ -2756,12 +2756,12 @@ def _would_start(trial, mode="", restart=False):
     return ids
 
 
-def _told_other(told, now_, kept):
-    """Refuse a press on a button whose page named other agents than it would start by now. `told` None: the caller
-    named none. `kept`: what did not happen."""
-    if told is None or told == now_:
+def _told_other(body, now_, kept, more=""):
+    """Refuse a press on a button whose page named other agents than it would start by now. No `starts` in `body`: the
+    caller named none. `more`: what a later run starts now, in words. `kept`: what did not happen."""
+    if body.get("starts") in (None, now_) and body.get("later") in (None, more):
         return
-    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. "
+    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. {more and more + ' '}"
                      "Look at the numbers, then press again.")
     other.extra = {"starts": now_}
     raise other
@@ -3708,7 +3708,7 @@ def _handler(app):
                     if app.busy():
                         raise Conflict("a readiness check or command is already running")
                     preflight_start(t, body.get("plan"))
-                    _told_other(body.get("starts"), _would_start(t), "Nothing was started: ")
+                    _told_other(body, _would_start(t), "Nothing was started: ")
                     record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12], pid=os.getpid())
                     app.checking.set()
 
@@ -3800,7 +3800,7 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _beside_job(t, job)
                     _restart_preflight(t, spec, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
+                    _told_other(body, _would_start(t, mode, True), "Not restarted, and the run goes on: ", later(t) if mode == "same-folder" else "")
                     left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
                     stop(t, "user", sure=body.get("unplaced_ok"))
                     record(t, "user", "restart_requested", mode=mode, **{"from": left}, job_n=job.get("n"), plan=str(plan or "")[:12],
@@ -3809,7 +3809,7 @@ def _handler(app):
                     _ensure_idle(t)
                     other_check(t)
                     _again_preflight(t, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode), "Nothing was started: ")
+                    _told_other(body, _would_start(t, mode), "Nothing was started: ", later(t) if mode == "same-folder" else "")
                 app.checking.set()
                 waits = app.restart = _Restart(app) if restart else None
 

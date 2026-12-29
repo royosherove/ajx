@@ -141,8 +141,20 @@ func TestAReportThatRunAgainPlansIsToldFirst(t *testing.T) {
 	d := newDemo(t, "0")
 	d.start(t)
 	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r2", "state.json"), M{"stages": M{"prepare": M{"status": "done"}, "execute": M{"status": "interrupted"}}})
-	if got := Later(d.trial); !strings.Contains(got, "also finishes the report for demo-r2, because") {
+	done := M{"status": "done"} // its report is there, and the next run asks for the asks again
+	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r3", "state.json"), M{"journey_provenance": "self-narrated",
+		"stages": M{"prepare": done, "execute": done, "normalize": done, "narrate": done, "extract": done, "render": done}})
+	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r3", "asks.json"), M{"extraction_status": "failed: no answer"})
+	_ = os.WriteFile(filepath.Join(d.out(), "runs", "demo-r3", "journey.md"), []byte("x"), 0o600)
+	if got := Later(d.trial); !strings.Contains(got, "also finishes the report for demo-r2, demo-r3, because") {
 		t.Fatalf("%q", got)
+	}
+	_, same, _, _ := Starts(d.trial)
+	if err := toldOther(M{"starts": same, "later": ""}, same, Later(d.trial), "Nothing was started: "); err == nil || !strings.Contains(err.Error(), "It is now 1 agent (demo-r4). Later, the next Resume") {
+		t.Fatalf("a page that did not say it: %v", err)
+	}
+	if err := toldOther(M{"starts": same, "later": Later(d.trial)}, same, Later(d.trial), ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

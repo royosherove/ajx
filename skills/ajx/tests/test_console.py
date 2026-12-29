@@ -1925,7 +1925,18 @@ class OneYesTest(ServerCase):
     def test_a_report_that_run_again_plans_is_told_first(self):
         self._start()
         write_json(self.out() / "runs" / "demo-r2" / "state.json", {"stages": {"prepare": {"status": "done"}, "execute": {"status": "interrupted"}}})
-        self.assertIn("also finishes the report for demo-r2, because", console.later(self.trial))
+        third, done = self.out() / "runs" / "demo-r3", {"status": "done"}   # its report is there, and the next run asks for the asks again
+        write_json(third / "state.json", {"journey_provenance": "self-narrated", "stages": {
+            stage: done for stage in ("prepare", "execute", "normalize", "narrate", "extract", "render")}})
+        write_json(third / "asks.json", {"extraction_status": "failed: no answer"})
+        (third / "journey.md").write_text("x")
+        self.assertIn("also finishes the report for demo-r2, demo-r3, because", console.later(self.trial))
+        press = lambda later: self.request("/api/again", {"mode": "same-folder", "plan": self.plan(), "starts": ["demo-r4"], "later": later})  # noqa: E731
+        status, _, raw = press("")   # a page that did not say it
+        self.assertEqual(status, 409)
+        self.assertIn("It is now 1 agent (demo-r4). Later, the next Resume", json.loads(raw)["error"])
+        self.assertEqual(press(console.later(self.trial))[0], 202)
+        _until(lambda: not self.app.checking.is_set(), 60)
 
     def test_a_refused_run_again_leaves_the_trial_as_it_was(self):
         before = self.trial.read_text()
