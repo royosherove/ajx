@@ -792,6 +792,53 @@ class KeptTests(unittest.TestCase):
         self.run_all(["prepare", "execute", "verify", "teardown"])   # not archived, as with --keep-workspace
         self.assertEqual([json.loads((self.out / f"runs/{name}/verify.json").read_text())["outcome"] for name in ("a-r1", "a-r2")], ["failed", "succeeded"])
 
+    def test_a_gitignore_is_never_taken_for_another_report(self):
+        # `git checkout` puts older reports back, with the .gitignore that a person changed: that one is nobody's to move, and what is moved stays out of git
+        for store in "", "; rm -rf state; touch state":   # or nobody can write there, so there are no second names
+            with self.subTest(store):
+                self.begin()
+                self.reports_trial("true", 3)
+                path, out = self.root / "trial/trial.toml", self.root / "trial/reports"
+                path.write_text(path.read_text().replace("[trial]\n", '[trial]\noutput_dir = "reports"\n', 1)
+                                + f"\n[[teardown]]\nrun = \"[ ! -e '{self.root}/old' ] || tar -C '{self.root}/old' -cf - . | tar -C '{out}/runs' -xUf -; rm -rf '{self.root}/old'\"\n")
+                self.sh(f"git init -q trial; mkdir {out}")
+                self.spec = specmod.load(str(path))
+                self.run_reports()
+                self.sh(f"for i in 1 2 3; do echo '# theirs' >> {out}/runs/a-r$i/.gitignore; done; sed -i.b s/20[2-9][0-9]-/2009-/g {out}/runs/*/state.json; rm {out}/runs/*/*.b; mv {out}/runs old; "
+                        f"rm -rf old/a-r3/[a-z]*; rm -rf {out}; mkdir {out}{store}")
+                self.said.clear()
+                self.run_reports()
+                self.sh(f"grep -c theirs {out}/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test ! -e {out}/replaced/.gitignore && test -e {out}/replaced/a-r1-*/state.json && test -e {out}/replaced/a-r1-*/.gitignore && ! grep theirs {out}/replaced/a-r1-*/.gitignore")
+                self.sh("! git -C trial add -An . | grep reports/r")
+                said = "\n".join(self.said)
+                self.assertEqual((said.count("NOTE a folder of a-r2 came back"), said.count("a folder of a-r3")), (1, 0), said)
+
+    def test_reports_that_come_back_stay_out_of_git(self):
+        # `reports` was there before, so each attempt has a .gitignore of its own; the person changed that of the first
+        self.reports_trial("true", 2)
+        path, out = self.root / "trial/trial.toml", self.root / "trial/reports"
+        path.write_text(path.read_text().replace("[trial]\n", '[trial]\noutput_dir = "reports"\n', 1)
+                        + f"\n[[teardown]]\nrun = \"echo '# mine' >> '{out}/runs/a-r1/.gitignore'; rm -rf '{out}'\"\n[[teardown]]\nrun = \"ls -A '{out}'/runs/* >> '{self.root}/seen'\"\n")
+        out.mkdir()
+        self.spec = specmod.load(str(path))
+        self.out, given_back, link = out, [], os.link
+
+        def links(source, target, **more):
+            link(source, target, **more)
+            if str(target).startswith(f"{out}/runs/"):
+                given_back.append(str(target)[len(f"{out}/runs/"):])
+        with mock.patch.object(os, "link", links):
+            self.run_reports()
+        self.assertEqual((self.root / "seen").read_text().split("\n")[0], ".gitignore")   # before the first record
+        for name in ("a-r1", "a-r2"):
+            self.assertEqual(next(at for at in given_back if at.startswith(name)), f"{name}/.gitignore")
+            self.assertTrue((out / "runs" / name / ".gitignore").read_text().startswith("# ajx made this file"))
+        self.assertTrue((out / "runs/a-r1/.gitignore").read_text().endswith("# mine\n"))
+        self.assertFalse((out / ".gitignore").exists())
+        self.sh(f"rm -rf {out} seen state; mkdir {out}; touch state")   # nobody can write there, so there are no second names
+        self.run_reports()
+        self.sh(f"head -1 seen | grep -Fx .gitignore && test -e {out}/runs/a-r2/.gitignore")
+
     def test_the_second_name_of_the_state_knows_of_the_cleanup_that_began(self):
         # After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
         self.reports_trial("true", 1)

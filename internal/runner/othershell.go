@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -42,8 +43,9 @@ var (
 	// Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 	eachJob     = []string{"GITHUB_TOKEN", "GH_TOKEN"}
-	leadsAnyway = regexp.MustCompile("(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)") // KIRO_HOME, KITTY_DB: no prefix of the list takes it
-	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV")      // it is named first in a question
+	renewed     = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"} // short-lived, and only an agent signs in with them
+	leadsAnyway = regexp.MustCompile("(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)")  // KIRO_HOME, KITTY_DB: no prefix of the list takes it
+	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV")       // it is named first in a question
 )
 
 const namedInQuestion = 6
@@ -59,9 +61,10 @@ func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 }
 
 func (r *Run) keptOut(auth plugin.Auth, name string) bool {
+	_, keys := plugin.AgentsOwn(r.Spec)
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
-	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) || plugin.AgentKey(name) ||
-		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
+	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) ||
+		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
@@ -80,20 +83,47 @@ func shellMark(key, name string, value ...string) string {
 
 // recordShell comes before the first command of an attempt.
 func (r *Run) recordShell() {
-	delete(r.State, "shell_values")
-	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), canReach)
-	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), commands)
-	if key == "" || !commands {
-		return
+	key, sign := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), true), ""
+	if key != "" {
+		sign = spec.KeyedDigest(key, "key")
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
 	values := M{}
 	for name, value := range util.Environ() {
 		if !r.notAsked(auth, name) {
-			values[name] = shellMark(key, name, value)
+			values[name] = "unknown" // without a key a mark would give a short value away
+			if key != "" {
+				values[name] = shellMark(key, name, value)
+			}
 		}
 	}
-	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "addresses": true, "ajx_names": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "values": values}
+}
+
+// noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
+func noMarks(sp M) string {
+	path := spec.Resolve(util.S(sp["path"]))
+	asks := func(check M) bool { // as otherShell does for a check that is due
+		return canReach(check) && (check["type"] != "shell" || slices.ContainsFunc(util.Maps(sp["cells"]), func(cell M) bool {
+			return spec.CheckReaches(sp, cell, util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), check)
+		}))
+	}
+	if len(util.List(sp["teardown"])) == 0 && !slices.ContainsFunc(util.Maps(sp["verify"]), asks) || spec.SettingsKey(path, true) != "" {
+		return ""
+	}
+	folder := filepath.Join(filepath.Dir(path), ".ajx-console")
+	return fmt.Sprintf("ajx cannot write and read %s, so it cannot tell later whether a shell is this one. What this call leaves owed (checks, a cleanup) then waits and asks first. "+
+		"Make that a folder which you can read and write; if `sudo ajx` or a container made it: `sudo chown -R \"$(id -u)\" %s`", folder, util.ShellQuote(folder))
+}
+
+// yesFile is the file of ajx's own folder with which the person says yes, or that of the attempt when ajx cannot use its own.
+func (r *Run) yesFile(name string) string {
+	path := spec.Resolve(util.S(r.Spec["path"]))
+	folder := filepath.Join(filepath.Dir(path), ".ajx-console")
+	if spec.SettingsKey(path, true) == "" || syscall.Access(folder, 2|1) != nil {
+		return filepath.Join(r.RunDir, name)
+	}
+	return filepath.Join(folder, name)
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
@@ -112,18 +142,28 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		checks = slices.Concat(checks, util.Maps(r.Spec["teardown"]), util.Maps(r.Spec["setup"]))
 	}
 	due, env := r.namedVariables(auth, checks), util.Environ()
-	names, others := due, util.MapOr(saved["others"]) // others: as that ajx kept them
+	names, others := slices.Concat(due, plugin.PaysWith(auth)), util.MapOr(saved["others"]) // others: as that ajx kept them
 	if reaches {
 		names = slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env))
 	}
 	found = map[string]string{}
-	anew, job := slices.Concat(terminals().anew, plugin.AgentsOwn(r.Spec)), strings.Fields(terminals().Job)
+	home, keys := plugin.AgentsOwn(r.Spec)
+	anew, job := slices.Concat(terminals().anew, home), strings.Fields(terminals().Job)
+	inFiles := sync.OnceValues(func() (sets, named []string) {
+		return spec.KeysInFiles(r.Spec, r.workspaceNow(), append(plugin.AgentKeys(), keys...))
+	})
+	leads := func(name string, set bool) bool { // a missing key leads on where a file has another one, a renewed one where a script reads it
+		sets, named := inFiles()
+		return slices.Contains(sets, name) || set && slices.Contains(named, name)
+	}
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.keptOut(auth, name) && (!slices.Contains(addressNames(checks), name) || then == "" && saved["addresses"] == nil) { // an older ajx kept no mark of the last ones
 			continue
-		} else if itsOwn := terminalSets(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
+		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !leads(name, set)) {
+			continue // a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
+		} else if itsOwn := terminalSets(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
 			continue
 		} else if !set {
@@ -152,7 +192,10 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 	return found, due, told, true
 }
 
-const keyLost = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+const (
+	keyLost = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+	noKey   = "ajx could not write and read `.ajx-console` when this attempt began, so it cannot tell what "
+)
 
 // marksLost: the attempt has marks of the shell, and the key that they were made with is not there.
 func (r *Run) marksLost() bool {
@@ -180,17 +223,25 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if len(asked) == 0 {
 		return ""
 	}
-	path, today, lost := spec.Resolve(util.S(r.Spec["path"])), []string{}, r.marksLost()
+	path, today, lost, never := spec.Resolve(util.S(r.Spec["path"])), []string{}, r.marksLost(), util.Get(r.State, "shell_values", "key") == ""
+	key := spec.SettingsKey(path, lost)
 	if lost {
 		today = append(today, r.workspaceNow()) // that yes is for its files, too
 	}
 	for _, name := range asked {
 		today = append(today, name+" "+found[name]+" "+os.Getenv(name))
 	}
-	yes := filepath.Join(filepath.Dir(path), ".ajx-console", "right-"+shellMark(spec.SettingsKey(path, lost), filepath.Base(path), strings.Join(today, "\n")))
+	mark := shellMark(util.OrStr(key, util.S(r.State["run_token"])), filepath.Base(path), strings.Join(today, "\n"))
+	if key == "" { // so short that nobody can test a guess with it, and another shell has another one: 4095 times of 4096
+		mark = mark[:3]
+	}
+	yes := r.yesFile("right-" + mark)
 	st, err := os.Stat(yes)
 	if r.saidRight = err == nil && st.ModTime().Unix() >= int64(util.Int(util.MapOr(r.State["shell_values"])["at"], 0)); r.saidRight {
-		r.saidLost = lost
+		r.saidLost = lost && !never
+		if r.saidOnce = ""; key == "" {
+			r.saidOnce = yes
+		}
 		return ""
 	}
 	later := func(name string) int { // what is likely to lead somewhere comes first
@@ -204,9 +255,14 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if rest != "" {
 		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost || strings.HasPrefix(found[asked[len(asked)-1]], "cannot")] + rest // those stand last
 	}
+	once := map[bool]string{true: ". That holds for one call, while ajx cannot use its folder"}[key == ""]
+	if never {
+		return fmt.Sprintf("%s%s. %sdiffers in this shell. So the commands could reach another database, server or account. The attempt stays as it is. "+
+			"Look where this shell leads them. If it is right as it is today, first type `touch %s`%s", asked[0]+" "+found[asked[0]], rest, noKey, util.ShellQuote(yes), once)
+	}
 	if lost {
 		return fmt.Sprintf("%s%s. %sdiffers in this shell and in the files of %s. So the commands could reach another database, server or account. The attempt stays as it is. "+
-			"Put that file back, or look where both lead. If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, keyLost, r.workspaceNow(), util.ShellQuote(yes))
+			"Put that file back, or look where both lead. If it is right as it is today, first type `touch %s`%s", asked[0]+" "+found[asked[0]], rest, keyLost, r.workspaceNow(), util.ShellQuote(yes), once)
 	}
 	return fmt.Sprintf("%s%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
 		"If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, util.ShellQuote(yes))
@@ -221,6 +277,9 @@ func (r *Run) acceptShell() error {
 		return nil
 	}
 	r.recordShell()
+	if r.saidOnce != "" { // there is no mark for the next call to look at, so it holds for this one alone
+		_ = os.Remove(r.saidOnce)
+	}
 	if r.saidLost {
 		r.State["files_right"] = true
 	}

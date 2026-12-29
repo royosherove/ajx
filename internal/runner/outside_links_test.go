@@ -20,12 +20,12 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name, Make, First, Setup, Worker, Check, Note, Outcome string
+			Name, Make, First, Setup, Worker, Check, Note, Outcome, Hooks string
 			Warn                                                   []string
 			Env                                                    map[string]string
 		}
 	}
-	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 46 {
+	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 61 {
 		t.Fatal(err, len(shared.Cases))
 	}
 	for name, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -57,6 +57,9 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 				if !strings.Contains(warned[i], want) {
 					t.Errorf("no %q in %q", want, warned[i])
 				}
+			}
+			if told := spec.LeftOutNotes(sp); len(told) > 1 || (len(told) == 1) != (c.Hooks != "") || !strings.Contains(strings.Join(told, ""), c.Hooks) {
+				t.Errorf("about hooks: %q", told)
 			}
 			r := newRun(t, sp, nil)
 			state, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "archive"}, false)

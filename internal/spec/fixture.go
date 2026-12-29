@@ -266,7 +266,7 @@ func notByAjx(sp M, root string) map[string]bool {
 		is, known := attempts[dir]
 		if !known {
 			own := 0
-			for _, file := range ownFiles {
+			for _, file := range ownFiles[1:] { // a person has a .gitignore, too
 				if isFile(root + "/" + dir + "/" + file) {
 					own++
 				}
@@ -388,7 +388,8 @@ func special(path string) string {
 	return "a device"
 }
 
-// LeftOutNotes is one line for the starting files that no copy can hold, and one for the person's own files in a folder that ajx writes to.
+// LeftOutNotes is one line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to,
+// and hookNotes.
 func LeftOutNotes(sp M) (notes []string) {
 	var found, own []string
 	_, shared, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) })
@@ -421,7 +422,7 @@ func LeftOutNotes(sp M) (notes []string) {
 		notes = append(notes, "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "+InputList(slices.Compact(own))+
 			". If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
 	}
-	return notes
+	return append(notes, hookNotes(sp)...)
 }
 
 // fixtureFilter gives note the names of what is no file and no folder.

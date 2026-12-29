@@ -1628,7 +1628,7 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     except FileExistsError:
         if not folder.is_dir():
             raise
-    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _ignore_marked(top):
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and ignore_marked(top):
         return ""
     tracked = _tracked_by_git(top or folder, siblings)
     if tracked:
@@ -1661,12 +1661,12 @@ def agent_folders(root, folders):
     with _IGNORE_LOCK:   # attempts prepare in parallel
         made = not root.exists()
         root.mkdir(parents=True, exist_ok=True)
-        if made and in_repository(root) or _ignore_marked(root):
+        if made and in_repository(root) or ignore_marked(root):
             with open(root / ".gitignore", "a", encoding="utf-8") as fh:
                 fh.write(("" if fh.tell() else _IGNORE_AGENT) + "".join(f"/{Path(f).name}/\n" for f in folders))
 
 
-def _ignore_marked(folder):
+def ignore_marked(folder):
     try:
         with open(Path(folder) / ".gitignore", "rb") as fh:
             return fh.read(len(_IGNORE_MARK)) == _IGNORE_MARK.encode()

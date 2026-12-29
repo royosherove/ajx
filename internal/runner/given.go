@@ -3,6 +3,9 @@ package runner
 import (
 	"crypto/rand"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,19 +20,23 @@ import (
 // can print it. So the attempt keeps a mark of each value that it was given, made with
 // .ajx-console/settings.key, and while one of them is not found here, what its commands
 // print is not written down. They run all the same, and their verdict counts. The value,
-// its length and a digest that a guess can be tested with are kept nowhere. given.py is
-// the same code.
+// its length and a digest that a guess can be tested with are kept nowhere. What one
+// attempt was given, a check of the next one can print too (a log, a file in the home),
+// so the marks of all attempts in the output folder count. given.py is the same code.
 
 // onlyHere makes the marks where there is no key: only this process can read them again.
 var onlyHere = rand.Text()
 
-var toldOlder sync.Once
+// keyless begins their sign.
+const keyless = "no key "
+
+var toldOlder, toldKeyless sync.Once
 
 // marks is how a value is marked, and a sign of the key.
 func (r *Run) marks(create bool) (mark func(string) string, sign string) {
 	salt, sign := r.salt(create)
 	if sign == "" {
-		salt, sign = onlyHere, spec.KeyedDigest(onlyHere, "key")
+		salt, sign = onlyHere, keyless+spec.KeyedDigest(onlyHere, "key")
 	}
 	return func(value string) string { return spec.KeyedDigest(salt, value)[:16] }, sign
 }
@@ -44,6 +51,14 @@ func (r *Run) addGiven() {
 			r.Log(fmt.Sprintf("[%s] WARNING an older ajx began this attempt and did not note which keys and passwords it was given. If one of them is not "+
 				"in this terminal, ajx cannot hide it in what the checks and the cleanup print: look at verify.json and teardown.json before you share "+
 				"them. This is so for each attempt that an older ajx began", r.RunID))
+		})
+	}
+	r.goneElsewhere() // the command can delete those reports
+	if slices.ContainsFunc(r.lookedElsewhere(), func(g givenThere) bool { return g.keyless }) {
+		toldKeyless.Do(func() {
+			r.Log(fmt.Sprintf("[%s] WARNING ajx could not write .ajx-console/settings.key beside the trial file when another attempt began, so it cannot tell whether that one was "+
+				"given a key or password that is missing or another one in this terminal. If so, a log or a file that still holds it shows it in what the commands print: "+
+				"look at verify.json and teardown.json before you share them", r.RunID))
 		})
 	}
 	values := util.Given()
@@ -94,8 +109,121 @@ func (r *Run) goneValues() []string {
 	return slices.Compact(names)
 }
 
-func whyNotKept(names []string) string {
-	return fmt.Sprintf("not kept: this attempt was given a value of %s that ajx does not find here, so it cannot hide it in this text", strings.Join(names, ", "))
+// givenElsewhere holds what the other attempts were given, by their state.json, and each settings.key that this process had, by its sign.
+var givenElsewhere = struct {
+	sync.Mutex
+	keys map[string]string
+	runs map[string]givenThere
+}{keys: map[string]string{}, runs: map[string]givenThere{}}
+
+type givenThere struct {
+	stamp   string   // of its state.json, and how many values were known
+	names   []string // of the variables whose value is gone
+	unread  bool     // its marks need a settings.key that is not there
+	keyless bool     // there was no settings.key: nobody can read them
+}
+
+// goneElsewhere is goneValues for the other attempts of this output folder, and for this one before it was prepared again.
+// unread: the marks of one cannot be read.
+func (r *Run) goneElsewhere() (names []string, unread bool) {
+	r.salt(false) // givenElsewhere.keys has today's then
+	known := map[string]bool{}
+	for value := range util.Given() {
+		known[value] = true
+	}
+	for _, value := range util.Environ() {
+		known[value] = true
+	}
+	runs := filepath.Dir(r.RunDir)
+	givenElsewhere.Lock()
+	for _, path := range util.GlobIn(runs, "*/state.json") {
+		st, err := os.Stat(path)
+		if err != nil || filepath.Dir(path) == r.RunDir {
+			continue
+		}
+		dev, ino := util.FileID(path)
+		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
+		if givenElsewhere.runs[path].stamp != stamp {
+			found := lookGiven(util.ReadMap(path), known) // a damaged one is told elsewhere
+			found.stamp = stamp
+			givenElsewhere.runs[path] = found
+		}
+	}
+	before := lookGiven(util.MapOr(r.State["given_before"]), known)
+	givenElsewhere.Unlock()
+	for _, found := range append(r.lookedElsewhere(), before) {
+		names, unread = append(names, found.names...), unread || found.unread
+	}
+	slices.Sort(names)
+	return slices.Compact(names), unread
+}
+
+func (r *Run) lookedElsewhere() (all []givenThere) {
+	givenElsewhere.Lock()
+	defer givenElsewhere.Unlock()
+	for path, found := range givenElsewhere.runs {
+		if dir := filepath.Dir(path); filepath.Dir(dir) == filepath.Dir(r.RunDir) && dir != r.RunDir {
+			all = append(all, found)
+		}
+	}
+	return all
+}
+
+func lookGiven(state M, known map[string]bool) (found givenThere) {
+	if copied := util.S(util.Get(state, "paths", "config_dir")) + "/auth.json"; isFile(copied) { // that worker can have renewed its sign-in just before ajx was killed or stopped
+		util.SignInFile(copied)
+		known = maps.Clone(known)
+		for value := range util.Given() {
+			known[value] = true
+		}
+	}
+	for sign, marks := range util.MapOr(state["given"]) {
+		if strings.HasPrefix(sign, keyless) { // of this process, or nobody can read them
+			found.keyless = found.keyless || !strings.HasSuffix(sign, spec.KeyedDigest(onlyHere, "key"))
+			continue
+		}
+		here := map[string]string{}
+		if key := givenElsewhere.keys[sign]; key == "" {
+			found.unread = true
+		} else {
+			salt := spec.KeyedDigest(key, util.S(state["run_token"]))
+			for value := range known {
+				here[spec.KeyedDigest(salt, value)[:16]] = value
+			}
+		}
+		for mark, name := range util.MapOr(marks) {
+			if value, there := here[mark]; there {
+				util.NoteSecret(util.S(name), value, 1) // hidden from now on, and not given to this attempt
+			} else {
+				found.names = append(found.names, util.S(util.Or(name, "a variable")))
+			}
+		}
+	}
+	if before := util.MapOr(state["given_before"]); len(before) > 0 { // the tries before, see stagePrepare
+		older := lookGiven(before, known)
+		found.names, found.unread, found.keyless = append(found.names, older.names...), found.unread || older.unread, found.keyless || older.keyless
+	}
+	return found
+}
+
+// whyNotKept is why what a command prints now is not written down, "" when it is; and what else the terminal says of it.
+func (r *Run) whyNotKept() (why, more string) {
+	names, whose, way, unread := r.goneValues(), "this attempt", "", false
+	if len(names) > 0 {
+		_, sign := r.marks(false)
+		for each := range util.MapOr(r.State["given"]) {
+			unread = unread || each != sign
+		}
+	} else if names, unread = r.goneElsewhere(); len(names) > 0 {
+		whose, way = "an earlier run of this trial", " (under any name)"
+	} else {
+		return "", ""
+	}
+	if unread {
+		more = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)"
+	}
+	return fmt.Sprintf("not kept: %s was given a value of %s that ajx does not find here, so it cannot hide it in this text", whose, strings.Join(names, ", ")),
+		more + ". Their verdicts count as always. To read it, run the command yourself in the workspace. Another time, go on in a terminal that has that value" + way
 }
 
 var (
@@ -114,13 +242,12 @@ func errorWords(line, why string) string {
 // a file or repeat an answer. Only the exit code of a shell command and the status of
 // an http answer are ajx's own words.
 func (r *Run) foundGiven(check, res M) M {
-	names := r.goneValues()
-	if len(names) == 0 || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") ||
+	why, more := r.whyNotKept()
+	if why == "" || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") ||
 		check["type"] == "file_exists" && res["detail"] == "0 match(es): []" {
 		return res
 	}
-	why := whyNotKept(names)
-	r.tellGone(why)
+	r.tellGone(why, more)
 	for _, words := range []string{"check crashed", "request failed"} {
 		if strings.HasPrefix(util.S(res["detail"]), words) {
 			why = words + "; " + why
@@ -131,15 +258,15 @@ func (r *Run) foundGiven(check, res M) M {
 
 // keepBack takes out of a command's result, and of its sign-in errors, what it printed when a value is gone.
 func (r *Run) keepBack(res M, errs []string) []string {
-	names := r.goneValues()
-	if len(names) == 0 {
+	why, more := r.whyNotKept()
+	if why == "" {
 		return errs
 	}
-	why, out := whyNotKept(names), []string{}
+	out := []string{}
 	for _, key := range []string{"stdout", "stderr"} {
 		if util.Truthy(res[key]) {
 			res[key] = why
-			r.tellGone(why)
+			r.tellGone(why, more)
 		}
 	}
 	for _, line := range errs {
@@ -148,18 +275,30 @@ func (r *Run) keepBack(res M, errs []string) []string {
 	return out
 }
 
-func (r *Run) tellGone(why string) {
-	if r.toldGone {
-		return
+func (r *Run) tellGone(why, more string) {
+	if !r.toldGone {
+		r.toldGone = true
+		r.Log(fmt.Sprintf("[%s] what its commands print is %s%s", r.RunID, why, more))
 	}
-	r.toldGone = true
-	_, sign := r.marks(false)
-	key := ""
-	for each := range util.MapOr(r.State["given"]) {
-		if each != sign {
-			key = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)"
+}
+
+// versionGiven is for the product's version, which a command prints too, and its line. One that is on record already, of before or of another
+// attempt, is no news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (sameVersion).
+func (r *Run) versionGiven(version, line string, before any) any {
+	if line == "" || version == before {
+		return version
+	}
+	why, more := r.whyNotKept()
+	if why == "" {
+		return version
+	}
+	for _, attempts := range spec.RecordedVersions(r.Spec) {
+		for _, was := range attempts {
+			if version == was.Before || version == was.After || version == was.Outside {
+				return version
+			}
 		}
 	}
-	r.Log(fmt.Sprintf("[%s] what its checks and its cleanup print is %s%s. Their verdicts count as always. To read it, run the command yourself in the "+
-		"workspace. Another time, go on in a terminal that has that value", r.RunID, why, key))
+	r.tellGone(why, more)
+	return util.Redacted + hiddenVersion(r.Spec, line, true)
 }

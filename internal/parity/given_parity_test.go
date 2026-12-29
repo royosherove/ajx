@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,10 @@ auth = "k"
 					call(first, "prepare,execute", "OPENAI_API_KEY="+key)
 					today, kept := map[string][]string{"none": nil, "another": {"OPENAI_API_KEY=" + made()}, "same": {"OPENAI_API_KEY=" + key}}[second], second == "same"
 					said := call(then, "verify,teardown", today...)
+					if yes := regexp.MustCompile("first type `touch ([^`]+)`").FindStringSubmatch(said); yes != nil && second == "another" { // another key is asked about first
+						os.WriteFile(yes[1], nil, 0o644)
+						said = call(then, "verify,teardown", today...)
+					}
 					run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
 					checks, _ := readJSON(filepath.Join(run, "verify.json"))["checks"].([]any)
 					if len(checks) != 3 {
@@ -89,7 +94,7 @@ auth = "k"
 					if strings.HasPrefix(fmt.Sprint(server["detail"]), "request failed; not kept") == kept {
 						t.Errorf("the server's check says %q", server["detail"])
 					}
-					if strings.Contains(said, "what its checks and its cleanup print is not kept") == kept {
+					if strings.Contains(said, "what its commands print is not kept") == kept {
 						t.Errorf("the terminal says %s", said)
 					}
 					state := readJSON(filepath.Join(run, "state.json"))

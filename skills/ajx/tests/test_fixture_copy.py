@@ -130,7 +130,7 @@ class FixtureCopyTests(unittest.TestCase):
                            "reports/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x"}}}',
                            "reports/late.md": "a note on the first attempt", "reports/aside/a-r1-old/state.json": "{}", "reports/aside/a-r1-old/report.html": "ajx",
                            "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
-                           "results/own.txt": "o", "results/share/issue.md": "ajx", "results/replaced/a-r1-0a1b2c3d/verify.json": "ajx",
+                           "results/own.txt": "o", "results/notes-r1/.gitignore": "*.tmp", "results/notes-r1/x.txt": "x", "results/share/issue.md": "ajx", "results/replaced/a-r1-0a1b2c3d/verify.json": "ajx",
                            "results/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": ["../results/share/issue.md"], "files": {}}', "results/matrix-plan.json": plan("t4/trial.toml", "before"), "results/runs/a-r1/state.json": "{}",
                            "trials/x/ajx-reports/p/old/matrix-plan.json": plan("trials/x/trial.toml", "trials/x/ajx-reports/p/old"), "trials/x/ajx-reports/mine.txt": "m",
                            "shared/data.csv": "d", "shared/matrix-plan.json": plan("t2/trial.toml", "shared"), "shared/runs/a-r1/state.json": "{}",
@@ -146,7 +146,7 @@ class FixtureCopyTests(unittest.TestCase):
         leave_out = specmod.fixture_leaves_out(spec)
         for name, want in (("src/a.txt", False), ("page.html", False), ("last.html", True), ("reports", False), ("reports/template.html", False), ("reports/css", False), ("reports/latest", False),
                            ("reports/css/a.css", False), ("reports/note.md", True), ("reports/matrix-plan.json", True), ("reports/matrix.md", True), ("reports/runs", True),
-                           ("reports/runs/a-r1/state.json", True), ("reports/runs/b-r1", True), ("reports/late.md", True), ("reports/aside", True), ("results", False), ("results/own.txt", False), ("results/share", True), ("results/replaced", True), ("results/runs", True), ("trials/x/ajx-reports", True), ("trials/x/ajx-reports/mine.txt", True),
+                           ("reports/runs/a-r1/state.json", True), ("reports/runs/b-r1", True), ("reports/late.md", True), ("reports/aside", True), ("results", False), ("results/own.txt", False), ("results/notes-r1", False), ("results/notes-r1/x.txt", False), ("results/share", True), ("results/replaced", True), ("results/runs", True), ("trials/x/ajx-reports", True), ("trials/x/ajx-reports/mine.txt", True),
                            ("shared", False), ("shared/data.csv", False), ("shared/matrix-plan.json", True), ("shared/runs", True),
                            ("docs/moved", False), ("docs/moved/runs/a-r1/state.json", False), ("docs/loose", True), ("t3/ajx-reports/p/x", True)):
             with self.subTest(name):
