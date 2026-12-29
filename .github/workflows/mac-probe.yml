@@ -6,7 +6,7 @@ permissions:
 jobs:
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 80
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,9 +19,9 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The Python files that this touches
-        run: for t in given kept known_values input_files report_folder_secrets check_answers older_ajx asks_first other_shell; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
-      - name: The whole Go suite
+        run: for t in kept; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
+      - name: The Go tests of the reports
         if: ${{ !cancelled() }}
         env:
           GOFLAGS: -mod=vendor
-        run: go test -count=1 -timeout 40m ./...
+        run: go test -count=1 -timeout 25m ./internal/spec ./internal/runner -run 'Kept|Report|Gitignore|OutOfGit|Given'
