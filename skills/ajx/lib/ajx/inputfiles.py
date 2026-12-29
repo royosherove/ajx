@@ -367,7 +367,7 @@ def _tree(spec, root, skip):
                 except OSError:
                     continue
                 link = stat.S_ISLNK(info.st_mode)
-                if (link or stat.S_ISDIR(info.st_mode)) and ignore(folder, [name]):
+                if ignore(folder, [name]) and not specmod.git_lock(path):
                     continue
                 if link:
                     try:

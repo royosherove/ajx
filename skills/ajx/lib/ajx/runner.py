@@ -48,7 +48,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import kept, kept_reports, other_shell, project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
+from . import agent_configuration, cargo_folder, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, given, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
@@ -6184,7 +6184,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             with util.say_when_slow():
-                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else [])
+                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) + cargo_folder.warnings(spec, starts) if starts else [])
                 warnings += prepared_inside(spec, plan) if not dry_run else []
             for warning in warnings:
                 log(f"WARNING {warning}")

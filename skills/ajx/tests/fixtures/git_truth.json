@@ -582,7 +582,7 @@
   },
   {
    "name": "git tracks the reports of a trial in the project",
-   "make": "mkdir -p proj/out/runs proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo r > out/runs/r && git init -q -b main && git add -f . && git commit -qm i",
+   "make": "mkdir -p proj/out/runs/a-r1 proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo '{}' > out/runs/a-r1/state.json && git init -q -b main && git add -f . && git commit -qm i",
    "setup": "true",
    "worker": "true",
    "check": "git diff --exit-code",
@@ -594,7 +594,7 @@
   },
   {
    "name": "the same, left out as the note says",
-   "make": "mkdir -p proj/out/runs proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo r > out/runs/r && git init -q -b main && git add -f . && git commit -qm i",
+   "make": "mkdir -p proj/out/runs/a-r1 proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo '{}' > out/runs/a-r1/state.json && git init -q -b main && git add -f . && git commit -qm i",
    "setup": "true",
    "worker": "true",
    "check": "git diff --exit-code -- . ':!out'",
