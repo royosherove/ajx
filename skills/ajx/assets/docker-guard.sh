@@ -93,9 +93,9 @@ ajx_t=$ajx_dir/$$
 trap 'rm -rf "$ajx_t"' EXIT
 trap 'exit 130' HUP INT TERM
 on() {
-  if [ -e "$ajx_t/hit" ] && [ -r "$ajx_dir/theirs" ]; then rm -rf "$ajx_t"; exec "$ajx_real" "$@"; fi
-  other "$@" # the folder went while this looked
-  no "its list of what is yours is gone, so it cannot tell what that would remove" lost
+  if [ -e "$ajx_t/hit" ] && [ -r "$ajx_dir/theirs" ] && { echo 1 >"$ajx_t/room"; } 2>/dev/null && [ -s "$ajx_t/room" ]; then rm -rf "$ajx_t"; exec "$ajx_real" "$@"; fi
+  other "$@" # the folder went while this looked. On a full disk nothing that was found is on record
+  no "its list of what is yours is gone, or the disk is full, so it cannot tell what that would remove" lost
 }
 # ask K WORDS ARGS: the first K-1 of ARGS, then WORDS (quoted for eval). K 0: docker itself, for docker-compose.
 ask() (

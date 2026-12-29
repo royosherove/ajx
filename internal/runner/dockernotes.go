@@ -14,7 +14,9 @@ import (
 // What each attempt knows of docker is noted a second time, outside of its reports: another trial does not see these, and a person can delete them. So
 // a volume that was the person's before one attempt is not taken for the leftover of that attempt by the next one. Digests only. (Python: docker_notes.py.)
 
-const noteDays = 30 // of an attempt that is over; without a note what it left counts as the person's
+// noteDays: of an attempt that is over; without a note what it left counts as the person's. A guard folder is of an ajx that was killed: its command can
+// still work, so no later ajx removes it at once.
+const noteDays, guardPrefix = 30, "guard-"
 
 // dockerHome is the folder of these notes; "" when there is none, and with makes when there can be none.
 func dockerHome(makes bool) string {
@@ -29,6 +31,9 @@ func dockerHome(makes bool) string {
 		}
 		if info, err := os.Stat(above); err != nil || !ownOrRoots(info) || os.MkdirAll(home, 0o700) != nil { // with sudo it would be root's folder in the person's home
 			return ""
+		}
+		if ignore := filepath.Join(home, ".gitignore"); !exists(ignore) {
+			_ = os.WriteFile(ignore, []byte("*\n"), 0o600) // the home can be a repository
 		}
 		break
 	}
@@ -56,8 +61,14 @@ func (r *Run) noteDocker(over bool) {
 		}
 		entries, _ := os.ReadDir(home)
 		for _, e := range entries {
-			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > noteDays*24*time.Hour {
-				removeGuard(filepath.Join(home, e.Name())) // also the folder of an ajx that was killed
+			days := noteDays
+			if strings.HasPrefix(e.Name(), guardPrefix) {
+				days = 1
+			} else if e.Name() == ".gitignore" {
+				continue
+			}
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Duration(days)*24*time.Hour {
+				removeGuard(filepath.Join(home, e.Name()))
 			}
 		}
 	}
@@ -131,13 +142,9 @@ func (r *Run) guardForget(names ...string) {
 // makeAlso writes the second folder; without it the first one stands alone.
 func (r *Run) makeAlso() {
 	if home := dockerHome(true); home != "" {
-		if r.guardAlso = r.alsoIn(home); r.writeGuard(r.guardAlso, r.guardFolder) != nil {
+		if r.guardAlso = filepath.Join(home, guardPrefix+randHex()); r.writeGuard(r.guardAlso, r.guardFolder) != nil {
 			removeGuard(r.guardAlso)
 			r.guardAlso = ""
 		}
 	}
-}
-
-func (r *Run) alsoIn(home string) string {
-	return filepath.Join(home, "guard-"+guardKey(resolvePath(r.RunDir)))
 }

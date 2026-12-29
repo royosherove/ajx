@@ -60,8 +60,6 @@ def _drop(run):
     _remove(run.run_dir / _NAME)
     if run.guard_also:
         _remove(run.guard_also)
-    if folder := docker_notes.home(False):
-        _remove(docker_notes.also_in(run, folder))
     made = str(run.state.get("docker_guard") or "")
     if os.path.dirname(made) == os.path.normpath(tempfile.gettempdir()) and os.path.basename(made).startswith(f"ajx-{_NAME}-"):
         _remove(Path(made))
@@ -216,6 +214,8 @@ def held(run):
     while time.monotonic() < end and any(next(each.glob("[0-9]*"), None) for each in places):   # one in the background still asks docker
         time.sleep(0.02)
     lines = [line for each in places if (each / "held").exists() for line in (each / "held").read_text(encoding="utf-8").splitlines()]
+    if not lines and docker_notes.did(run, "held"):   # no room on the disk
+        lines = [LOST]
     docker_notes.forget(run, "held")
     return next((line for line in lines if line in ("silent", LOST, ELSEWHERE)), None) or ", ".join(dict.fromkeys(lines))
 
@@ -247,11 +247,16 @@ def _look(run, first=False):
         lines, whole = compose_left.ask(docker, env, *args, most=_WAITS)
         return [(line + "\t\t\t\t").split("\t") for line in lines] if whole else None
     began = time.monotonic()
+    unknown = []
     containers = ask("ps", "-a", "--no-trunc", "--format", _CONTAINER)
     volumes = None if containers is None else ask("volume", "ls", "-q")
     if volumes:   # one can be gone by now: the answer has the others
-        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=_WAITS)[0]] or None
+        names = [name for name, *_ in volumes]
+        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *names, most=_WAITS)[0]] or None
+        unknown = [f"volume {name}" for name in names if name not in {row[0] for row in volumes or ()}]   # whose it is nobody knows
     networks = None if volumes is None else ask("network", "ls", "--no-trunc", "--format", _NETWORK)
+    if networks is None and volumes is not None and time.monotonic() - began < _WAITS:   # a proxy before docker can keep them away, and then nobody removes one
+        networks = []
     if networks is None:
         run.docker_hangs = time.monotonic() - began >= _WAITS   # not waited for at each stage
         return None
@@ -277,7 +282,7 @@ def _look(run, first=False):
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
-    found, whose, new, used = [], {}, set(), brought   # used: something of the attempt is there
+    found, whose, new, used = unknown, {}, set(), brought   # used: something of the attempt is there
     mine, busy = set(), set()   # compose projects in which this attempt has a container, or another one that is at work now
 
     def tell(kind, name, key, is_theirs):
@@ -323,7 +328,7 @@ def _look(run, first=False):
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
-        if key in ours or key in earlier or others is False and key in left - not_its:   # an attempt made it. Without a container the person can have used it since
+        if key in ours or key in earlier or (others is False and key not in theirs or kind == "network") and key in left - not_its:   # an attempt made it. A volume without a container the person can have used since
             theirs.discard(key)
             return
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
@@ -337,7 +342,7 @@ def _look(run, first=False):
         look("volume", name, project, _key("volume", name, at), compose_name._seconds(at))   # one that was removed and made again is another one
     for ident, name, project, at, *_ in networks:
         if name not in _OF_DOCKER:
-            look("network", name, project, _key("network", name, ident), compose_name._seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z"))
+            look("network", name, project, _key("network", name, ident), compose_name._seconds(re.sub(r"\.\d+", "", " ".join(at.split()[:3])), "%Y-%m-%d %H:%M:%S %z"))
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not docker_notes.did(run, "later")):   # an `up` in the background can have made no container yet
         docker_notes.forget(run, "brought", "later")
     run.docker_known = new
@@ -508,13 +513,13 @@ class Outside:
             docker, theirs, answered = shutil.which("docker", path=env["PATH"]), [], not _hung   # once is enough for a process
             if not docker:
                 return None
-            for words in (("ps", "-a", "--format", "container {{.Names}}"), ("volume", "ls", "--format", "volume {{.Name}}"), ("--version",)):
+            for words in (("ps", "-a", "--format", "container {{.Names}}"), ("volume", "ls", "--format", "volume {{.Name}}"), ("network", "ls", "--format", "network {{.Name}}"), ("--version",)):
                 if answered:
                     began = time.monotonic()
                     lines, whole = compose_left.ask(docker, env, *words, most=10)
                     _hung = _hung or time.monotonic() - began >= 10
                     if words[0] != "--version":
-                        theirs, answered = theirs + lines, whole
+                        theirs, answered = theirs + [line for line in lines if line.removeprefix("network ") not in _OF_DOCKER], whole
                     elif "podman" in " ".join(lines):
                         return None
             run_dir = self.tmp / f"docker{len(self.runs)}"

@@ -51,6 +51,12 @@ class DockerGuardTest(unittest.TestCase):
                 self.assertEqual(done.returncode == 1 and "ajx did not run this" in done.stderr, bool(want), done.stderr)
                 self.assertTrue(there or not want)
 
+    def test_a_full_disk_and_a_list_that_is_gone(self):
+        done, held, there = self.run_it("ulimit -f 0; docker compose -p shop down -v")
+        self.assertTrue(there and done.returncode, done.stderr)
+        done, held, there = self.run_it('rm "$1/theirs"; docker compose -p shop down -v || true')
+        self.assertEqual((held, there), ("lost", True), done.stderr)
+
     def test_all_else_comes_as_it_was_typed(self):
         done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")
         self.assertEqual((done.stdout, held), ("<cp><a  b><><*><it's>7\n", ""))

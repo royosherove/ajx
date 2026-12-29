@@ -270,7 +270,7 @@ func (o *Outside) Guard(env map[string]string) string {
 		if docker == "" {
 			return ""
 		}
-		for _, words := range [][]string{{"ps", "-a", "--format", "container {{.Names}}"}, {"volume", "ls", "--format", "volume {{.Name}}"}, {"--version"}} {
+		for _, words := range [][]string{{"ps", "-a", "--format", "container {{.Names}}"}, {"volume", "ls", "--format", "volume {{.Name}}"}, {"network", "ls", "--format", "network {{.Name}}"}, {"--version"}} {
 			if began := time.Now(); answered {
 				lines, whole := util.AskDocker(10*time.Second, docker, list, words...)
 				if time.Since(began) >= 10*time.Second {
@@ -279,7 +279,12 @@ func (o *Outside) Guard(env map[string]string) string {
 				if words[0] == "--version" && strings.Contains(strings.Join(lines, " "), "podman") {
 					return ""
 				} else if words[0] != "--version" {
-					theirs, answered = append(theirs, lines...), whole
+					for _, line := range lines {
+						if !dockersOwn(strings.TrimPrefix(line, "network ")) {
+							theirs = append(theirs, line)
+						}
+					}
+					answered = whole
 				}
 			}
 		}
@@ -348,9 +353,6 @@ func (r *Run) dropGuards() {
 	if r.guardAlso != "" {
 		removeGuard(r.guardAlso)
 	}
-	if home := dockerHome(false); home != "" {
-		removeGuard(r.alsoIn(home))
-	}
 	if made := util.S(r.State["docker_guard"]); filepath.Dir(made) == tempFolder() && strings.HasPrefix(filepath.Base(made), "ajx-"+guardName+"-") {
 		removeGuard(made)
 	}
@@ -378,6 +380,9 @@ func (r *Run) guardHeld() string {
 		text = append(text, part...)
 	}
 	r.guardForget("held")
+	if len(text) == 0 { // no room on the disk
+		return lostList
+	}
 	var names []string
 	for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
 		if line == "silent" || line == lostList || line == elsewhere {
@@ -395,7 +400,7 @@ func (r *Run) heldDocker(names string) M {
 		return M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
 	}
 	if names == lostList {
-		return M{"why": "the list of what docker had before this attempt was removed while the cleanup ran, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
+		return M{"why": "the list of what docker had before this attempt was gone while the cleanup ran, or the disk was full, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
 			"step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
 	}
 	if names == elsewhere {
@@ -418,6 +423,11 @@ func (r *Run) heldDocker(names string) M {
 	}
 	return M{"why": "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names,
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
+}
+
+// dockersOwn: docker has this network by itself.
+func dockersOwn(name string) bool {
+	return slices.Contains([]string{"bridge", "host", "none", "docker_gwbridge", "ingress"}, name)
 }
 
 // dockerTime reads the time that docker tells of a container or a network.
@@ -451,9 +461,18 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			words = append(words, row[0])
 		}
 		volumes = ask(words...)
-		whole = len(volumes) > 0 // one can be gone by now: the answer has the others
+		whole = len(volumes) > 0 // one can be gone by now: the answer has the others. Whose it is nobody knows
+		for _, name := range words[4:] {
+			if !slices.ContainsFunc(volumes, func(row []string) bool { return row[0] == name }) {
+				found = append(found, "volume "+name)
+			}
+		}
 	}
+	answers := whole
 	networks := ask("network", "ls", "--no-trunc", "--format", "{{.ID}}\t{{.Name}}\t"+`{{.Label "`+composeProject+`"}}`+"\t{{.CreatedAt}}")
+	if answers && !whole && time.Since(began) < dockerWaits { // a proxy before docker can keep them away, and then nobody removes one
+		networks, whole = nil, true
+	}
 	if !whole {
 		r.dockerHangs = time.Since(began) >= dockerWaits // not waited for at each stage
 		return nil, false
@@ -564,7 +583,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
 			ours[key] = true
 		}
-		if ours[key] || earlier[key] || there && !others && left[key] && !notIts[key] { // an attempt made it. Without a container the person can have used it since
+		if ours[key] || earlier[key] || (there && !others && !theirs[key] || kind == "network") && left[key] && !notIts[key] { // an attempt made it. A volume without a container the person can have used since
 			delete(theirs, key)
 			return
 		}
@@ -582,7 +601,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		look("volume", row[0], row[1], guardKey("volume", row[0], row[2]), made, err) // one that was removed and made again is another one
 	}
 	for _, row := range networks {
-		if !slices.Contains([]string{"bridge", "host", "none", "docker_gwbridge", "ingress"}, row[1]) { // docker's own
+		if !dockersOwn(row[1]) {
 			made, err := dockerTime(row[3])
 			look("network", row[1], row[2], guardKey("network", row[1], row[0]), made, err)
 		}

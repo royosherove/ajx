@@ -3912,7 +3912,7 @@ class Run(held_sign_in.Holder):
         if names == "silent":
             return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
         if names == docker_guard.LOST:
-            return {"why": "the list of what docker had before this attempt was removed while the cleanup ran, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
+            return {"why": "the list of what docker had before this attempt was gone while the cleanup ran, or the disk was full, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
                     "step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
         own = self.state.get("compose_project")
         remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))

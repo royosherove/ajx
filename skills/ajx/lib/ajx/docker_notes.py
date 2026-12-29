@@ -4,13 +4,16 @@ script before docker lies there too. (Go: internal/runner/dockernotes.go.)"""
 import contextlib
 import os
 import re
+import secrets
 import stat
 import time
 from pathlib import Path
 
 from . import inputfiles, kept, util, worker_owner
 
-_DAYS = 30   # of an attempt that is over; without a note what it left counts as the person's
+# Days, of an attempt that is over; without a note what it left counts as the person's. A guard folder is of an ajx that was killed: its command can
+# still work, so no later ajx removes it at once.
+_DAYS, _GUARD = 30, "guard-"
 _WORKSPACE = re.compile(r"[0-9a-f]{10}")
 
 
@@ -28,6 +31,8 @@ def home(makes):
             if not _own(next(each for each in (folder, *folder.parents) if os.path.lexists(each)).stat()):   # with sudo it would be root's folder in the person's home
                 return None
             folder.mkdir(0o700, parents=True, exist_ok=True)
+            if not (folder / ".gitignore").exists():
+                (folder / ".gitignore").write_text("*\n")   # the home can be a repository
         info = folder.lstat()
     except OSError:
         return None
@@ -45,8 +50,8 @@ def write(run, over=False):
             return
         with contextlib.suppress(OSError):
             for each in folder.iterdir():
-                if time.time() - each.lstat().st_mtime > _DAYS * 86400:
-                    remove(each)   # also the folder of an ajx that was killed
+                if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (1 if each.name.startswith(_GUARD) else _DAYS) * 86400:
+                    remove(each)
     with contextlib.suppress(OSError):
         util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
                                         "pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()})
@@ -65,7 +70,7 @@ def of_all(run, first):
         for name in filter(_WORKSPACE.fullmatch, os.listdir(folder) if folder else ()):
             with contextlib.suppress(OSError, ValueError):
                 if note := inputfiles._dict(util.read_json(folder / name, {})):
-                    notes[name] = {**note, "beside": name in notes}
+                    notes[name] = {**note, "beside": name in notes, **{of: [key for key in (note.get(of) if isinstance(note.get(of), list) else ()) if isinstance(key, str)] for of in ("theirs", "ours")}}
     return notes
 
 
@@ -100,15 +105,10 @@ def forget(run, *names):
                 (each / name).unlink()
 
 
-def also_in(run, folder):
-    from .docker_guard import _key
-    return folder / f"guard-{_key(os.path.realpath(run.run_dir))}"
-
-
 def make_also(run, write_guard):
     """Writes the second folder; without it the first one stands alone."""
     if folder := home(True):
-        run.guard_also = also_in(run, folder)
+        run.guard_also = folder / f"{_GUARD}{secrets.token_hex(5)}"
         if not write_guard(run, run.guard_also, run.guard_folder):
             return
         remove(run.guard_also)
