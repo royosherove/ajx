@@ -623,9 +623,10 @@ func declare(run M, runDir string, tel M) error {
 	if text != "" {
 		text += "\n"
 	}
-	if err := util.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(runDir, evidence.FinalMessageFile), text, nil); err != nil {
 		return err
 	}
+	run["final_message_sha256"] = util.Sha256Bytes([]byte(text))
 	if file != nil || before > 0 {
 		run["final_message"] = M{"characters": int64(util.RuneLen(whole)), "file": file, "earlier_lines": int64(before)}
 	}
@@ -1536,9 +1537,19 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	}
 	if fresh := evidence.WithVerification(digest, verify, state); fresh != digest && !util.Truthy(run["example"]) {
 		digest = fresh
-		if err := util.WriteFile(filepath.Join(runDir, "digest.md"), []byte(digest), 0o644); err != nil {
+		path := filepath.Join(runDir, "digest.md")
+		if sums := util.List(util.MapOr(state["pages"])["digest.md"]); !spec.VerdictKnown(path, sums) { // words elsewhere in it stay where they are
+			if err := util.KeepPage(path, util.OrStr(spec.WhyKept(path, state["pages"]), "was changed after ajx wrote it")); err != nil {
+				return err
+			}
+		}
+		if err := util.WriteFile(path, []byte(digest), 0o644); err != nil {
 			return err
 		}
+	}
+	digestAt := filepath.Join(runDir, "digest.md")
+	if sums := spec.PageSums(digestAt); len(sums) > 2 && !util.Truthy(run["example"]) && spec.VerdictKnown(digestAt, util.List(util.MapOr(state["pages"])["digest.md"])) {
+		run["digest_checks"] = sums[2]
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])

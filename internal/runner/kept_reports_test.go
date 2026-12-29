@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -257,6 +259,71 @@ func TestWordsBelowTheChecksInADigest(t *testing.T) {
 		t.Fatal(said)
 	}
 	k.sh("grep -q 'see ticket 7' " + out + "/replaced/a-r1-*/digest.md")
+}
+
+// Fault H1000: asks.md was kept as asks.earlier.md, and these were written over without a word.
+func TestWordsInAPageWithoutAMarkStayWhenAjxWritesItAgain(t *testing.T) {
+	k := newKeptTrial(t)
+	path := k.trial("true", 1)
+	at := k.root + "/trial/ajx-reports/p/t/runs/a-r1"
+	k.run(path, false, "prepare", "execute", "verify", "teardown", "normalize", "measure", "render", "archive")
+	var said []string
+	note := util.PageNote
+	util.PageNote = func(line string) { said = append(said, line) }
+	t.Cleanup(func() { util.PageNote = note })
+	earlier := func(want string, stages ...string) {
+		t.Helper()
+		said = nil
+		if len(stages) > 0 {
+			k.run(path, false, stages...)
+		} else if err := render.RunReport(at); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, line := range said {
+			got = append(got, line[strings.LastIndex(line, " ")+1:])
+		}
+		if strings.Join(got, " ") != want {
+			t.Fatal(said, "want", want)
+		}
+	}
+	earlier("", "normalize", "render")
+	for _, nth := range []string{"", "-2"} {
+		k.sh("cd " + at + " && for f in digest.md digest.narrator.md; do echo my words" + nth + " >> $f; done")
+		earlier("digest.earlier"+nth+".md digest.narrator.earlier"+nth+".md", "normalize", "render")
+		k.sh("cd " + at + " && grep -c 'my words" + nth + "$' *.earlier" + nth + ".* && ! grep -l 'my words' digest.md digest.narrator.md")
+	}
+	verdict := func(n string) { k.sh("cd " + at + " && sed -i.b 's/exit=[0-9]/exit=" + n + "/' verify.json && rm *.b") }
+	k.sh("cd " + at + " && sed -i.b 's/^Result: /flaky: &/' digest.md && rm *.b")
+	verdict("3")
+	earlier("digest.earlier-3.md") // `ajx report` with another verdict
+	verdict("4")
+	earlier("")
+	k.sh("grep -q exit=4 " + at + "/digest.md")
+	verdict("5")
+	earlier("", "normalize")
+	k.sh("cd " + at + " && sed -i.b '/^## Reporter/s/$/ my words/' digest.md && rm *.b") // on the line that ajx looks for
+	earlier("")
+	earlier("digest.earlier-4.md", "normalize")
+	telemetry := util.ReadMap(at + "/telemetry.execute.json")
+	telemetry["final_text"] = "done"
+	_ = util.WriteJSON(at+"/telemetry.execute.json", telemetry)
+	earlier("")
+	k.sh("echo my words >> " + at + "/final-message.txt")
+	earlier("final-message.earlier.txt")
+	k.sh("grep -qx done " + at + "/final-message.txt && ! grep -q words " + at + "/final-message.txt")
+	said = nil
+	k.sh("echo '# told' > " + at + "/journey.md")
+	for _, claim := range []string{"one", "two"} {
+		if err := reporter.WriteErrata(at, []M{{"journey_claim": claim, "evidence": "x"}}); err != nil {
+			t.Fatal(err)
+		}
+		k.sh("echo my words >> " + at + "/journey.md")
+	}
+	k.sh("cd " + at + " && grep -q 'my words' journey.earlier.md && grep -q two journey.md && ! grep -q one journey.md")
+	if len(said) != 1 || !strings.Contains(said[0], spec.NoNote) {
+		t.Fatal(said)
+	}
 }
 
 // Fault SC16-2: a stop left a cleanup owed, `git checkout .` put older reports there, and nothing named it any more.

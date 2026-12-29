@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import edited_page, file_id, kept_pages, page_marked, own_folder, read_json, write_json, wrote, wrote_it
+from .util import edited_page, file_id, keep_page, kept_pages, page_marked, own_folder, read_json, write_json, write_text, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -647,28 +647,66 @@ def other(file, path, copy):
 
 
 # The pages of an attempt that ajx writes without its mark. `pages` in its state has the page_sums of each.
-PLAIN_PAGES = ("digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md")
+PLAIN_PAGES = ("digest.md", "digest.narrator.md", "narrate.prompt.md", "extract.prompt.md", "journey.md", "final-message.txt")
+
+
+def _plain_sums(folder, name, pages):
+    """How ajx wrote this page last. None: that is not on record. pages: as the state of the attempt has them."""
+    if name == "final-message.txt" and (last := _record(f"{folder}/run.json").get("final_message_sha256")):   # `ajx report` writes it too
+        return [last]
+    return pages.get(name) if isinstance(pages, dict) else None
 
 
 def page_sums(path):
-    """What tells what ajx wrote from what a person changed in it: all, and a digest without its verdict, which `ajx report` writes anew."""
+    """What tells what ajx wrote from what a person changed in it: all, and a digest without its verdict, which `ajx report` writes anew, and that verdict."""
     from .evidence import VERIFICATION_HEADING
     text = b""
     with suppress(OSError):
         text = Path(path).read_bytes()
     start = text.rfind(f"\n{VERIFICATION_HEADING}".encode())
     end = text.find(b"\n\n## ", start + 1)
-    return [hashlib.sha256(one).hexdigest() for one in (text, *([text[:start] + text[end:]] if start >= 0 and end >= 0 else []))]
+    return [hashlib.sha256(one).hexdigest() for one in (text, *([text[:start] + text[end:], text[start:end]] if start >= 0 and end >= 0 else []))]
 
 
 def _ajx_wrote(path, sums):
     """The copy of a page is as ajx wrote it. sums: as its state has them."""
-    from .evidence import with_verification
+    now = page_sums(path)
+    return now[0] == sums[0] or len(now) > 1 and now[1:2] == sums[1:2] and verdict_known(path, sums)
+
+
+def verdict_known(path, sums):
+    """The verdict in a digest is as ajx wrote it, at first or since: `ajx report` notes the one it wrote in run.json (`digest_checks`)."""
+    from .evidence import VERIFICATION_HEADING, with_verification
     now, folder = page_sums(path), os.path.dirname(path)
-    if now[0] == sums[0]:
-        return True
+    verify = _record(f"{folder}/verify.json")
     text = Path(path).read_bytes().decode("utf-8", "replace")
-    return len(now) > 1 and now[1:] == sums[1:] and with_verification(text, _record(f"{folder}/verify.json"), _record(f"{folder}/state.json")) == text
+    return (len(now) < 2 or now[2:] == sums[2:] or now[2] == _record(f"{folder}/run.json").get("digest_checks")
+            or bool(verify) and f"\n{VERIFICATION_HEADING}\n" in text   # else with_verification can write nothing
+            and with_verification(text, verify, _record(f"{folder}/state.json")) == text)
+
+
+# This is said of one that an older ajx, or something else, can have written.
+NO_NOTE_OF_IT = "was there, and ajx has no note that it wrote it: an older ajx did, or something else"
+
+
+def why_kept(path, pages):
+    """For a page without a mark that stands where ajx writes one now: why it is not known as what ajx wrote last. "": it is."""
+    sums = _plain_sums(*os.path.split(path), pages)
+    if not os.path.lexists(path) or sums and os.path.exists(path) and _ajx_wrote(path, sums):
+        return ""
+    return "was changed after ajx wrote it" if sums else NO_NOTE_OF_IT
+
+
+def write_plain(path, text, pages):
+    """Writes such a page. pages: as the state of the attempt has them."""
+    path = str(path)
+    if why := why_kept(path, pages):
+        old = b"?"
+        with suppress(OSError):
+            old = Path(path).read_bytes()
+        if old != text.encode() and old.strip():   # else nothing is lost
+            keep_page(path, why)
+    write_text(path, text)
 
 
 def edited_in(there, copy):
@@ -685,10 +723,10 @@ def edited_in(there, copy):
             if not NO_NOTE.match(file) and not _same(path, f"{there}/{file}"):
                 theirs.append(file)
         elif edited_since(path, f"{there}/{file}"):
-            plain = file in PLAIN_PAGES
-            if plain and not (pages or {}).get(file) or not plain and pages is None and not page_marked(path):
+            plain, sums = file in PLAIN_PAGES, _plain_sums(copy, file, pages)
+            if plain and not sums or not plain and pages is None and not page_marked(path):
                 unknown.append(file)
-            elif not plain or not _ajx_wrote(path, pages[file]):
+            elif not plain or not _ajx_wrote(path, sums):
                 theirs.append(file)
     return theirs, unknown
 
@@ -716,7 +754,7 @@ def other_copies(out):
 def edited_since(copy, there):
     """The copy is a page that the person changed after ajx wrote it, and something else is there now."""
     folder = os.path.dirname(there)
-    return (copy.endswith((".md", ".html")) and not _same(copy, there) and edited_page(copy)[0]
+    return (copy.endswith((".md", ".html", "/final-message.txt")) and not _same(copy, there) and edited_page(copy)[0]
             and not any(_same(copy, f"{folder}/{name}") for name in kept_pages(folder)))   # ajx wrote it anew, and kept that one beside it
 
 
