@@ -15,7 +15,7 @@ from pathlib import Path
 from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
-from .util import codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file
+from .util import codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file, taken_by_git
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -2147,12 +2147,12 @@ _ONLY_TRACKED = ". Reports of ajx come in only when git tracks them, whatever fo
 
 def left_out_notes(spec):
     """One line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to, and
-    outside_links.hook_notes."""
-    found, shared = [], {}
+    outside_links.hook_notes. First util.taken_by_git."""
+    found, shared, taken = [], {}, [line for line in (taken_by_git(spec["trial"]["output_dir"], [f"runs/{cell['id']}-r999" for cell in spec["cells"]]),) if line]
     try:
         fixture_filter(spec, special=found, shared=shared)
     except SpecError:
-        return []   # said elsewhere, and nothing is copied
+        return taken   # said elsewhere, and nothing is copied
     from . import inputfiles, outside_links, project_files   # they import this module
     notes = [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {inputfiles.listing(found)}"] if found else []
     fixture, workspaces, own = os.path.realpath(spec["task"].get("fixture_dir") or "/"), _own_folders(spec)[3], set()
@@ -2186,7 +2186,7 @@ def left_out_notes(spec):
     if old:
         notes.append("git tracks these reports of earlier attempts, so the workspace gets them and the worker can read them: "
                      f"{inputfiles.listing(sorted(old, key=os.fsencode))}. If it must not, move them out of {fixture}")
-    return notes + outside_links.hook_notes(spec)
+    return taken + notes + outside_links.hook_notes(spec)
 
 
 def fixture_filter(spec, dst=None, special=None, shared=None):

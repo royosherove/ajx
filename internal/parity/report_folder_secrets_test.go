@@ -24,13 +24,20 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		t.Skip("no git")
 	}
 	secret := "made-up" + "-value-" + "0001"
+	// An attempt of an ajx that wrote no .gitignore, committed, and one more to come.
+	committed := "($AJX run trial.toml --no-synthesis || true) && find ajx-reports -name .gitignore -delete && sed -i.old 's/^repetitions = 1/repetitions = 2/' trial.toml && rm trial.toml.old && git add -A && $COMMIT"
+	opened := "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old"
+	closed := `eval "$($AJX validate trial.toml 2>&1 | sed -n 's/^.*out of git, type: //p')" && grep -q runs ajx-reports/p/t/.gitignore`
 	for _, c := range []struct {
 		name, slow string
 		output     string // [trial] output_dir
 		before     string // what a person did before the run
 		workspace  string
 		more       []string
-		open       bool // the person chose to have git take the reports
+		open       bool   // the person chose to have git take the reports
+		takes      string // when only that file of each attempt
+		ours       bool   // ajx made the output folder
+		pages      bool   // git tracks pages of ajx in it, and the first attempt
 	}{
 		{name: "a run"},
 		{name: "a stop", slow: "stop"},
@@ -39,9 +46,26 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		{name: "keep the workspace", more: []string{"--keep-workspace"}},
 		{name: "a folder an older ajx made", before: "mkdir -p ajx-reports/p/t/share"},
 		{name: "a folder the person made", output: "out", before: "mkdir out && echo mine > out/notes.md"},
-		{name: "tracked reports", open: true, before: "mkdir -p ajx-reports/p/t && echo hi > ajx-reports/p/t/README && git add . && $COMMIT"},
-		{name: "tracked reports beside it", open: true, before: "mkdir -p ajx-reports/p/t0 && echo {} > ajx-reports/p/t0/matrix-plan.json && git add . && $COMMIT"},
-		{name: "tracked reports that were deleted", open: true, before: "mkdir -p ajx-reports/p/t && echo hi > ajx-reports/p/t/README && git add . && $COMMIT && rm -r ajx-reports"},
+		{name: "a report before the first run", before: "$AJX report trial.toml --no-synthesis && git add -A && $COMMIT"},
+		{name: "a report first in another folder", output: "new/out", before: "$AJX report trial.toml --no-synthesis && git add -A && $COMMIT", ours: true},
+		{name: "an own file that git tracks", before: "mkdir -p ajx-reports/p/t && echo hi > ajx-reports/p/t/README && git add . && $COMMIT"},
+		{name: "a page that git tracks", before: "$AJX report trial.toml --no-synthesis && rm ajx-reports/p/t/.gitignore && git add . && $COMMIT", pages: true},
+		{name: "a plan that git tracks beside it", before: "mkdir -p ajx-reports/p/t0 && echo {} > ajx-reports/p/t0/matrix-plan.json && git add . && $COMMIT"},
+		{name: "an own file added as ajx says", output: "out", before: "mkdir out && echo mine > out/notes.md && git add -f out/notes.md && $COMMIT"},
+		{name: "own runs that git tracks", before: "mkdir -p ajx-reports/p/own/runs/exp-1 && echo {} | tee ajx-reports/p/own/runs/exp-1/run.json > ajx-reports/p/own/runs/exp-1/state.json && git add . && $COMMIT"},
+		{name: "tracked attempts", open: true, before: committed},
+		{name: "tracked attempts and a rule for the raw output", open: true, before: committed + " && echo '*.jsonl' >> .git/info/exclude"},
+		{name: "tracked attempts without the plan", open: true, before: committed + " && git rm -q --cached ajx-reports/p/t/matrix-plan.json && $COMMIT"},
+		{name: "opened and deleted", open: true, before: opened + " && git add -A && $COMMIT && rm -r ajx-reports"},
+		{name: "opened with an own rule and deleted then closed as ajx says", before: opened + " && echo '/mine.txt' >> ajx-reports/p/t/.gitignore && git add -A && $COMMIT && rm -r ajx-reports && " + closed + " && grep -q mine ajx-reports/p/t/.gitignore && git add -A && $COMMIT", pages: true},
+		{name: "opened for one file of each", open: true, takes: "run.json", before: opened + ` && printf '/runs/*/*\n!/runs/*/run.json\n' >> ajx-reports/p/t/.gitignore`},
+		{name: "opened for one cell", open: true, before: opened + ` && printf '/runs/*\n!/runs/c-*\n' >> ajx-reports/p/t/.gitignore`},
+		{name: "opened and closed again by hand", before: opened + " && git add -A && $COMMIT && echo '*' >> ajx-reports/p/t/.gitignore", pages: true},
+		{name: "tracked attempts beside it", open: true, before: "mkdir -p ajx-reports/p/t0/runs/c-r1 && echo {} | tee ajx-reports/p/t0/matrix-plan.json ajx-reports/p/t0/runs/c-r1/run.json > ajx-reports/p/t0/runs/c-r1/state.json && git add . && $COMMIT"},
+		{name: "tracked attempts that were deleted", open: true, before: committed + " && rm -r ajx-reports"},
+		{name: "tracked attempts that were deleted and closed as ajx says", pages: true, before: committed + " && rm -r ajx-reports && " + closed},
+		{name: "opened as artifacts.md says", open: true, before: opened},
+		{name: "tracked attempts and closed as ajx says", pages: true, before: committed + " && " + closed},
 	} {
 		for _, which := range []string{"py", "go"} {
 			t.Run(which+" "+c.name, func(t *testing.T) {
@@ -57,11 +81,15 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				ajx := goBin
+				if which == "py" {
+					ajx = python + " -I " + filepath.Join(root, "skills", "ajx", "bin", "ajx")
+				}
 				shell := func(line string) string {
 					cmd := exec.Command("/bin/sh", "-c", line)
 					cmd.Dir = repo
 					cmd.Env = append(env(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-						"COMMIT="+git+" -c user.name=n -c user.email=n@example.com commit -qm x")
+						"AJX="+ajx, "PATH="+at("bin")+":"+os.Getenv("PATH"), "COMMIT="+git+" -c user.name=n -c user.email=n@example.com commit -qm x --allow-empty")
 					out, err := cmd.CombinedOutput()
 					if err != nil {
 						t.Fatalf("%s: %v\n%s", line, err, out)
@@ -101,6 +129,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
 				write("repo/trial.toml", `[trial]
 id = "t"
 product = "p"
+repetitions = 1
 workspace_root = "`+workspace+`"
 `+output+`
 [task]
@@ -179,10 +208,16 @@ environment = "dev"
 						return nil
 					})
 				}
+				if strings.Contains(said.String(), "`git add` takes the reports of new attempts") != c.open {
+					t.Errorf("git takes the attempts: %v. ajx said before the start:\n%s", c.open, said.String())
+				}
+				if c.pages { // what the person typed can be gone again, and is in no commit
+					shell("git clean -fdq && git checkout -q .")
+				}
 				shell("git add .")
 				staged := shell("git diff --cached --name-only")
 				if c.open {
-					if !strings.Contains(staged, "ajx-reports/p/t/index.html") {
+					if !strings.Contains(staged, "ajx-reports/p/t/index.html") || !strings.Contains(staged, "/"+util.OrStr(c.takes, "state.json")) || c.takes != "" && strings.Contains(staged, "/state.json") {
 						t.Errorf("a person who commits the reports finds them left out:\n%s\n%s", staged, said.String())
 					}
 					return
@@ -193,12 +228,12 @@ environment = "dev"
 					}
 					data, _ := os.ReadFile(filepath.Join(repo, name))
 					// In a folder the person made, only the pages are open to git; ajx puts no .gitignore there.
-					if strings.HasPrefix(name, "ajx-reports/") || strings.Contains(name, "/runs/") || strings.HasPrefix(name, ".ajx-console/") ||
+					if strings.HasPrefix(name, "ajx-reports/") && !c.pages || strings.Contains(name, "/runs/") && !(c.pages && strings.Contains(name, "/runs/c-r1/")) || strings.HasPrefix(name, ".ajx-console/") ||
 						strings.Contains(string(data), secret) {
 						t.Errorf("`git add .` takes %s", name)
 					}
 				}
-				if c.output != "" {
+				if c.output != "" && !c.ours {
 					if _, err := os.Lstat(filepath.Join(out, ".gitignore")); err == nil {
 						t.Error("ajx wrote a .gitignore into a folder it did not make")
 					}

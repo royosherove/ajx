@@ -45,7 +45,7 @@ class WhoseReportsTests(unittest.TestCase):
         git(repo, "init", "-q")
         git(repo, "add", "-f", ".")
         git(repo, "rm", "-q", "--cached", "-r", *scene["untracked"])
-        spec = {"path": f"{repo}/trials/x/trial.toml", "task": {"fixture_dir": str(repo)},
+        spec = {"path": f"{repo}/trials/x/trial.toml", "task": {"fixture_dir": str(repo)}, "cells": [],
                 "trial": {"output_dir": f"{repo}/trials/x/ajx-reports/p/x", "workspace_root": f"{top}/ws", "order_seed": 0, "repetitions": 1}}
         leave_out = specmod.fixture_leaves_out(spec)
         for name, want in sorted(scene["left_out"].items()):   # a folder before what is in it, as a copy goes
