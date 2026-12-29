@@ -244,7 +244,7 @@ def identity(run, res):
 
 def program_version(run, text, before=None):
     """What an agent or a tool says of its version. One that is on record already is no news; of another one the number stays."""
-    why, more = _why(run) if text and text != before and not text.startswith("unavailable (") else ("", "")
+    why, more = _why(run) if isinstance(text, str) and text and text != before and not text.startswith("unavailable (") else ("", "")
     if not why or text in _versions_on_record(run):
         return text
     if number := re.search(r"(?<![\w.-])\d{1,5}(\.\d{1,5}){1,3}(?![\w.])", text):
