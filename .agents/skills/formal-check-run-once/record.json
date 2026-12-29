@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "0878c10c02d9886b3dbd02365371acf76ab69908",
+  "sync_commit": "2a8a9f26d2be4de2d2f453eb5044a1cd077a10bd",
   "checks": [
     {
       "id": "go",
@@ -443,7 +443,7 @@
     {
       "file": "internal/runner/lock.go",
       "function": "AcquireMatrixLock",
-      "sha256": "df6ca381bb1fa15595cd971cef6a74ab773a557272191c972a9210d9b9c5dc73"
+      "sha256": "6b9205dbc0b576b12328c6a1d71cffc90bddab7c2178701f721b6cf7d5dbb46e"
     },
     {
       "file": "internal/runner/lock.go",
@@ -468,12 +468,12 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "RunMatrix",
-      "sha256": "8f68458e69bb41184c97fbbdd8e4a93f55a6456e1f1c5d4de16e399eaa02dfed"
+      "sha256": "2258914dbd80da934b0293471444ee29de6a1d6953f3d926de09271cbe3a80e6"
     },
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "c89d63c316cf17ceacf188c74057ccbea5a74abdce83d3496490cdf037b611ef"
+      "sha256": "6563470f064710707428fa18bcb2c7ef4c318b799f4eae5df3dd74f59328bb45"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -583,7 +583,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "acquire_lock",
-      "sha256": "86eadbcb1258eddcb7666cdcc1f0046b8d0d629258d6dea8505b701e09503f35"
+      "sha256": "a8724ca925ec51630f5dd26ed268b21dbdd4ddb00f6bb792babeabff60cb4cfc"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -593,7 +593,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "8265537970eae22f015b77ed9824696b73ec9d95e204c0e310524484be106f71"
+      "sha256": "8e14e9baf99898cb4420587156fc9d4fa0049766ac512636183da02801b2cb06"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -668,7 +668,7 @@
     {
       "file": "internal/ci/output.go",
       "function": "Session.claimOutput",
-      "sha256": "eeba12f0b5a6952611cb600c8c02c33415f55a668631fa3a1e8de138e82ec4d7"
+      "sha256": "13a64da75c9711209bfd5a5b8e9fe092b832d3fd5208cdbc830f00ee348a0b87"
     },
     {
       "file": "internal/runner/run.go",

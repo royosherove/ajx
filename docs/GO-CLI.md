@@ -462,7 +462,8 @@ console; `next_when` has one entry per command (`always`, `always`,
 says in words.
 `doctor --json` includes `coordinator` readiness for local process control,
 with specific problems and remediation when a sandbox prevents it.
-`status --json` includes the observed `runner` state and a
+`status --json` includes the observed `runner` state, `other_runs` (only while
+another run of the same trial file works in another output folder: its number, start and folder) and a
 `runner_state` per attempt. A missing or unrelated folder is an error; a valid
 unstarted trial has an empty run list. Cleanup is confirmed only from recorded
 cleanup results. `results` reads the same saved files as `status` and adds each

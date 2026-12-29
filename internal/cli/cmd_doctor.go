@@ -371,7 +371,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["runner_warnings"] = strs(prefixes)
-		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), append(append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...), spec.OwnServerWarnings(sp, plan)...)...) {
+		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), append(append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...), append(spec.OwnServerWarnings(sp, plan), spec.CargoWarnings(sp, plan)...)...)...) {
 			r.line("    WARNING %s", w)
 		}
 		for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.OwnNotes(sp, plan)) {
@@ -425,6 +425,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			}
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
+				if err == nil {
+					err, _ = runner.SecondRun(path, util.S(sp["_output_name"]))
+				}
 				left, call := runner.LeftProblem(sp)
 				if err == nil && left != "" {
 					err = errors.New(left)

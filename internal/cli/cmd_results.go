@@ -271,6 +271,8 @@ func resultsDoc(path string) (int, util.M, error) {
 			doc["summary"] = noRunsYet("", out, nil)
 		} else if left := util.S(status["left_worker"]); left != "" {
 			doc["summary"] = "No runs recorded here, but " + left
+		} else if other := util.S(status["other_runs"]); other != "" {
+			doc["summary"] = "No runs recorded here. " + other
 		}
 	}
 	return code, doc, nil

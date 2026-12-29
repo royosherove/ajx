@@ -70,6 +70,12 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if left, _ := LeftProblem(sp); left != "" {
 			return nil, &LockedError{left}
 		}
+		refused, note := SecondRun(out, util.S(sp["_output_name"]))
+		if refused != nil {
+			return nil, refused
+		} else if note != "" {
+			tell(note)
+		}
 	}
 	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
@@ -902,7 +908,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		more, err := util.While(ctx, func() (more []string) {
 			if len(starts) > 0 {
-				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts))
+				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts), spec.CargoWarnings(sp, starts))
 			}
 			if !o.DryRun {
 				more = append(more, PreparedInside(sp, plan)...)

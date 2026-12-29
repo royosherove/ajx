@@ -36,7 +36,7 @@ func ensureIdle(trial string, entries []M) (M, error) {
 	}
 	if job := activeJob(trial, entries, outputDir(trial, sp)); job != nil {
 		cmd := util.OrStr(pstr(job["command"]), "a command")
-		return nil, Conflict("%s is still running (pid %s)", cmd, py(job["pid"]))
+		return nil, Conflict("%s is still running (pid %s)%s", cmd, py(job["pid"]), util.S(job["ways"]))
 	}
 	return sp, nil
 }
@@ -482,7 +482,7 @@ func unplacedJob(trial, out string, job M) M {
 		return nil
 	}
 	pid, _ := intOf(job["pid"])
-	lock := lockInfo(out, lockNames(trial)...) // not that of a copy; the second lock names its folder in output
+	lock := lockInfo(out, lockName(trial)) // not that of a copy; the second lock names its folder in output
 	if holder, ok := intOf(lock["pid"]); ok && holder == pid && (util.Map(lock["place"]) != nil || util.S(lock["output"]) != "") {
 		return nil
 	}
