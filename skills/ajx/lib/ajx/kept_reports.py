@@ -213,7 +213,7 @@ class Reports:
         """Puts what stands at path aside, where git leaves it out too: by a .gitignore in that folder, as `replaced` can be a person's."""
         own_folder(path if os.path.isdir(path) else os.path.dirname(aside), ours=True, top=self.kept.out, siblings=True)
         os.makedirs(os.path.dirname(aside), exist_ok=True)
-        os.rename(path, aside)
+        kept.move_over(path, aside)
 
     def _know(self, name):
         """What stands there now is this attempt's; from now on only what this process writes."""
@@ -345,7 +345,7 @@ class Reports:
                         try:
                             self._second(copy, there)
                         except OSError:
-                            os.rename(aside, there)
+                            kept.move_over(aside, there)
                             raise
                         _ignore_stays(aside, there)
                         _made_here(there)

@@ -34,7 +34,7 @@ const manyMore = 5000 // files that one look takes beside the reports themselves
 // among looks at a folder that ajx writes to: visit gets what ajx did not write.
 func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path, name string, all bool)) {
 	output, _, _, workspaces, _ := ownFolders(sp)
-	real, entries := Resolve(dir), p.list(dir, name)
+	real, entries, linked := Resolve(dir), p.list(dir, name), KeptFor(output).linkedRuns()
 	out := real == output || isFile(dir+"/matrix-plan.json") || len(util.GlobIn(dir, "runs/*/state.json")) > 0
 	if out || real == workspaces {
 		p.outs = append(p.outs, name)
@@ -61,23 +61,24 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 				p.reports[name+"/"+base] = noCopy
 			}
 		case passing.MatchString(base), real == workspaces && e.IsDir() && workspaceID.MatchString(base):
-		case out && base == "runs" && e.IsDir():
-			for _, e := range p.list(dir+"/runs", name+"/runs") {
-				run := dir + "/runs/" + e.Name()
+		case out && base == "runs" && e.IsDir(), linked == real+"/"+base:
+			dir, name, mine := dir+"/"+base, name+"/"+base, real == output || linked == real+"/"+base
+			for _, e := range p.list(dir, name) {
+				run := dir + "/" + e.Name()
 				var state M
 				if e.IsDir() {
 					state = attemptIn(run)
 				}
 				if state == nil {
-					if e.IsDir() && !slices.ContainsFunc(p.list(run, name+"/runs/"+e.Name()), func(e os.DirEntry) bool {
+					if e.IsDir() && !slices.ContainsFunc(p.list(run, name+"/"+e.Name()), func(e os.DirEntry) bool {
 						return !begins.MatchString(e.Name()) && !(e.Name() == ".gitignore" && util.IgnoreMarked(run))
 					}) {
 						continue
 					}
-					other(e, dir+"/runs", name+"/runs")
+					other(e, dir, name)
 					continue
 				}
-				p.attempt(run, name+"/runs/"+e.Name(), state, keep, real == output)
+				p.attempt(run, name+"/"+e.Name(), state, keep, mine)
 			}
 		case out && matrixFile.MatchString(base):
 			if keep && (real != output || !madeAnew.MatchString(base)) {
@@ -111,14 +112,6 @@ func (p *ProjectFiles) attempt(run, name string, state M, keep, mine bool) {
 		})
 		p.more, p.notes = p.notes, p.more
 	}
-}
-
-// linkedRuns is where the folder of this trial's attempts leads when it is a link, "" when not.
-func linkedRuns(output string) string {
-	if runs := Resolve(output + "/runs"); runs != output+"/runs" {
-		return runs
-	}
-	return ""
 }
 
 // attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.

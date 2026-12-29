@@ -1766,7 +1766,7 @@ def _fixture_rule(spec, fixture, dst=None):
 
     near = tuple(f"{d.rstrip('/')}/" for d in own)
 
-    runs = kept.linked_runs(output)
+    runs = kept.store(output).linked_runs()
 
     def in_own(real):
         if runs and real.startswith(f"{runs}/") and attempt_in(f"{runs}/{real[len(runs) + 1:].partition('/')[0]}") is not None:

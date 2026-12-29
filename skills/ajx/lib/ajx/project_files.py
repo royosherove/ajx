@@ -127,7 +127,7 @@ def look(spec, repos=False, only=""):
         if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder)):
             among(path, name)
         elif leave_out(os.path.dirname(path), [os.path.basename(path)]):
-            runs = kept.linked_runs(output)   # the attempts can be seen by another way
+            runs = kept.store(output).linked_runs()   # the attempts can be seen by another way
             ways = [f"/{one}" for one in listed(path, name)] if runs and real == runs else [""] if runs and os.path.dirname(real) == runs else []
             for way in ways:
                 if (state := kept_reports.attempt_in(path + way)) is not None:
@@ -156,6 +156,7 @@ def look(spec, repos=False, only=""):
     def among(place, rel):
         """The folders that ajx writes to can be the person's: a shared reports/ was there before the trial. So what ajx wrote there is left out, not the folder."""
         real = os.path.realpath(place)
+        linked = kept.store(output).linked_runs()
         out = real == output or os.path.isfile(f"{place}/matrix-plan.json") or next(Path(place).glob("runs/*/state.json"), None) is not None
         if out or real == workspaces:
             found.outs.append(rel)
@@ -183,7 +184,7 @@ def look(spec, repos=False, only=""):
                 continue
             if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
                 continue
-            if out and base == "runs" and folder_too:
+            if out and base == "runs" and folder_too or f"{real}/{base}" == linked:
                 for run in listed(path, name):
                     at = f"{path}/{run}"
                     state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
@@ -192,7 +193,7 @@ def look(spec, repos=False, only=""):
                     if state is None:
                         other(at, f"{name}/{run}")
                         continue
-                    attempt(at, f"{name}/{run}", state, real == output)
+                    attempt(at, f"{name}/{run}", state, real == output or f"{real}/{base}" == linked)
             elif out and MATRIX_FILE.fullmatch(base):
                 if repos and (real != output or not base.startswith(MADE_ANEW)):
                     report(path, name, True)

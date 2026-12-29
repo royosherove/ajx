@@ -202,7 +202,7 @@ func (p *ProjectFiles) leaves(sp M, path, name string, keep bool, leaveOut func(
 	} else if !leaveOut(path) {
 		return false
 	}
-	if runs := linkedRuns(output); runs != "" { // the attempts can be seen by another way
+	if runs := KeptFor(output).linkedRuns(); runs != "" { // the attempts can be seen by another way
 		real := Resolve(path)
 		attempts := []string{""}
 		if real == runs {

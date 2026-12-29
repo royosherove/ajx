@@ -132,12 +132,6 @@ def _drop(path):
             drop(path)
 
 
-def linked_runs(output):
-    """Where the folder of this trial's attempts leads when it is a link, "" when not."""
-    runs = os.path.realpath(f"{output}/runs")
-    return "" if runs == f"{output}/runs" else runs
-
-
 class Store:
     """What is kept for one output folder. One ajx at a time works there: the lock of its reports sees to it."""
 
@@ -212,13 +206,14 @@ class Store:
     def runs(self):
         """The folder of the attempts. A link in its place counts when it was there before the first second name: one that came later leads
         elsewhere, and nothing goes through it."""
-        if to := linked_runs(self.out):
-            noted = None
-            with suppress(OSError):
-                noted = os.fsdecode(Path(f"{self.dir}/reports/linked").read_bytes())
-            if noted == to or not os.path.isdir(f"{self.dir}/reports"):
-                return to
-        return f"{self.out}/runs"
+        return self.linked_runs() or f"{self.out}/runs"
+
+    def linked_runs(self):
+        """Where that link leads, "" when none counts."""
+        to, noted = os.path.realpath(f"{self.out}/runs"), None
+        with suppress(OSError):
+            noted = os.fsdecode(Path(f"{self.dir}/reports/linked").read_bytes())
+        return "" if to == f"{self.out}/runs" or noted != to and os.path.isdir(f"{self.dir}/reports") else to
 
     def note_runs(self, runs):
         """Writes down where that link leads."""
@@ -1189,6 +1184,21 @@ def _bring(source, target):
         finally:
             os.close(fd)
     _attributes(target, info)
+
+
+def move_over(source, target):
+    """Moves also to another disk."""
+    try:
+        return os.rename(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    try:
+        _bring(source, target)
+    except OSError:
+        _drop(target) if os.path.isdir(target) else Path(target).unlink(missing_ok=True)   # half of it
+        raise
+    _drop(source) if os.path.isdir(source) and not os.path.islink(source) else os.unlink(source)
 
 
 def _fails(exc):

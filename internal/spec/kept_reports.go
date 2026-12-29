@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -186,7 +187,20 @@ func (r *Reports) moves(path, aside string) error {
 	} else if err = os.MkdirAll(filepath.Dir(aside), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(path, aside)
+	return moveOver(path, aside)
+}
+
+// moveOver moves also to another disk.
+func moveOver(from, to string) error {
+	err := os.Rename(from, to)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	if err = bring(from, to); err != nil {
+		_ = util.RemoveOwnTree(to) // half of it
+		return err
+	}
+	return util.RemoveOwnTree(from)
 }
 
 // ignoreStays: the .gitignore of a folder that was moved is a person's choice, or as good as a new one.
@@ -305,14 +319,25 @@ func (r *Reports) StillHas(id, name string) bool {
 
 // runs is the folder of the attempts. A link in its place counts when it was there before the first second name: one that came
 // later leads elsewhere, and nothing goes through it.
-func (k *Kept) runs() string {
+func (k *Kept) runs() string { return cmp.Or(k.linkedRuns(), k.out+"/runs") }
+
+// linkedRuns is where that link leads, "" when none counts.
+func (k *Kept) linkedRuns() string {
 	runs := k.out + "/runs"
-	if to := linkedRuns(k.out); to != "" {
-		if noted, err := os.ReadFile(k.Reports() + "/linked"); err == nil && string(noted) == to || !isDir(k.Reports()) {
-			return to
+	to := Resolve(runs)
+	for hops := 0; hops < 40 && to != ""; hops++ { // what it leads to can be gone
+		next, err := os.Readlink(to)
+		if err != nil {
+			break
+		} else if !filepath.IsAbs(next) {
+			next = filepath.Dir(to) + "/" + next
 		}
+		to = Resolve(next)
 	}
-	return runs
+	if noted, err := os.ReadFile(k.Reports() + "/linked"); to == runs || (err != nil || string(noted) != to) && isDir(k.Reports()) {
+		return ""
+	}
+	return to
 }
 
 // noteRuns writes down where that link leads.
@@ -480,7 +505,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			aside := r.aside(id) // nobody's file is written over
 			if err = r.moves(there, aside); err == nil {
 				if _, err = r.second(copied, there); err != nil {
-					_ = os.Rename(aside, there)
+					_ = moveOver(aside, there)
 				} else {
 					ignoreStays(aside, there)
 				}

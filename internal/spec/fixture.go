@@ -172,7 +172,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 		}
 		return shared[root][real]
 	}
-	runs := linkedRuns(output)
+	runs := KeptFor(output).linkedRuns()
 	inOwn := func(real string) bool {
 		if name, in := strings.CutPrefix(real, runs+"/"); runs != "" && in {
 			if attempt, _, _ := strings.Cut(name, "/"); attemptIn(runs+"/"+attempt) != nil {
