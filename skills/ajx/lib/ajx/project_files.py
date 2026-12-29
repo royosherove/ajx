@@ -124,7 +124,7 @@ def look(spec, repos=False, only=""):
     def leaves(path, name):
         """The copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports."""
         real = os.path.realpath(path)
-        if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder)):
+        if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder) or specmod.is_attempt(real)):
             among(path, name)
         elif leave_out(os.path.dirname(path), [os.path.basename(path)]):
             runs = kept.store(output).linked_runs()   # the attempts can be seen by another way
