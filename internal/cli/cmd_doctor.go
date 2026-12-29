@@ -425,6 +425,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			}
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
+				if err == nil {
+					err, _ = runner.SecondRun(path, util.S(sp["_output_name"]))
+				}
 				left, call := runner.LeftProblem(sp)
 				if err == nil && left != "" {
 					err = errors.New(left)

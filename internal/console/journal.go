@@ -180,10 +180,26 @@ func hostname() string {
 }
 
 // ownJob: false for a command that the journal of another folder recorded: this
-// folder is a copy of that one. (A renamed folder keeps its inode.)
+// folder is a copy of that one. (A renamed folder keeps its inode.) And for one of another trial file that is
+// in this folder: they share the journal. One that is not there was renamed, maybe to this one, but not when this one
+// was there too as the command began ("beside").
 func ownJob(trial string, e M) bool {
 	_, ino := util.FileID(StateDir(trial))
-	return e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino
+	file := util.S(e["trial_file"])
+	return (e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino) &&
+		(file == "" || file == filepath.Base(trial) || !slices.Contains(util.Strings(e["beside"]), filepath.Base(trial)) &&
+			!isFile(filepath.Join(filepath.Dir(trial), filepath.Base(file))))
+}
+
+// besideFiles are the other files that can be a trial in its folder.
+func besideFiles(trial string) []any {
+	names := []any{}
+	for _, name := range globAll(filepath.Dir(trial)) {
+		if strings.HasSuffix(name, ".toml") && name != filepath.Base(trial) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func jobAlive(e M) bool {
@@ -388,9 +404,28 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	return changed
 }
 
+// lockInfo is the lock of the run that holds out, or else, with named, that of a run of the same trial file at work in
+// another folder, so that no start is made beside it and no page says that nothing runs. That one goes first when out is held
+// by another trial file, as after `cp trial.toml trial-2.toml`: a Stop on this page is meant for this trial's run.
 func lockInfo(out string, named ...string) M {
 	info, err := runner.LockRecord(out, named...)
-	if err != nil || info == nil {
+	if err != nil {
+		info = nil
+	}
+	res := liveInfo(info)
+	if util.Truthy(res["alive"]) && (len(named) == 0 || runner.TrialHolds(out, named...)) {
+		return res
+	}
+	for _, other := range runner.TrialRuns(out, named...) {
+		if live := liveInfo(other); util.Truthy(live["alive"]) {
+			return live
+		}
+	}
+	return res
+}
+
+func liveInfo(info M) M {
+	if info == nil {
 		return nil
 	}
 	same := util.S(info["host"]) == hostname()
@@ -405,15 +440,34 @@ func lockInfo(out string, named ...string) M {
 // agent launched, or an `ajx run` started elsewhere that holds the output lock.
 func activeJob(trial string, entries []M, out string) M {
 	started, finished := jobs(entries)
-	for i := len(started) - 1; i >= 0; i-- {
-		e := started[i]
-		if !finished[entryN(e)] && ownJob(trial, e) && jobAlive(e) {
-			return e
+	for _, renamed := range []bool{false, true} { // first a command that names this file
+		for i := len(started) - 1; i >= 0; i-- {
+			e := started[i]
+			if other := e["trial_file"] != nil && e["trial_file"] != filepath.Base(trial); other == renamed &&
+				!finished[entryN(e)] && ownJob(trial, e) && jobAlive(e) {
+				return e
+			}
 		}
 	}
-	if lock := lockInfo(out, lockNames(trial)...); lock != nil && util.Truthy(lock["alive"]) {
-		return M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
+	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
+		job := M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
+		at := util.OrStr(util.S(lock["output"]), resolvePath(out))
+		if isFile(trial) && at != configuredOutput(trial, nil) { // the file names another folder, so a second run can be meant
+			job["ways"] = fmt.Sprintf(" since %s, in %s. %s", py(lock["at"]), at, runner.TrialRunWays(lock, trial))
+		}
+		return job
+	}
+	return nil
+}
+
+// besideJob refuses a restart of job while another run of the same trial file works in another folder: the new attempt
+// would be refused beside it, after the stop.
+func besideJob(trial string, job M) error {
+	for _, run := range runner.TrialRuns("/", lockName(trial)) {
+		if util.Truthy(liveInfo(run)["alive"]) && !eq(run["pid"], job["pid"]) {
+			return Conflict("Not restarted, and the run goes on: %s. %s", runner.TrialRunText(run), runner.TrialRunWays(run, trial))
+		}
 	}
 	return nil
 }
@@ -441,7 +495,7 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	}
 	since, _ := util.ProcessStart(cmd.Process.Pid)
 	_, ino := util.FileID(StateDir(trial))
-	all := M{"journal_ino": ino, "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
+	all := M{"journal_ino": ino, "trial_file": filepath.Base(trial), "beside": besideFiles(trial), "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
 		"log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v

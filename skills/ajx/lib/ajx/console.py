@@ -688,8 +688,12 @@ def _jobs(entries):
 
 def _own_job(trial, e):
     """False for a command that the journal of another folder recorded: this folder is a copy of that one. (A
-    renamed folder keeps its inode.)"""
-    return e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]
+    renamed folder keeps its inode.) And for one of another trial file that is in this folder: they share the journal.
+    One that is not there was renamed, maybe to this one, but not when this one was there too as the command began
+    ("beside")."""
+    file, trial = Path(str(e.get("trial_file") or "")).name, Path(trial)
+    return (e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]) \
+        and (file in ("", trial.name) or trial.name not in (e.get("beside") or []) and not (trial.parent / file).is_file())
 
 
 def _job_alive(e):
@@ -822,7 +826,17 @@ def reconcile(trial, entries, skip=()):
 
 
 def _lock(out, named=None):
-    info = runner.lock_record(out, read_json, named)
+    """The lock of the run that holds out, or else, with named, that of a run of the same trial file at work in another
+    folder, so that no start is made beside it and no page says that nothing runs. That one goes first when out is held by
+    another trial file, as after `cp trial.toml trial-2.toml`: a Stop on this page is meant for this trial's run."""
+    lock = _live_info(runner.lock_record(out, read_json, named))
+    if lock and lock["alive"] and (not named or runner.trial_holds(out, named)):
+        return lock
+    others = (_live_info(info) for info in runner.trial_runs(out, named))
+    return next((info for info in others if info and info["alive"]), lock)
+
+
+def _live_info(info):
     if runner.no_record(info):
         return None
     same = info.get("host") == socket.gethostname()
@@ -861,14 +875,27 @@ def active_job(trial, entries, out):
     """The command still running for this trial: one the console or an agent launched, or an
     `ajx run` started elsewhere that holds the output directory's lock."""
     started, finished = _jobs(entries)
-    for e in reversed(started):
+    names_it = lambda e: e.get("trial_file") in (None, Path(trial).name)  # noqa: E731
+    for e in sorted(reversed(started), key=names_it, reverse=True):   # first a command that names this file
         if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
     lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
+        at = lock.get("output") or os.path.realpath(out)
+        # the file names another folder, so a second run can be meant
+        ways = {"ways": f" since {lock.get('at')}, in {at}. {runner.trial_run_ways(lock, str(trial))}"} \
+            if Path(trial).is_file() and at != str(_configured_output(trial)) else {}
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
-                "command": "ajx run (started outside the console)", "outside": True}
+                "command": "ajx run (started outside the console)", "outside": True, **ways}
     return None
+
+
+def _beside_job(trial, job):
+    """Refuse a restart of job while another run of the same trial file works in another folder: the new attempt would be
+    refused beside it, after the stop."""
+    for run in runner.trial_runs("/", specmod.output_name(trial, _output_name(trial))):
+        if _live_info(run)["alive"] and run["pid"] != job["pid"]:
+            raise Conflict(f"Not restarted, and the run goes on: {runner.trial_run_text(run)}. {runner.trial_run_ways(run, str(trial))}")
 
 
 def launch(trial, job, args, actor, **fields):
@@ -879,7 +906,8 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid,
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], trial_file=Path(trial).name,
+                   beside=sorted(p.name for p in Path(trial).parent.glob("*.toml") if p.name != Path(trial).name), job=job, pid=proc.pid,
                    started=worker_owner.process_start(proc.pid)[0], host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry
@@ -2351,7 +2379,7 @@ def _ensure_idle(trial, entries=None):
         entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
     if job:
-        raise Conflict(f"{job.get('command') or 'a command'} is still running (pid {job.get('pid')})")
+        raise Conflict(f"{job.get('command') or 'a command'} is still running (pid {job.get('pid')}){job.get('ways') or ''}")
     return spec
 
 
@@ -3719,6 +3747,7 @@ def _handler(app):
                     job = active_job(t, read_entries(t)[0], output_dir(t, spec))
                     if not job:
                         raise ConsoleError("nothing is running; use Run again")
+                    _beside_job(t, job)
                     _restart_preflight(t, spec, mode, plan)
                     _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
                     left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
@@ -3738,7 +3767,8 @@ def _handler(app):
                     deadline = time.time() + 15 * 60
                     while restart and time.time() < deadline and not waits.is_set():
                         spec, _ = load(t)
-                        if not active_job(t, read_entries(t)[0], output_dir(t, spec)):
+                        now_ = active_job(t, read_entries(t)[0], output_dir(t, spec))
+                        if not now_ or now_["pid"] != job["pid"]:   # another run: the start says so
                             break
                         time.sleep(0.5)
                     if restart and waits.is_set():

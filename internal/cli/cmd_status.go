@@ -674,6 +674,16 @@ func runsElsewhere(out string, live util.M) string {
 		util.Str(live["pid"]), runner.BesideWhy(out, util.M{"output": at}))
 }
 
+// otherRuns names the runs of this trial file that work in another output folder now.
+func otherRuns(out string, sp util.M) string {
+	var lines []string
+	for _, run := range runner.TrialRuns(out, util.S(sp["_output_name"])) {
+		text := runner.TrialRunText(run)
+		lines = append(lines, strings.ToUpper(text[:1])+text[1:]+".")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // namer completes the commands in a line; a trial file that was given names out itself.
 func namer(out string, sp util.M) func(string) string {
 	if sp != nil {
@@ -705,6 +715,9 @@ func noRunsYet(path, out string, sp util.M) string {
 	}
 	if sp == nil {
 		return "No runs yet."
+	}
+	if other := otherRuns(out, sp); other != "" {
+		return "No runs recorded here. " + other
 	}
 	if isDir(path) {
 		path = filepath.Join(path, "trial.toml")
@@ -743,6 +756,9 @@ func status(path string, tail int, skills bool) (int, error) {
 		outln(noRunsYet(path, out, sp))
 	} else if line := runsElsewhere(out, statusRunner(out, sp)); line != "" {
 		outln(line)
+	}
+	if other := otherRuns(out, sp); other != "" && (len(dirs) > 0 || left != "") {
+		outln(other)
 	}
 	if problem := util.S(statusRunner(out, sp)["problem"]); problem != "" {
 		outln(problem + ".")
@@ -867,6 +883,9 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "status", "output_dir": out, "stages": strs(runner.Stages),
 		"runner": statusRunner(out, sp)}
+	if other := otherRuns(out, sp); other != "" {
+		doc["other_runs"] = other
+	}
 	var runs []any
 	var cleanup []any
 	var rows []runRow
