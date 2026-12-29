@@ -280,18 +280,30 @@ class Reports:
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             if not copies or not kept.home():
                 return
-            at = f"{self.kept.dir}/reports/{_at(name)}"
+            at, whole, before = (f"{self.kept.dir}/reports/{one}" for one in (_at(name), "whole", "before"))
             try:
                 self.kept._begin(self.say)
                 source = f"{self.kept.out}/{_at(name)}"
                 if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or _older(source, at) or _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
+                # What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
+                for one in (whole, before):
+                    if os.path.lexists(one):
+                        kept._drop(one)
+                self._second(source, whole)
+                for file in OWN_FILES:
+                    if not os.path.lexists(f"{whole}/{file}") and os.path.lexists(f"{at}/{file}"):
+                        os.link(f"{at}/{file}", f"{whole}/{file}")
+                os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
                 if os.path.lexists(at):
-                    kept._drop(at)
-                self._second(source, at)
+                    os.rename(at, before)
+                os.rename(whole, at)
             except (OSError, ValueError):
+                pass
+            for one in (whole, before):
                 with suppress(OSError):
-                    kept._drop(at)
+                    if os.path.lexists(one):
+                        kept._drop(one)
 
     def end(self):
         """Brings back what is gone of the reports: (these attempts, {an attempt that has none now: where ajx still has them, as

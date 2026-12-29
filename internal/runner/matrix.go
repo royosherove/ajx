@@ -1176,6 +1176,9 @@ func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
 	_, err := r.Go(ctx, stages, keep)
 	r.keepOutput(false)
 	if r.reports != nil && r.done("archive") {
+		if !lexists(r.StatePath) {
+			_ = r.save() // a command of another attempt deleted it just now
+		}
 		r.reports.Keep(r.RunID)
 	}
 	return err
