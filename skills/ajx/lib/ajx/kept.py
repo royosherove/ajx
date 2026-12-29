@@ -1174,6 +1174,8 @@ def _bring(source, target):
         os.mkdir(target, 0o700)
         for name in os.listdir(source):
             _bring(f"{source}/{name}", f"{target}/{name}")
+    elif not stat.S_ISREG(info.st_mode):   # a pipe would wait for ever
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), source)
     else:
         fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC)
         try:

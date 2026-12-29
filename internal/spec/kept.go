@@ -1830,6 +1830,9 @@ func bring(from, to string) error {
 		return err
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() { // a pipe would wait for ever
+			return syscall.ENOTSUP
+		}
 		return copyKept(from, to)
 	}
 	entries, err := os.ReadDir(from)
