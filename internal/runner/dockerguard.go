@@ -399,6 +399,13 @@ func (r *Run) guardHeld() string {
 			names = append(names, line)
 		}
 	}
+	if seen := util.Map(r.State["docker_seen"]); seen != nil {
+		for _, name := range strings.Split(strings.Join(names, ", "), ", ") {
+			seen["touched"] = append(util.List(seen["touched"]), guardKey(name))
+		}
+		_ = r.save()
+		r.noteDocker(false)
+	}
 	return strings.Join(names, ", ")
 }
 
@@ -524,6 +531,20 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			set(notIts, each["theirs"])
 		}
 	}
+	touched := set(map[string]bool{}, seen["touched"]) // compose projects that had a container of this attempt, and what its commands were held for
+	// usedBy: another attempt found this there and used it, so it is not of an attempt that began earlier
+	usedBy := func(thing, project, key string) bool {
+		for name, each := range notes {
+			if !notIts[key] || name == util.S(r.State["compose_project"]) || !slices.Contains(util.Strings(each["theirs"]), key) {
+				continue
+			}
+			by := util.Strings(each["touched"])
+			if slices.Contains(by, guardKey(thing)) || project != "" && slices.Contains(by, guardKey("project", project)) {
+				return true
+			}
+		}
+		return false
+	}
 	own, root := util.S(r.State["compose_project"]), resolvePath(util.S(util.Get(r.Spec, "trial", "workspace_root")))
 	used := false                                      // something of the attempt is there
 	whose, now := map[string]bool{}, map[string]bool{} // whose: a compose project that is there; true: not the attempt's
@@ -574,6 +595,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		tell("container "+name, key, isTheirs)
 		if row[2] != "" {
 			whose[row[2]] = whose[row[2]] || isTheirs
+			if its {
+				touched[guardKey("project", row[2])] = true
+			}
 			mine[row[2]], busy[row[2]] = mine[row[2]] || its, busy[row[2]] || !its && atWork(note)
 		}
 	}
@@ -588,11 +612,11 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if fresh(key, made, err) && !theirs[key] && !others { // also when another attempt saw it first, half made: its next look sees whose it is
 			ours[key] = true
 		}
-		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
+		if there && !others && mine[project] && !first && !theirs[key] && !usedBy(kind+" "+name, project, key) && !old(made, err) { // the worker can have made it
 			ours[key] = true
 		}
-		// An attempt made it. A volume without a container the person can have used since. One that this attempt saw first while another one made it is that one's when its container came.
-		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && (busy[project] || !theirs[key])) {
+		// An attempt made it. A volume that was there without a container the person can have used since.
+		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {
 			delete(theirs, key)
 			return
 		}
@@ -603,7 +627,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		} else if project != "" {
 			isTheirs = first || !byWorker
 		}
-		tell(kind+" "+name, key, theirs[key] || isTheirs)
+		tell(kind+" "+name, key, theirs[key] || isTheirs || usedBy(kind+" "+name, project, key))
 	}
 	for _, row := range volumes {
 		made, err := util.ParseTS(row[2])
@@ -634,10 +658,10 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		record["server"], record["at"] = r.dockerIs, r.whereDocker(docker, env, r.dockerIs)
 	}
-	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours} {
+	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours, "touched": touched} {
 		record[name] = anyList(slices.Sorted(maps.Keys(keys)))
 	}
-	if seen == nil || record["server"] != seen["server"] || record["used"] != seen["used"] || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) {
+	if seen == nil || record["server"] != seen["server"] || record["used"] != seen["used"] || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) || len(touched) != len(util.List(seen["touched"])) {
 		r.State["docker_seen"] = record
 		_ = r.save()
 	}
