@@ -126,10 +126,10 @@ class FixtureCopyTests(unittest.TestCase):
             return json.dumps({"trial_file": f"{self.repo}/{trial}", "output_dir": f"{self.repo}/{out}"})
         for name, text in {"reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "l",
                            "reports/matrix-plan.json": plan("trials/x/trial.toml", "reports"), "reports/matrix.md": "ajx",
-                           "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "ajx",
+                           "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "<title>demo: product asks</title>",
                            "reports/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x"}}}',
                            "reports/late.md": "a note on the first attempt", "reports/aside/a-r1-old/state.json": "{}", "reports/aside/a-r1-old/report.html": "ajx",
-                           "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
+                           "reports/aside/a-r1-old/run.json": '{"journey_provenance": 1}', "reports/aside/a-r1-old/workspace/x": "ajx", "t4/trial.toml": '[trial]\noutput_dir = "../results"\n',
                            "results/own.txt": "o", "results/notes-r1/.gitignore": "*.tmp", "results/notes-r1/x.txt": "x", "results/share/issue.md": "ajx", "results/replaced/a-r1-0a1b2c3d/verify.json": "ajx",
                            "results/input-files.json": '{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": ["../results/share/issue.md"], "files": {}}', "results/matrix-plan.json": plan("t4/trial.toml", "before"), "results/runs/a-r1/state.json": "{}",
                            "trials/x/ajx-reports/p/old/matrix-plan.json": plan("trials/x/trial.toml", "trials/x/ajx-reports/p/old"), "trials/x/ajx-reports/mine.txt": "m",
@@ -152,7 +152,7 @@ class FixtureCopyTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(bool(leave_out(str((self.repo / name).parent), [os.path.basename(name)])), want)
         self.assertEqual(specmod.left_out_notes(spec), [
-            "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md, reports/runs/b-r1/. "
+            "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md. "
             "If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it" + specmod._ONLY_TRACKED])
         (self.repo / "reports/input-files.json").write_text('{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"trial": {"task-prompt.md": "x"}, "fixture": null}}')
         self.assertEqual(specmod.fixture_leaves_out(spec)(str(self.repo / "reports"), ["template.html"]), [])   # too many files to write down

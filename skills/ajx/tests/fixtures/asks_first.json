@@ -43,6 +43,7 @@
   "ajx could not write .ajx-console/settings.key beside the trial file when another attempt began": "said at the commands of a later attempt: what they print can show a value",
   "can miss its files there and refuse commits, so right work can read failed": "about the verdict: a commit in the workspace is refused, nothing of the person's changes",
   "the workspace gets only those of your files that git tracked": "about what the workspace lacks: nothing of the person's is touched",
+  "git tracks these reports of earlier attempts": "about what the worker can read: nothing of the person's is touched",
   "so an attempt can get what another one, or you, built there": "about the verdict: nothing of the person's is lost, Cargo builds again what does not fit",
   "an older ajx began this attempt and did not note which keys and passwords it was given": "said at the checks: what they print can show a value",
   "did not end well, so the workspace can still lead to your own databases or servers": "said at the cleanup: no teardown command was started",

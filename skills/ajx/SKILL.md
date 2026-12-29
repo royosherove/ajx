@@ -140,7 +140,7 @@ named `ajx-reports` or `runs` anywhere else is copied. When one of these folders
 Reports of AJX stay out also when they are committed, but for whole ones that were moved to a folder where no trial writes, and committed there
 (`docs/results`): these are the project's files now. When their plan is gone AJX cannot know that, and a NOTE says that the worker can read them.
 Whole reports that git does not track, kept as data, stay out and a NOTE names them; when the task is about such reports, name their folder itself in `task.fixture_dir`,
-with the trial outside it. A folder `NAME-r1` with only a file or two of the names that AJX uses (`report.html`) can be the user's: it stays out, named in the NOTE. Everything else in the fixture
+with the trial outside it. A folder of the user's own with files such as `run.json` or `report.html` is theirs, whatever its name is: AJX looks at what is in them. Everything else in the fixture
 reaches the worker, the trial folder included: when the trial is inside its
 fixture the worker can read `trial.toml` and any expected answer kept beside
 it, so keep answers the check compares against outside the fixture. A trial is

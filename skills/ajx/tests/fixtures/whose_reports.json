@@ -28,7 +28,14 @@
   "ml/runs/seed-r1/state.json": "{\"lr\": 1}",
   "ml/runs/seed-r1/report.html": "own",
   "ml/runs/seed-r1/run.json": "{}",
-  "ml/runs/seed-r2/report.html": "own"
+  "ml/runs/seed-r2/report.html": "own",
+  "reports/runs/a-r7/report.html": "<title>demo: product asks</title>",
+  "reports/bert-r1/run.json": "{}",
+  "reports/bert-r1/scores.csv": "own",
+  "reports/three/run.json": "{}",
+  "reports/three/setup.json": "{}",
+  "reports/three/report.html": "own",
+  "reports/three/scores.csv": "own"
  },
  "elsewhere": {
   "runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
@@ -52,7 +59,7 @@
   "reports/template.html": false,
   "reports/matrix.json": true,
   "reports/runs/a-r1": true,
-  "reports/runs/exp-r1": true,
+  "reports/runs/exp-r1": false,
   "reports/runs/exp-r2/n.csv": false,
   "cleaned": false,
   "cleaned/own.txt": false,
@@ -69,14 +76,17 @@
   "ml/runs/seed-r1/state.json": false,
   "ml/runs/seed-r2": false,
   "to-old": true,
-  "to-own": false
+  "to-own": false,
+  "reports/runs/a-r7": true,
+  "reports/bert-r1/scores.csv": false,
+  "reports/bert-r1/run.json": false,
+  "reports/three/report.html": false
  },
  "named": [
   "$ELSE/",
   "cleaned/note.txt",
   "example/",
-  "old-runs/a-r1/",
-  "reports/runs/exp-r1/"
+  "old-runs/a-r1/"
  ],
  "old": "docs/noplan/"
 }
