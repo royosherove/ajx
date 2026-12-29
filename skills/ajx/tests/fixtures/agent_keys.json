@@ -62,5 +62,18 @@
  {"file": "a.py", "text": "k = OPENAI_API_KEYS\nf = OPENAI_API_KEY_FILE\n", "names": false},
  {"file": "a.py", "text": "client = OpenAI()\n", "names": false},
  {"file": ".github/workflows/ci.yml", "text": "OPENAI_API_KEY: x\n", "names": false},
- {"file": "t.toml", "text": "[[cells]]\n# OPENAI_API_KEY\n", "names": false}
+ {"file": "t.toml", "text": "[[cells]]\n# OPENAI_API_KEY\n", "names": false},
+ {"file": "template.yaml", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": "config/config.default.js", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": "docker-compose.default.yml", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": "settings_default.py", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": "dist.sh", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": ".env.default", "text": "OPENAI_API_KEY: 'own'\n", "names": true},
+ {"file": "example.env", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": "config.example.yml", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": "sample.json", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": ".env.local.dist", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": ".env.template", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": "a/.env.sample.local", "text": "OPENAI_API_KEY: 'own'\n", "names": false},
+ {"file": "docker-compose.test.yml", "text": "OPENAI_API_KEY: 'own'\n", "names": false}
 ]

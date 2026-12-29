@@ -29,6 +29,7 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
+	onlySample    = regexp.MustCompile(`(?i)(?:^|[/._-])(?:example|sample)(?:[._-][^/]*)?$|(?:^|/)\.env\.(?:[^/]*[._-])?(?:template|tpl|tmpl|dist)(?:\.[^/]*)?$`) // for a key: template.yaml and config.default.js are read for real
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
@@ -930,7 +931,7 @@ func KeysInFiles(sp M, workspace string, names []string) (named []string) {
 		past = append(past, root) // what lies below another one is read there
 		for rel := range files {
 			text := textOf(root, rel)
-			if !realThings().Code.MatchString(rel) && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
+			if !realThings().Code.MatchString(rel) && realThings().Aside.MatchString(rel) || onlySample.MatchString(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
 				continue
 			}
 			folded := strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToLower(text)) // a quick look first
