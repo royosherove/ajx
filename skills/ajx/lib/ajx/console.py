@@ -453,7 +453,7 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
                 try:
                     info = os.lstat(path)
                     link = stat.S_ISLNK(info.st_mode)
-                    if (link or stat.S_ISDIR(info.st_mode)) and ignore(folder, [name]):
+                    if ignore(folder, [name]) and not specmod.git_lock(path):
                         continue
                     if link:
                         text = os.readlink(path)
@@ -494,7 +494,7 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
 
 def _plugin_caches(folder, names):
     """What in a trial's plugins folder is no plugin."""
-    return [n for n in names if n in (STATE_DIR, "__pycache__")]
+    return [n for n in names if n in (STATE_DIR, "__pycache__") and not os.path.isfile(os.path.join(folder, n))]
 
 
 def plan_info(trial, spec=None):

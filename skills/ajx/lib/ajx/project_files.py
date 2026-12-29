@@ -68,13 +68,18 @@ class Look:
         return _plain(name)
 
 
-def look(spec, repos=False):
+def not_by_ajx(spec, root):
+    """The files in root, a folder that ajx writes to, that ajx did not write."""
+    return look(spec, only=root)
+
+
+def look(spec, repos=False, only=""):
     """What the copy of the starting files takes, and what can make git start a command. repos: also
     all files of the repositories in it."""
-    folder = os.path.realpath(spec["task"]["fixture_dir"])
+    folder = only or os.path.realpath(spec["task"]["fixture_dir"])
     if not os.path.isdir(folder):
         raise ValueError(f"{folder} is not there")
-    leave_out, seen, found = specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
+    leave_out, seen, found = only or specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
     gitdirs = {}   # of files here, for repositories that lie elsewhere
     marks = found.marks
 
@@ -113,13 +118,13 @@ def look(spec, repos=False):
 
     def leaves(path, name):
         """The copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports."""
-        if not leave_out(os.path.dirname(path), [os.path.basename(path)]):
-            return False
         real = os.path.realpath(path)
         if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder)):
             among(path, name)
-        else:
+        elif leave_out(os.path.dirname(path), [os.path.basename(path)]):
             found.own.append(name)
+        else:
+            return False
         return True
 
     def among(place, rel):
@@ -241,6 +246,11 @@ def look(spec, repos=False):
             marks[name] = kept.state_of(info)
             walk(path, name + "/", whole)
 
+    if only:   # see not_by_ajx
+        theirs = set()
+        def visit(path, name, whole): theirs.add(name[1:])
+        among(only, "")
+        return theirs
     marks["."] = kept.state_of(os.stat(folder))
     walk(folder, "", False)
     if repos:

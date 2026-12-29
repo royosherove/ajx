@@ -135,13 +135,20 @@ folder outside the fixture is left out; a link to a folder inside them is
 followed. So a trial may live inside the repository it uses as its fixture,
 and each attempt still starts from the same files; a folder of the user's own
 named `ajx-reports` or `runs` anywhere else is copied, and so is a report
-folder kept as data whose trial is elsewhere. Everything else in the fixture
+folder kept as data whose trial is elsewhere. When one of these folders was the user's before (`output_dir = "reports"`, with their
+`reports/template.html`), each file there that git tracked before the first attempt and AJX did not write is copied, and a NOTE names their other files, which are not
+(what came later is mostly about the attempts): put one that the task or a check needs into another folder. That holds for an `output_dir` and a `workspace_root`, of this trial or another one, not for the default `ajx-reports`.
+Reports of AJX stay out also when they are committed, but for whole ones that were moved to a folder where no trial writes, and committed there
+(`docs/results`): these are the project's files now. Everything else in the fixture
 reaches the worker, the trial folder included: when the trial is inside its
 fixture the worker can read `trial.toml` and any expected answer kept beside
 it, so keep answers the check compares against outside the fixture. A trial is
 refused, with the setting to change, when the fixture is itself the output
 folder, the workspace root or the temp folder, or holds a link that leads back
 to a folder that holds it.
+One Cargo build folder for all projects (`CARGO_TARGET_DIR` in the shell, `target-dir` or `build-dir` in the user's Cargo settings) is
+one for all attempts too: Cargo then takes what another attempt built for this one's, and the tests run that. `validate`, `doctor` and `run` warn of it when the
+fixture is a Cargo project. Write `CARGO_TARGET_DIR = "target"` under `[env]` (the warning names the variable), and `target/` in `.gitignore`: each attempt then builds everything anew.
 A workspace stands alone. A file in which a server that runs keeps its process id (`tmp/pids/server.pid`,
 `postmaster.pid`; not one that is so in the last commit) names no process there, and sbt's `project/target/active.json` is
 left out, so that a stop in a workspace never ends the user's. Left out too is the record of any other helper that runs for the
