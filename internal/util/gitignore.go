@@ -31,13 +31,14 @@ type OwnFolder struct {
 	Ours     bool        // its name or its records say that ajx made it, also when it was there already
 	Top      string      // the output folder it lies in; the choice made for that one counts
 	Mode     fs.FileMode // 0: 0o755
-	Siblings bool        // attempts tracked in a folder beside it are a person's choice too
+	Siblings bool        // it is an output folder, with a choice of its own
 }
 
 // Make makes folder and has git leave it out. A folder that was there already
-// stays as it is, unless Ours. A .gitignore that is there is never changed, and
-// attempts that git tracks are a person's choice (trackedByGit). It returns what
-// a person should hear, or "".
+// stays as it is, unless Ours. A .gitignore that is there is never changed, one
+// that git tracks comes back as it was, and where a person chose that git takes
+// the attempts there is none (TakenByGit). It returns what a person should hear,
+// or "".
 func (o OwnFolder) Make(folder string) (string, error) {
 	if o.Mode == 0 {
 		o.Mode = 0o755
@@ -53,12 +54,19 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		}
 	}
 	file := filepath.Join(folder, ".gitignore")
-	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && IgnoreMarked(o.Top) {
+	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && closed(o.Top) {
 		return "", nil
 	}
-	tracked, asked := trackedByGit(OrStr(o.Top, folder), o.Siblings)
-	if tracked {
-		return "", nil // TakenByGit says it before a start
+	if (o.Top != "" || o.Siblings) && TakenByGit(OrStr(o.Top, folder)) != "" {
+		return "", nil // said before a start
+	}
+	text, said := []byte(IgnoreAll), ""
+	if InRepository(folder) {
+		if theirs, err := askGit(folder, "show", ":./.gitignore"); err == nil { // somebody deleted the folder
+			text = theirs
+		} else if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.Exited() { // git gave an answer
+			said = fmt.Sprintf("git leaves %s out, as reports can hold secrets. To commit them, see the .gitignore in it", folder)
+		}
 	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) { // another ajx was faster
@@ -67,7 +75,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(IgnoreAll)
+	_, err = f.Write(text)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -75,11 +83,17 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		_ = os.Remove(file)
 		return "", err
 	}
-	if !asked {
-		return "", nil
-	}
-	return fmt.Sprintf("git leaves %s out, as reports can hold secrets. To commit them, see the .gitignore in it", folder), nil
+	return said, nil
 }
+
+// closed: the .gitignore of the folder is the one that ajx writes, unchanged.
+func closed(folder string) bool {
+	data, err := os.ReadFile(filepath.Join(folder, ".gitignore"))
+	return err == nil && string(data) == IgnoreAll
+}
+
+// kept are files of an attempt: git can ignore one kind of them.
+var kept = []string{"execute.raw.jsonl", "execute.stderr.txt", "final-message.txt", "state.json", "digest.md", "report.html"}
 
 // OwnOutput is Make for an output folder: each command that makes one asks
 // this. A folder that was there already is the person's, unless it is in the
@@ -94,18 +108,21 @@ func OwnOutput(output string) (string, error) {
 // make in this output folder, or "".
 func TakenByGit(output string) string {
 	top, why := RealPath(output), "the .gitignore in it lets them in"
-	if !InRepository(top) {
+	if closed(top) || !InRepository(top) {
 		return ""
 	}
 	if !IgnoreMarked(top) {
-		if tracked, _ := trackedByGit(top, true); !tracked {
-			return "" // Make closes each of them
+		if !trackedByGit(top) {
+			return "" // Make closes each of them, and so where a rule leaves all of it out: that rule can go
 		}
 		why = "earlier ones in it or beside it are committed"
 	}
 	there := thereIs(top)
-	_, err := askGit(there, "check-ignore", "-q", "--no-index", "--", filepath.Join(top, "runs", "new", "execute.raw.jsonl"))
-	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 1 { // 0: a rule leaves them out
+	ask := []string{"check-ignore", "--no-index", "--"}
+	for _, name := range kept {
+		ask = append(ask, filepath.Join(top, "runs", "new", name))
+	}
+	if ignored, err := askGit(there, ask...); err == nil && bytes.Count(ignored, []byte("\n")) == len(kept) { // no answer: the choice stands
 		return ""
 	}
 	mkdir := ""
@@ -177,39 +194,40 @@ func InRepository(folder string) bool {
 	}
 }
 
-// trackedByGit: git tracks the plan and an attempt in folder, or with siblings
-// in a folder beside it: somebody committed what a run keeps. A file of the
-// person's there, or a page of ajx's, says nothing about attempts. asked is false
-// when git was not asked or gave no answer, as outside a repository.
-func trackedByGit(folder string, siblings bool) (tracked, asked bool) {
+// trackedByGit: git tracks an attempt in folder, or in an output folder beside
+// it: somebody committed what a run keeps. A file of the person's there, or a
+// page of ajx's, says nothing about attempts.
+func trackedByGit(folder string) bool {
 	folder = RealPath(folder)
 	parent, name := filepath.Dir(folder), filepath.Base(folder)
 	if !InRepository(parent) {
-		return false, false // and no question: on a Mac without its developer tools `git` opens a window
+		return false // and no question: on a Mac without its developer tools `git` opens a window
 	}
 	there := thereIs(parent) // git still tracks a folder that somebody deleted
 	listed, err := askGit(there, "ls-files", "-z")
 	if err != nil {
-		return false, false
+		return false
 	}
 	way := ""
 	if parent != there {
 		way = strings.TrimPrefix(strings.TrimPrefix(parent, there), "/") + "/"
 	}
-	plans, attempts := map[string]bool{}, map[string]bool{}
+	plans, attempts := map[string]bool{name: true}, map[[2]string]int{}
 	for _, path := range bytes.Split(listed, []byte{0}) {
 		rest, below := strings.CutPrefix(string(path), way)
 		n := strings.Split(rest, "/")
-		if !below || !siblings && n[0] != name {
-			continue
-		}
-		plans[n[0]] = plans[n[0]] || len(n) == 2 && n[1] == "matrix-plan.json"
-		attempts[n[0]] = attempts[n[0]] || len(n) == 4 && n[1] == "runs" && n[3] == "state.json"
-		if plans[n[0]] && attempts[n[0]] {
-			return true, true
+		if below && len(n) == 2 && n[1] == "matrix-plan.json" {
+			plans[n[0]] = true
+		} else if below && len(n) == 4 && n[1] == "runs" && (n[3] == "state.json" || n[3] == "run.json") {
+			attempts[[2]string{n[0], n[2]}]++
 		}
 	}
-	return false, true
+	for at, files := range attempts {
+		if files == 2 && plans[at[0]] { // an own folder in runs/ can have one of them
+			return true
+		}
+	}
+	return false
 }
 
 // thereIs is folder, or the nearest one above it that is there.

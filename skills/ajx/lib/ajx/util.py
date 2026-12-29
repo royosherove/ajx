@@ -1617,9 +1617,9 @@ _IGNORE_LOCK = threading.Lock()
 
 def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     """Make a folder of ajx's own, and have git leave it out. A folder that was there already stays as it is, unless
-    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, and attempts that
-    git tracks are a person's choice (_tracked_by_git). `top`: the output folder it lies in; the choice made for that one counts.
-    `siblings`: attempts tracked in a folder beside it are that choice too. Returns what a person should hear, or ""."""
+    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, one that git tracks
+    comes back as it was, and where a person chose that git takes the attempts there is none (taken_by_git). `top`: the output
+    folder it lies in; the choice made for that one counts. `siblings`: it is an output folder, with a choice of its own. Returns what a person should hear, or ""."""
     folder, made = Path(folder), False
     folder.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1628,23 +1628,24 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     except FileExistsError:
         if not folder.is_dir():
             raise
-    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and ignore_marked(top):
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _closed(top):
         return ""
-    tracked = _tracked_by_git(top or folder, siblings)
-    if tracked:
-        return ""   # taken_by_git says it before a start
+    if (top or siblings) and taken_by_git(top or folder):
+        return ""   # said before a start
+    theirs = _git(folder, "show", ":./.gitignore") if in_repository(folder) else None   # somebody deleted the folder
+    text = theirs.stdout if theirs and theirs.returncode == 0 else IGNORE_ALL.encode("ascii")
     try:
-        fh = open(folder / ".gitignore", "x", encoding="ascii")
+        fh = open(folder / ".gitignore", "xb")
     except FileExistsError:   # another ajx was faster
         return ""
     try:
         with fh:
-            fh.write(IGNORE_ALL)
+            fh.write(text)
     except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
         (folder / ".gitignore").unlink()
         raise
     return (f"git leaves {folder} out, as reports can hold secrets. To commit them, see the .gitignore in it"
-            if tracked is False else "")
+            if theirs and text == IGNORE_ALL.encode("ascii") else "")
 
 
 def own_output(out):
@@ -1657,21 +1658,32 @@ def own_output(out):
 def taken_by_git(out):
     """One line when `git add` takes the attempts that a run would now make in this output folder, or ""."""
     top = Path(os.path.realpath(out))
-    if not in_repository(top):
+    if _closed(top) or not in_repository(top):
         return ""
     if ignore_marked(top):
         why = "the .gitignore in it lets them in"
-    elif _tracked_by_git(top, True):
+    elif _tracked_by_git(top):
         why = "earlier ones in it or beside it are committed"
     else:
-        return ""   # own_folder closes each of them
+        return ""   # own_folder closes each of them, and so where a rule leaves all of it out: that rule can go
     there = _nearest(top)
-    asked = _git(there, "check-ignore", "-q", "--no-index", "--", str(top / "runs" / "new" / "execute.raw.jsonl"))
-    if asked is None or asked.returncode != 1:   # 0: a rule leaves them out
+    asked = _git(there, "check-ignore", "--no-index", "--", *(str(top / "runs" / "new" / name) for name in _KEPT))
+    if asked and asked.returncode == 0 and len(asked.stdout.splitlines()) == len(_KEPT):   # no answer: the choice stands
         return ""
     make = "" if there == top else f"mkdir -p {shlex.quote(str(out))} && "
     return (f"`git add` takes the reports of new attempts in {out}, as {why}. They can hold secrets, such as what the agent printed. To keep new ones "
             f"out of git, type: {make}printf '\\n/runs/\\n/synthesis/\\n/share/\\n' >> {shlex.quote(f'{out}/.gitignore')}")
+
+
+_KEPT = ("execute.raw.jsonl", "execute.stderr.txt", "final-message.txt", "state.json", "digest.md", "report.html")   # of an attempt: one kind can be ignored
+
+
+def _closed(folder):
+    """The .gitignore of the folder is the one that ajx writes, unchanged."""
+    try:
+        return (Path(folder) / ".gitignore").read_bytes() == IGNORE_ALL.encode("ascii")
+    except OSError:
+        return False
 
 
 def agent_folders(root, folders):
@@ -1699,9 +1711,9 @@ def in_repository(folder):
     return any(os.path.lexists(above / ".git") for above in (folder, *folder.parents))
 
 
-def _tracked_by_git(folder, siblings):
-    """Whether git tracks the plan and an attempt in folder, or with `siblings` in a folder beside it: somebody committed
-    what a run keeps. A file of the person's there, or a page of ajx's, says nothing about attempts. None: git was not
+def _tracked_by_git(folder):
+    """Whether git tracks an attempt in folder, or in an output folder beside it: somebody committed what a run
+    keeps. A file of the person's there, or a page of ajx's, says nothing about attempts. None: git was not
     asked or gave no answer, as outside a repository."""
     folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
     if not in_repository(folder.parent):
@@ -1712,8 +1724,9 @@ def _tracked_by_git(folder, siblings):
         return None
     way = "".join(f"{part}/" for part in folder.parent.relative_to(there).parts)
     names = [name[len(way):].split("/") for name in map(os.fsdecode, listed.stdout.split(b"\0")) if name.startswith(way)]
-    plans = {n[0] for n in names if n[1:] == ["matrix-plan.json"] and (siblings or n[0] == folder.name)}
-    return any(len(n) == 4 and n[0] in plans and n[1] == "runs" and n[3] == "state.json" for n in names)
+    plans = {folder.name, *(n[0] for n in names if n[1:] == ["matrix-plan.json"])}
+    states, runs = ({(n[0], n[2]) for n in names if len(n) == 4 and n[0] in plans and n[1] == "runs" and n[3] == file} for file in ("state.json", "run.json"))
+    return bool(states & runs)   # an own folder in runs/ can have one of them
 
 
 def _nearest(folder):

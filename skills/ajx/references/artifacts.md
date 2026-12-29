@@ -450,7 +450,7 @@ and they can quote what the agent said: read them before you commit them. An
 To commit reports, delete the last line (`*`) of that `.gitignore` and keep the
 file; look for secrets first. AJX never changes a `.gitignore` that is there. It
 also adds none when git already tracks attempts in the output folder or in one
-beside it (its `matrix-plan.json` and a `runs/<run_id>/state.json`): new ones stay
+beside it (`state.json` and `run.json` of a `runs/<run_id>`): new ones stay
 open to git as before. A file of your own that git tracks there, or a page such as
 `index.html`, opens nothing: git keeps what it tracks, and new attempts stay out.
 To commit one file more, use `git add -f`.

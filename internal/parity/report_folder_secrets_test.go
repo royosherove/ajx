@@ -50,9 +50,12 @@ func TestParityReportFolderHoldsNoSignIn(t *testing.T) {
 		{name: "a page that git tracks", before: "$AJX report trial.toml --no-synthesis && rm ajx-reports/p/t/.gitignore && git add . && $COMMIT", pages: true},
 		{name: "a plan that git tracks beside it", before: "mkdir -p ajx-reports/p/t0 && echo {} > ajx-reports/p/t0/matrix-plan.json && git add . && $COMMIT"},
 		{name: "an own file added as ajx says", output: "out", before: "mkdir out && echo mine > out/notes.md && git add -f out/notes.md && $COMMIT"},
-		{name: "own runs that git tracks", before: "mkdir -p ajx-reports/p/runs/runs/exp-1 && echo {} > ajx-reports/p/runs/runs/exp-1/state.json && git add . && $COMMIT"},
+		{name: "own runs that git tracks", before: "mkdir -p ajx-reports/p/own/runs/exp-1 && echo {} | tee ajx-reports/p/own/runs/exp-1/run.json > ajx-reports/p/own/runs/exp-1/state.json && git add . && $COMMIT"},
 		{name: "tracked attempts", open: true, before: committed},
-		{name: "tracked attempts beside it", open: true, before: "mkdir -p ajx-reports/p/t0/runs/c-r1 && echo {} | tee ajx-reports/p/t0/matrix-plan.json > ajx-reports/p/t0/runs/c-r1/state.json && git add . && $COMMIT"},
+		{name: "tracked attempts and a rule for the raw output", open: true, before: committed + " && echo '*.jsonl' >> .git/info/exclude"},
+		{name: "tracked attempts without the plan", open: true, before: committed + " && git rm -q --cached ajx-reports/p/t/matrix-plan.json && $COMMIT"},
+		{name: "opened and deleted", open: true, before: "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old && git add -A && $COMMIT && rm -r ajx-reports"},
+		{name: "tracked attempts beside it", open: true, before: "mkdir -p ajx-reports/p/t0/runs/c-r1 && echo {} | tee ajx-reports/p/t0/matrix-plan.json ajx-reports/p/t0/runs/c-r1/run.json > ajx-reports/p/t0/runs/c-r1/state.json && git add . && $COMMIT"},
 		{name: "tracked attempts that were deleted", open: true, before: committed + " && rm -r ajx-reports"},
 		{name: "tracked attempts that were deleted and closed as ajx says", pages: true, before: committed + " && rm -r ajx-reports && " + closed},
 		{name: "opened as artifacts.md says", open: true, before: "$AJX report trial.toml --no-synthesis && sed -i.old '$d' ajx-reports/p/t/.gitignore && rm ajx-reports/p/t/.gitignore.old"},
@@ -201,6 +204,9 @@ environment = "dev"
 				}
 				if strings.Contains(said.String(), "`git add` takes the reports of new attempts") != c.open {
 					t.Errorf("git takes the attempts: %v. ajx said before the start:\n%s", c.open, said.String())
+				}
+				if c.pages { // what the person typed can be gone again, and is in no commit
+					shell("git clean -fdq")
 				}
 				shell("git add .")
 				staged := shell("git diff --cached --name-only")
