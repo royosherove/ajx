@@ -386,6 +386,8 @@ A page (`.md`, `.html`) of another trial in which you wrote is named when anothe
 
 ### Reports that a later attempt deletes
 
+**The rule: what ajx wrote last in the output folder holds until `ajx run` ends, and what you wrote there yourself is kept or named.** The limits stand below.
+
 The reports of a finished attempt are paid for and cannot be made again. A command of a later attempt can delete them,
 as `git clean -fdx` does when the trial lies in your project. So while `ajx run` or `ajx ci` works, each file
 of the finished attempts has a second name in the store.

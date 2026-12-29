@@ -68,8 +68,12 @@ func OwnInputs(data []byte) bool {
 
 // readInputs is the record in out; empty when there is none that ajx wrote.
 func readInputs(out string) M {
-	if data, err := os.ReadFile(filepath.Join(out, InputsFile)); err == nil && OwnInputs(data) {
-		return util.ReadMap(filepath.Join(out, InputsFile))
+	path := filepath.Join(out, InputsFile)
+	if copied := KeptFor(out).Reports() + "/" + InputsFile; isFile(copied) && lastTimeIn(path) < lastTimeIn(copied) {
+		path = copied // an older one came in its place, and ajx puts that one back
+	}
+	if data, err := os.ReadFile(path); err == nil && OwnInputs(data) {
+		return util.ReadMap(path)
 	}
 	return M{}
 }

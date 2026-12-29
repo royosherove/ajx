@@ -81,10 +81,10 @@ def attempt_in(folder):
 
 def last_time(folder):
     """The newest one in the state of an attempt, as it is written there."""
-    return _last_time_in(f"{folder}/state.json")
+    return last_time_in(f"{folder}/state.json")
 
 
-def _last_time_in(path):
+def last_time_in(path):
     from .owncopy import small_text   # it imports this module
     return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(path)), default="")
 
@@ -196,7 +196,7 @@ class Reports:
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
             # the prompt has no time, and no other ajx writes it
-            other = not _same(copy, path) if file == "task-prompt.md" else _last_time_in(path) < _last_time_in(copy)
+            other = not _same(copy, path) if file == "task-prompt.md" else last_time_in(path) < last_time_in(copy)
             if other:
                 with suppress(OSError):
                     self._moves(path, f"{aside}/{file}")
