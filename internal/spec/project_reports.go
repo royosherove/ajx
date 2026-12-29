@@ -21,9 +21,10 @@ var (
 	// those that a run makes again or brings back (kept_reports.go)
 	madeAnew = regexp.MustCompile(`^(?:index|matrix|input-files|task-prompt)`)
 	// what comes and goes while ajx works
-	passing     = regexp.MustCompile(`^(?:\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*)$`)
-	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`)       // runner.randHex
-	begins      = regexp.MustCompile(`^state\.json\..*tmp$`) // all that the folder of an attempt holds before its state
+	passing     = regexp.MustCompile(`^(?:\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*)$`)
+	workspaceID = regexp.MustCompile(`^[0-9a-f]{10}$`)                                                                           // runner.randHex
+	begins      = regexp.MustCompile(`^state\.json\..*tmp$`)                                                                     // all that the folder of an attempt holds before its state
+	takesAway   = regexp.MustCompile(`^(?:\.ajx-room|docker-guard|no-shell-startup|environment-(?:[0-9a-f]+\.json|docker-.*))$`) // when an attempt ends, also of another ajx at work
 	// ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
 	noNote = regexp.MustCompile(`^(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|$)`)
 )
@@ -142,7 +143,7 @@ func (p *ProjectFiles) report(path, name string, whole bool) {
 func (p *ProjectFiles) below(path, name string, take func(at, name string)) {
 	for _, e := range p.list(path, name) { // the workspace, for one
 		top := path + "/" + e.Name()
-		if slices.Contains(ownFiles, e.Name()) || holdsSignIns.MatchString(top) || strings.HasSuffix(top, ".process.json") { // the last says what runs now
+		if slices.Contains(ownFiles, e.Name()) || holdsSignIns.MatchString(top) || strings.HasSuffix(top, ".process.json") || takesAway.MatchString(e.Name()) { // the third says what runs now
 			continue
 		}
 		_ = filepath.WalkDir(top, func(at string, d fs.DirEntry, err error) error {
