@@ -754,6 +754,7 @@ counts as success.
 | `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`, `checks_without_program[]`, `check_notes[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
 | `cells[]` | `cell`, `planned`, `passed`, `failed`, `unknown`, `success_rate`, `target`, `status` |
 | `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed`, `reports_complete` |
+| `pages` | digests of `ci-summary.md` and `ci-doctor.txt` as ajx wrote them last, by their path as seen from this file: with another one there, the next `ajx ci` knows that somebody changed it |
 | `artifacts` | `output_dir`, `matrix_report`, `matrix_json`, `matrix_markdown`, `result`, `junit`, `doctor` |
 
 Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
@@ -815,6 +816,13 @@ from `asks.md` and `ci-result.json`, not from the summary. It lists at most 25 a
 reasons, 12 failed checks, 12 checks in doubt and 5 asks, and is cut at 60,000 bytes so that it
 fits a comment. `ci-result.json` has every attempt, reason and check; each
 run's `asks.md` has its asks.
+
+When you changed the file, the next `ajx ci` in that folder keeps your version
+beside the new one as `ci-summary.earlier.md` and says so on standard error; so
+it does with `ci-doctor.txt`. It knows its own version by `pages` in
+`ci-result.json`. Without that note (an older ajx wrote the file, or you name
+another `--result`) it keeps the file too: each evaluation writes "inconclusive"
+first, and that differs. `junit.xml` is written anew: keep no notes in it.
 
 When `GITHUB_STEP_SUMMARY` is set, as it is in GitHub Actions, `ajx ci` appends
 the same text to that file, so the job page shows it. `ajx ci` posts nothing and
