@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 import time
 from pathlib import Path
 
@@ -105,11 +106,21 @@ def forget(run, *names):
                 (each / name).unlink()
 
 
-def make_also(run, write_guard):
-    """Writes the second folder; without it the first one stands alone."""
-    if folder := home(True):
-        run.guard_also = folder / f"{_GUARD}{secrets.token_hex(5)}"
-        if not write_guard(run, run.guard_also, run.guard_folder):
-            return
-        remove(run.guard_also)
-        run.guard_also = None
+def make_also(run, write_guard, name):
+    """Writes the second folder: beside the notes, or in TMPDIR. Gives why it can lie in neither, "" when it lies there."""
+    where = home(True)
+    problem = ""
+    for place in filter(None, (where and where / f"{_GUARD}{secrets.token_hex(5)}", Path(tempfile.gettempdir()) / f"{name}{secrets.token_hex(5)}")):
+        if run.guard_also:
+            remove(run.guard_also)
+        run.guard_also = place
+        try:
+            place.mkdir(0o700)
+            problem = write_guard(run, place, run.guard_folder)
+        except OSError as exc:
+            problem = str(exc)
+        if not problem:
+            return ""
+    remove(run.guard_also)
+    run.guard_also = None
+    return f"in a second folder, which stays when the reports are deleted: {problem}"

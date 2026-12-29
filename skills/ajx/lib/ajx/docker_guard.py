@@ -115,13 +115,14 @@ def stands(run, ctx, at):
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
     problem = _make(run)
+    alone = not problem and run.guard_alone   # the one in the reports can be deleted while the cleanup works
     if not problem and not run.environment_profile:   # for a plugin of the trial that starts its own
         ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": docker_notes.path(run) + os.pathsep + path}
-    elif problem and at == "teardown" and moved:
+    if problem and at == "teardown" and moved:
         run.guard_missing = held_elsewhere(run)
-    elif problem and at == "teardown" and (theirs is None or theirs):   # the one place where a docker command can take what is not the attempt's: the person looks first
+    elif (problem or alone) and at == "teardown" and (theirs is None or theirs):   # the one place where a docker command can take what is not the attempt's: the person looks first
         what = "docker gave ajx no whole answer" if theirs is None else f"docker has what this attempt did not make: {', '.join(theirs[:3])}" + (f" and {len(theirs) - 3} more" if len(theirs) > 3 else "")
-        run.guard_missing = {"why": f"ajx cannot stand before docker ({problem}), and {what}. So the cleanup could remove your own containers or volumes",
+        run.guard_missing = {"why": f"ajx cannot stand before docker ({problem or alone}), and {what}. So the cleanup could remove your own containers or volumes",
                              "step": f"Look what the cleanup would remove. If that is only the attempt's own, type `{unrun_setup.STAYS} {shlex.quote(str(ctx['workspace']))}`"}
     elif problem:
         _tell(run, problem)
@@ -171,12 +172,10 @@ def _make(run):
     if problem:
         _drop(run)
         run.guard_folder = run.guard_also = None
-    elif not run.guard_also:
-        docker_notes.make_also(run, _write)
-        if run.guard_also:
+    elif not run.guard_also or _write(run, run.guard_also, run.guard_folder):
+        run.guard_alone = docker_notes.make_also(run, _write, f"ajx-{_NAME}-")
+        if not run.guard_alone:
             problem = _write(run, run.guard_folder, run.guard_also)   # each knows the other
-    elif _write(run, run.guard_also, run.guard_folder):
-        run.guard_also = None
     return problem
 
 
@@ -524,7 +523,7 @@ class Outside:
                         return None
             run_dir = self.tmp / f"docker{len(self.runs)}"
             script = f" ajx_at=prepare ajx_own='?' ajx_since={shlex.quote(self.since)}\n" + _SCRIPT.read_text(encoding="utf-8")
-            run = self.runs[key] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_also=None, guard_folder=run_dir / _NAME, guard_files={
+            run = self.runs[key] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_also=None, guard_alone="", guard_folder=run_dir / _NAME, guard_files={
                 "theirs": "".join(f"{line}\n" for line in theirs), "silent": None if answered else "", "docker": script, "docker-compose": script})
             if (problem := _make(run)) and theirs:
                 self.say(f"WARNING ajx cannot stand before docker here, so a command that removes your own container or volume is not stopped: {problem}")

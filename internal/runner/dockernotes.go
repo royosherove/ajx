@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,12 +140,23 @@ func (r *Run) guardForget(names ...string) {
 	}
 }
 
-// makeAlso writes the second folder; without it the first one stands alone.
-func (r *Run) makeAlso() {
+// makeAlso writes the second folder: beside the notes, or in TMPDIR. The error says why it can lie in neither.
+func (r *Run) makeAlso() error {
+	places := []string{filepath.Join(tempFolder(), "ajx-"+guardName+"-"+randHex())}
 	if home := dockerHome(true); home != "" {
-		if r.guardAlso = filepath.Join(home, guardPrefix+randHex()); r.writeGuard(r.guardAlso, r.guardFolder) != nil {
-			removeGuard(r.guardAlso)
-			r.guardAlso = ""
+		places = append([]string{filepath.Join(home, guardPrefix+randHex())}, places...)
+	}
+	var err error
+	for _, place := range places {
+		removeGuard(r.guardAlso)
+		if r.guardAlso, err = place, os.Mkdir(place, 0o700); err == nil {
+			err = r.writeGuard(place, r.guardFolder)
+		}
+		if err == nil {
+			return nil
 		}
 	}
+	removeGuard(r.guardAlso)
+	r.guardAlso = ""
+	return fmt.Errorf("in a second folder, which stays when the reports are deleted: %w", err)
 }

@@ -98,21 +98,26 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 				" ajx_began=" + util.ShellQuote(r.begins()) + " ajx_server=" + util.ShellQuote(server) + " ajx_usual=" + util.ShellQuote(dockerUsual(env)) + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
-	if err := r.makeGuard(); err != nil {
-		if at == "teardown" && moved {
-			r.guardMissing = r.heldDocker(elsewhere)
-		} else if at == "teardown" && (!answered || len(theirs) > 0) { // the one place where a docker command can take what is not the attempt's: the person looks first
-			what := "docker gave ajx no whole answer"
-			if answered {
-				if what = "docker has what this attempt did not make: " + strings.Join(theirs[:min(3, len(theirs))], ", "); len(theirs) > 3 {
-					what += fmt.Sprintf(" and %d more", len(theirs)-3)
-				}
+	err := r.makeGuard()
+	alone := err == nil && r.guardAlone != nil // the one in the reports can be deleted while the cleanup works
+	if alone {
+		err = r.guardAlone
+	}
+	if err != nil && at == "teardown" && moved && !alone {
+		r.guardMissing = r.heldDocker(elsewhere)
+	} else if err != nil && at == "teardown" && (!answered || len(theirs) > 0) { // the one place where a docker command can take what is not the attempt's: the person looks first
+		what := "docker gave ajx no whole answer"
+		if answered {
+			if what = "docker has what this attempt did not make: " + strings.Join(theirs[:min(3, len(theirs))], ", "); len(theirs) > 3 {
+				what += fmt.Sprintf(" and %d more", len(theirs)-3)
 			}
-			r.guardMissing = M{"why": fmt.Sprintf("ajx cannot stand before docker (%v), and %s. So the cleanup could remove your own containers or volumes", err, what),
-				"step": fmt.Sprintf("Look what the cleanup would remove. If that is only the attempt's own, type `%s %s`", spec.Stays, util.ShellQuote(ctx.Workspace))}
-		} else {
-			r.tellNoGuard(err)
 		}
+		r.guardMissing = M{"why": fmt.Sprintf("ajx cannot stand before docker (%v), and %s. So the cleanup could remove your own containers or volumes", err, what),
+			"step": fmt.Sprintf("Look what the cleanup would remove. If that is only the attempt's own, type `%s %s`", spec.Stays, util.ShellQuote(ctx.Workspace))}
+	} else if err != nil && !alone {
+		r.tellNoGuard(err)
+	}
+	if err != nil && !alone {
 		return func() {}
 	}
 	r.afterDocker = func() { // after a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it
@@ -198,12 +203,10 @@ func (r *Run) makeGuard() error {
 	if err != nil {
 		r.dropGuards()
 		r.guardFolder, r.guardAlso = "", ""
-	} else if r.guardAlso == "" {
-		if r.makeAlso(); r.guardAlso != "" {
+	} else if r.guardAlso == "" || r.writeGuard(r.guardAlso, r.guardFolder) != nil {
+		if r.guardAlone = r.makeAlso(); r.guardAlone == nil {
 			err = r.writeGuard(r.guardFolder, r.guardAlso) // each knows the other
 		}
-	} else if r.writeGuard(r.guardAlso, r.guardFolder) != nil {
-		r.guardAlso = ""
 	}
 	return err
 }

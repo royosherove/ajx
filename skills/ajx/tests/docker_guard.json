@@ -425,6 +425,43 @@
    "teardown": "docker network rm devnet",
    "left": [],
    "held": ""
+  },
+  {
+   "name": "no second folder in the home, and the reports go first",
+   "state": "trial.toml",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "theirs": true
+  },
+  {
+   "name": "no second folder anywhere",
+   "state": "trial.toml",
+   "tmp": "t:mp",
+   "teardown": "rm -rf HERE/own; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "network devnet",
+    "volume shop_data"
+   ],
+   "held": "?",
+   "theirs": true,
+   "says": "no [[teardown]] command was started: ajx cannot stand before docker (in a second folder, which stays when the reports are deleted: "
+  },
+  {
+   "name": "no second folder anywhere, and only its own stack",
+   "state": "trial.toml",
+   "tmp": "t:mp",
+   "setup": "docker compose -p shop up -d",
+   "teardown": "docker compose -p shop down -v",
+   "left": [],
+   "held": ""
   }
  ],
  "script": [

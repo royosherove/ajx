@@ -17,10 +17,10 @@ func TestParityDockerGuard(t *testing.T) {
 		Docker string
 		Theirs map[string]string
 		Cases  []struct {
-			Name, Setup, Worker, Check, Teardown, More, Held, Says, Out, Tmp string
-			Files                                                            map[string]string
-			Left                                                             []string
-			Theirs, Off, Old, Older                                          bool
+			Name, Setup, Worker, Check, Teardown, More, Held, Says, Out, Tmp, State string
+			Files                                                                   map[string]string
+			Left                                                                    []string
+			Theirs, Off, Old, Older                                                 bool
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
@@ -63,7 +63,7 @@ func TestParityDockerGuard(t *testing.T) {
 					put(t, dir+"d/"+name, "")
 				}
 			}
-			said := typed(t, which, dir, "export XDG_STATE_HOME="+dir+"state TMPDIR="+tmp+" PATH="+dir+"bin:$PATH; ajx run trial.toml --no-synthesis")
+			said := typed(t, which, dir, "export XDG_STATE_HOME="+dir+cmp.Or(c.State, "state")+" TMPDIR="+tmp+" PATH="+dir+"bin:$PATH; ajx run trial.toml --no-synthesis")
 			left := inDocker(dir)
 			state := readJSON(dir + out + "/runs/a-r1/state.json")
 			teardown, _ := state["teardown"].(map[string]any)

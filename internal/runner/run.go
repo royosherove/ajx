@@ -62,8 +62,9 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	guardFolder     string   // see guardDocker, and the next ten
+	guardFolder     string   // see guardDocker, and the next eleven
 	guardAlso       string   // see guardPlaces
+	guardAlone      error    // why there is none
 	dockerNoted     bool
 	guardFiles      map[string]string
 	guardAsked      bool
