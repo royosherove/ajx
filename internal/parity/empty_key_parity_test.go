@@ -112,7 +112,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			}
 			// ajx was killed in the setup.
 			_ = os.RemoveAll(at("ajx-reports"))
-			killed := begin("MY_KEY")
+			killed := begin("MY_KEY", "ANTHROPIC_AUTH_TOKEN") // a token that is new in the second shell would be asked about first
 			_ = killed.Process.Kill()
 			_ = killed.Wait()
 			_ = os.Remove(at("hold"))
