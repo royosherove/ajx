@@ -117,8 +117,9 @@ func ajxFile(path string) bool {
 	if !known || !isFile(path) {
 		return false
 	}
-	text, bare := smallText(path), func(text string) string { return strings.Join(strings.Fields(text), "") }
-	return strings.Contains(text, mark) || strings.Contains(bare(text), bare(mark))
+	text, words := smallText(path), append(strings.Fields(mark), "")
+	longest := slices.MaxFunc(words, func(a, b string) int { return len(a) - len(b) }) // most files of a person do not have even that
+	return strings.Contains(text, longest) && strings.Contains(strings.Join(strings.Fields(text), ""), strings.Join(words, ""))
 }
 
 // attemptName are the names in the folder of an attempt beside ownFiles and noNote.

@@ -1724,7 +1724,8 @@ def _ajx_file(path):
         return False
     from .owncopy import small_text   # it imports this module
     text = small_text(path)
-    return mark in text or "".join(mark.split()) in "".join(text.split())   # git and tools write a file with other blanks and line ends
+    words = mark.split()   # git and tools write a file with other blanks and line ends; most files of a person do not have even the longest word
+    return max(words, key=len, default="") in text and "".join(words) in "".join(text.split())
 
 
 # The names in the folder of an attempt beside OWN_FILES and NO_NOTE.
