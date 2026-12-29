@@ -513,11 +513,11 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		return into
 	}
 	theirs, ours := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"])
-	notes := r.dockerNotes(first)                         // of all attempts, also of other trials
-	earlier, left := map[string]bool{}, map[string]bool{} // earlier: what those of this trial made, and those at work; left: what any other made
-	notIts := map[string]bool{}
+	notes := r.dockerNotes(first) // of all attempts, also of other trials
+	// earlier: what those of this trial made; left: what any made; notIts: what was there before another one
+	earlier, left, notIts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for name, each := range notes {
-		if set(left, each["ours"]); each["beside"] == true || atWork(each) {
+		if set(left, each["ours"]); each["beside"] == true {
 			set(earlier, each["ours"])
 		}
 		if name != util.S(r.State["compose_project"]) {
@@ -591,18 +591,19 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
 			ours[key] = true
 		}
-		if ours[key] || earlier[key] || (there && !others && !theirs[key] || kind == "network") && left[key] && !notIts[key] { // an attempt made it. A volume without a container the person can have used since
+		// An attempt made it. A volume without a container the person can have used since. One that this attempt saw first while another one made it is that one's when its container came.
+		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && (busy[project] || !theirs[key])) {
 			delete(theirs, key)
 			return
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
-			isTheirs = others || !busy[project]
+			isTheirs = others || notIts[key] || !busy[project]
 		} else if project != "" {
 			isTheirs = first || !byWorker
 		}
-		tell(kind+" "+name, key, theirs[key] || notIts[key] || isTheirs)
+		tell(kind+" "+name, key, theirs[key] || isTheirs)
 	}
 	for _, row := range volumes {
 		made, err := util.ParseTS(row[2])

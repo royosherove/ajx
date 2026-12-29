@@ -278,8 +278,8 @@ def _look(run, first=False):
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     notes = docker_notes.of_all(run, first)   # of all attempts, also of other trials
     left = {key for each in notes.values() for key in each.get("ours") or ()}
-    earlier = {key for each in notes.values() if each.get("beside") or docker_notes.at_work(each) for key in each.get("ours") or ()}   # those of this trial, and those at work
-    not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}
+    earlier = {key for each in notes.values() if each.get("beside") for key in each.get("ours") or ()}   # what those of this trial made
+    not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
     found, whose, new, used = unknown, {}, set(), brought   # used: something of the attempt is there
@@ -328,16 +328,17 @@ def _look(run, first=False):
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
-        if key in ours or key in earlier or (others is False and key not in theirs or kind == "network") and key in left - not_its:   # an attempt made it. A volume without a container the person can have used since
+        # An attempt made it. A volume without a container the person can have used since. One that this attempt saw first while another one made it is that one's when its container came.
+        if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and (project in busy or key not in theirs)):
             theirs.discard(key)
             return
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
-            is_theirs = others or project not in busy
+            is_theirs = others or key in not_its or project not in busy
         elif project:
             is_theirs = first or not by_worker
-        tell(kind, name, key, bool(key in theirs or key in not_its or is_theirs))
+        tell(kind, name, key, bool(key in theirs or is_theirs))
     for name, project, at, *_ in volumes:
         look("volume", name, project, _key("volume", name, at), compose_name._seconds(at))   # one that was removed and made again is another one
     for ident, name, project, at, *_ in networks:
