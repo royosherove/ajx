@@ -1636,6 +1636,9 @@ def run_plan(spec, only_cells=None):
 # rebuilds them, and it writes them beside a trial's plugins and checks while a run is going.
 # Only what git tracks in them is brought afterwards (owncopy.tracked_caches), and does not count in the plan id.
 #
+# One of these folders can be the person's: reports/ with their template.html was there before the trial. What git
+# tracks in it and ajx did not write is copied (_brought_from); left_out_notes names the rest of their files.
+#
 # The plan id (console.plan_info) covers what is copied, by this same rule.
 
 def _inside(path, folder):
@@ -1678,13 +1681,14 @@ def _not_json(name):
     raise ValueError(f"{name} is not JSON")
 
 
-def _own_above(real, fixture):
+def _own_above(real, fixture, brought):
     """Whether a link's target is inside a console's state folder, a demo's workspaces or the output folder
     of a trial in the fixture. The walk itself never enters those; only a link can lead into the middle of one. The
-    folders that hold the fixture do not count: a fixture inside such a folder is the person's choice."""
+    folders that hold the fixture do not count: a fixture inside such a folder is the person's choice. Nor does
+    what is brought from such a folder."""
     folder = os.path.dirname(real)
     while folder != os.path.dirname(folder) and not _inside(fixture, folder):
-        if os.path.basename(folder) in (".ajx-console", ".ajx-workspaces") or _output_of_trial_in(folder, fixture):
+        if os.path.basename(folder) in (".ajx-console", ".ajx-workspaces") or _output_of_trial_in(folder, fixture) and not brought(folder, real):
             return True
         folder = os.path.dirname(folder)
     return False
@@ -1736,8 +1740,9 @@ def _fixture_rule(spec, fixture, dst=None):
     inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
     that runs for the person (nx in the copy would ask that one, and `nx reset` end it), what Mill builds (its
     notes name the person's folder in full, and a build in the copy would remove the classes there),
-    Gradle's configuration cache (gradle_cache), the links that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
-    target; ignore is the function shutil.copytree calls."""
+    Gradle's configuration cache (gradle_cache), the links that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore, shared): left_out takes the resolved path of a folder or of a link's
+    target, and whether it is a link's; ignore is the function shutil.copytree calls; shared are the folders that ajx writes to,
+    as they were met, with what is brought from each."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
     # person's choice and is copied whole. The shared folders are left out whole only where the fixture holds
@@ -1745,7 +1750,7 @@ def _fixture_rule(spec, fixture, dst=None):
     # followed.
     own = [d for d in (output, reports, console) if not _inside(fixture, d)]
     own += [d for d in (workspaces, temp) if _inside(d, fixture)]
-    shared = [d for d in (workspaces, temp) if not _inside(d, fixture)]
+    outside, shared = [d for d in (workspaces, temp) if not _inside(d, fixture)], {}
     if dst:
         own.append(str(Path(dst).resolve()))
     if (copies := kept.home()) and not _inside(fixture, copies):   # what ajx keeps of the person's files
@@ -1753,31 +1758,129 @@ def _fixture_rule(spec, fixture, dst=None):
 
     from .owncopy import tracked   # it imports this module
 
-    def left_out(real):
-        return (any(_inside(real, d) for d in own) or real in shared
+    def brought(root, real):
+        if root not in shared:
+            shared[root] = _brought_from(spec, root)
+        return real in shared[root]
+
+    near = tuple(f"{d.rstrip('/')}/" for d in own)
+
+    def in_own(real):
+        return ((shared or f"{real}/".startswith(near)) and any(_inside(real, d) and not (d in (output, reports, workspaces) and brought(d, real)) for d in own)
+                or any(_inside(real, root) and real not in files for root, files in shared.items()))   # of another trial
+
+    def left_out(real, link):
+        return (in_own(real) or real in outside or link and _own_above(real, fixture, brought)
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
                 or mill_output(real) or gradle_cache(real) and not tracked(real)
-                or _output_of_trial_in(real, fixture))
+                or _output_of_trial_in(real, fixture) and not brought(real, real))
+
+    at = {}
 
     def ignore(folder, names):
+        if folder not in at:   # a folder is asked about file by file
+            at.clear()
+            at[folder] = os.path.realpath(folder)
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path) or bazel_link(path) or linked_cache(path) or _special(path):
+            if in_own(os.path.join(at[folder], name)) or git_lock(path):
+                out.append(name)
+                continue
+            if os.path.isfile(path) and not os.path.islink(path):
+                continue
+            if bazel_link(path) or linked_cache(path) or _special(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
             if link or os.path.isdir(path):
                 try:
                     real = os.path.realpath(path, strict=True)
-                    if (link and _own_above(real, fixture)) or left_out(real):
+                    if left_out(real, link):
                         out.append(name)
                 except OSError:
                     pass
         return out
 
-    return left_out, ignore
+    return left_out, ignore, shared
+
+
+def _brought_from(spec, root):
+    """What the copy takes from root, a folder that ajx writes to: each file that git tracks and ajx did not write, and the
+    folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. What came after the first
+    attempt is mostly about the attempts (a note, a saved log), and the next one would start from other files: no. Whole
+    reports that the person moved and committed are files of the project now, and git would call them deleted. The default
+    folder was ajx's from the start."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture or not _inside(root, os.path.realpath(fixture)) or _default_folder(spec, root):   # else no workspace has it, and the trial folder is as before
+        return set()
+    from . import inputfiles   # they import this module
+    from .owncopy import ask_git
+    moved, theirs, files, first = _moved_reports(spec, root), _not_by_ajx(spec, root), set(), set()
+    if not moved and not theirs:   # the usual output folder
+        return files
+    if root == _own_folders(spec)[0] and next(Path(root).glob("runs/*/state.json"), None):
+        at = {"fixture": fixture, "trial": Path(spec.get("path") or ".").parent}
+        at = {label: os.path.realpath(folder) for label, folder in at.items()}
+        listed = inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files"))
+        if not isinstance(listed.get("trial" if _inside(root, at["trial"]) else "fixture"), dict):   # too many to be written down: which came later is not known
+            listed = {}
+        for label, keys in listed.items():
+            for path in (f"{inputfiles._key(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)):
+                while path not in first:   # a link to a folder is known by what is in it
+                    first.add(path)
+                    path = os.path.dirname(path)
+    for name in filter(None, ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0")):
+        late = first and inputfiles._key(f"{root}/{name}") not in first and not name.endswith(".toml") and not any(map(inputfiles._never_input, name.split("/")))
+        if (moved or name in theirs) and os.path.lexists(f"{root}/{name}") and not late:
+            while (at := os.path.join(root, name).rstrip("/")) not in files:
+                files.add(at)
+                name = os.path.dirname(name)
+    return files
+
+
+def _not_by_ajx(spec, root):
+    """The files in root, a folder that ajx writes to, that ajx did not write. An attempt that was put aside there
+    (runs-first/a-r1), or committed in part, is known by the files in it."""
+    from . import inputfiles, kept_reports, project_files   # they import this module
+    base = os.path.dirname(_plan_in(root).get("trial_file", ""))
+    exported = [os.path.realpath(os.path.join(base, file)) for file in inputfiles._texts(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("ajx_files"))]
+
+    @functools.cache
+    def of_attempt(folder):
+        own = sum(os.path.isfile(f"{root}/{folder}/{file}") for file in kept_reports.OWN_FILES)
+        # -<hex>: in replaced/, where one file of an attempt can lie alone
+        return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+(?:-[0-9a-f]{8})?\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
+    return {name for name in project_files.not_by_ajx(spec, root)
+            if not of_attempt(os.path.dirname(name)) and not any(_inside(f"{root}/{name}", own) for own in exported)}
+
+
+def _plan_in(root):
+    plan = read_json(f"{root}/matrix-plan.json", {})
+    return {key: value for key, value in plan.items() if isinstance(value, str)} if isinstance(plan, dict) else {}
+
+
+def _default_folder(spec, root):
+    """Whether root is the ajx-reports folder beside a trial file, or in it. A trial folder can have another name by now."""
+    reports, trial, folder = _own_folders(spec)[1], os.path.basename(_plan_in(root).get("trial_file", "")), root
+    while folder != os.path.dirname(folder):
+        if folder == reports or os.path.basename(folder) == "ajx-reports" and os.path.isfile(f"{os.path.dirname(folder)}/{trial}"):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
+def _moved_reports(spec, root):
+    """Whether root holds reports of a trial that no trial writes to there any more."""
+    made, trial = _plan_in(root).get("output_dir"), _plan_in(root).get("trial_file", "")
+    if not made or root == _own_folders(spec)[0] or os.path.realpath(made) == root:
+        return False
+    try:   # the folder has another name now, and the trial names it
+        with open(trial, "rb") as handle:
+            return os.path.realpath(os.path.join(os.path.dirname(trial), tomllib.load(handle)["trial"]["output_dir"])) != root
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return True
 
 
 def mill_output(folder):
@@ -1840,31 +1943,44 @@ def _special(path):
 
 
 def left_out_notes(spec):
-    """For what the workspace has not as the project has it: the starting files that no copy can hold, and outside_links.hook_notes."""
-    from .outside_links import hook_notes   # it imports this module
-    found = []
+    """One line for the starting files that no copy can hold, one for the person's own files in a folder that ajx writes to, and
+    outside_links.hook_notes."""
+    found, shared = [], {}
     try:
-        fixture_filter(spec, special=found)
+        fixture_filter(spec, special=found, shared=shared)
     except SpecError:
         return []   # said elsewhere, and nothing is copied
-    if not found:
-        return hook_notes(spec)
-    from .inputfiles import listing   # it imports this module
-    return [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {listing(found)}", *hook_notes(spec)]
+    from . import inputfiles, outside_links, project_files   # they import this module
+    notes = [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {inputfiles.listing(found)}"] if found else []
+    fixture, workspaces, own = os.path.realpath(spec["task"].get("fixture_dir") or "/"), _own_folders(spec)[3], set()
+    for root, brought in shared.items():
+        if root == workspaces or _default_folder(spec, root) or not _inside(root, fixture):
+            continue
+        if _moved_reports(spec, root):
+            own.update([] if brought else [f"{os.path.relpath(root, fixture)}/"])
+            continue
+        for name in _not_by_ajx(spec, root):
+            rel, base = os.path.relpath(f"{root}/{name}", fixture), os.path.basename(name)
+            if f"{root}/{name}" not in brought and not inputfiles._never_input(base) and not inputfiles._log_file(base) and not project_files.QUIET.search(rel):
+                own.add(rel)
+    if own:
+        notes.append("where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "
+                     f"{inputfiles.listing(sorted(own, key=os.fsencode))}. If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
+    return notes + outside_links.hook_notes(spec)
 
 
-def fixture_filter(spec, dst=None, special=None):
+def fixture_filter(spec, dst=None, special=None, shared=None):
     """Checks that task.fixture_dir can be copied and returns the `ignore` function of shutil.copytree for
     that copy (_fixture_rule). A link that leads back to a folder that holds it is a SpecError: the copy
     follows links and would never end. The check reads folder names and plan files and writes nothing. special: gets
-    the names of what is no file and no folder."""
+    the names of what is no file and no folder, shared the folders that ajx writes to (_fixture_rule)."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return lambda folder, names: ()
     problem = fixture_problem(spec, copying=True)
     _need(not problem, problem)
     fixture = str(Path(fixture).resolve())
-    left_out, ignore = _fixture_rule(spec, fixture, dst)
+    left_out, ignore, met = _fixture_rule(spec, fixture, dst)
     open_folders = set()
 
     def note(entry, rel):
@@ -1886,14 +2002,14 @@ def fixture_filter(spec, dst=None, special=None):
                             note(entry, rel)
                             continue
                         target = os.path.realpath(entry.path, strict=True)
-                        if _own_above(target, fixture) or bazel_link(entry.path) or linked_cache(entry.path):
+                        if bazel_link(entry.path) or linked_cache(entry.path):
                             continue
                     elif not entry.is_dir():
                         note(entry, rel)
                         continue
                 except OSError:
                     continue
-                if left_out(target):
+                if left_out(target, entry.is_symlink()):
                     continue
                 name = f"{rel}/{entry.name}" if rel else entry.name
                 _need(target not in open_folders,
@@ -1905,4 +2021,6 @@ def fixture_filter(spec, dst=None, special=None):
             open_folders.discard(real)
 
     walk(fixture, fixture, "")
+    if shared is not None:
+        shared.update(met)
     return ignore

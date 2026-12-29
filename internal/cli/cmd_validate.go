@@ -80,6 +80,7 @@ func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), append(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan)...)...)
 	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.PortWarnings(sp, plan)...), spec.OwnServerWarnings(sp, plan)...)
+	warnings = append(warnings, spec.CargoWarnings(sp, plan)...)
 	return append(warnings, spec.ShellWarnings(sp, plan)...)
 }
 

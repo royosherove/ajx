@@ -6,6 +6,8 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -613,4 +615,80 @@ func TestAStaleLockBehindAChangedLinkDoesNotHideTheRun(t *testing.T) {
 		t.Fatalf("the number of another program holds the trial up: %v", err)
 	}
 	second.Close()
+}
+
+// A run is found by its trial file alone, whatever output folder it works in. A start in another folder is told of it, and is
+// refused only when the reports of that run went. A copy of the trial, and an ended run, say nothing.
+func TestASecondRunOfATrialIsToldOrRefused(t *testing.T) {
+	was := besideDir
+	besideDir = t.TempDir()
+	t.Cleanup(func() { besideDir = was })
+	tmp := resolvePath(t.TempDir())
+	trial, one, two := filepath.Join(tmp, "a trial.toml"), filepath.Join(tmp, "one"), filepath.Join(tmp, "two")
+	for _, path := range []string{trial, filepath.Join(tmp, "a trial-2.toml")} { // the second name is taken
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(out string) string { return spec.OutputName(trial, out) }
+	first, err := AcquireMatrixLock(one, names(one))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := trialPath([]string{names(one)})
+	files, _ := filepath.Glob(path + "*")
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	if len(TrialRuns(two, names(two))) != 0 {
+		t.Fatal("a process is told of itself")
+	}
+	record := util.ReadMap(files[0])
+	record["pid"], record["started"] = int64(os.Getppid()), "then" // as if another process held it
+	for _, file := range []string{files[0], filepath.Join(one, ".lock")} {
+		if err := util.WriteJSON(file, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// WriteJSON put a new file there: hold that one.
+	held, err := lockBesideAs(one, files[0])
+	if err != nil || held == nil {
+		t.Fatal(err)
+	}
+	defer besideLocks{*held}.release()
+	if err := os.WriteFile(files[0], []byte(util.PyJSON(record)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, out, named string }{
+		{"the same folder", one, names(one)}, {"no trial", two, ""},
+		{"a copy of the trial", two, spec.OutputName(filepath.Join(tmp, "copy", "a trial.toml"), two)},
+	} {
+		if refused, note := SecondRun(c.out, c.named); refused != nil || note != "" {
+			t.Errorf("%s: %v %q", c.name, refused, note)
+		}
+	}
+	if refused, note := SecondRun(two, names(two)); refused != nil || !strings.HasPrefix(note, "NOTE another ajx (pid "+fmt.Sprint(os.Getppid())+") is at work on this trial since ") ||
+		!strings.HasSuffix(note, ", in "+one+". This is a second run beside it") {
+		t.Errorf("both folders are whole: %v %q", refused, note)
+	}
+	if err := os.RemoveAll(one); err != nil {
+		t.Fatal(err)
+	}
+	refused, _ := SecondRun(two, names(two))
+	var locked *LockedError
+	if !errors.As(refused, &locked) || !strings.Contains(locked.Msg, "Stop it with `kill "+fmt.Sprint(os.Getppid())+"`, or wait.") ||
+		!strings.Contains(locked.Msg, "`cp '"+trial+"' '"+filepath.Join(tmp, "a trial-3.toml")+"'`") {
+		t.Errorf("its reports are gone: %v", refused)
+	}
+	_ = held.file.Close() // killed: the file stays, and nobody holds it
+	if refused, note := SecondRun(two, names(two)); refused != nil || note != "" {
+		t.Errorf("a killed run: %v %q", refused, note)
+	}
+	first.Close()
+	besideDir = filepath.Join(tmp, "not there") // or one that cannot be written
+	l, err := AcquireMatrixLock(two, names(two))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
 }

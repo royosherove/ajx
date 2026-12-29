@@ -1,12 +1,14 @@
 package parity
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -463,6 +465,63 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 			put(t, filepath.Join(out, "input-files.json"), string(before))
 			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, ".csv") || strings.Contains(noted, "fx/") {
 				t.Errorf("%s: %s doctor took the person's file for its own: %s", maker, which, noted)
+			}
+		}
+	}
+}
+
+// A run is at work, its output_dir is edited and its reports are deleted. No typed command says that nothing runs, and
+// none starts a second worker beside it. With the reports there, `ajx run` starts, and says so first.
+func TestParityASecondRunAfterOutputDirWasEdited(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		base, py, gov, dirs := demoCopies(t, func(base, dir string) { outTrial(t, dir) })
+		run := exec.Command("sleep", "120")
+		run.Args[0] = "ajx run x"
+		if err := run.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = run.Process.Kill(); _ = run.Wait() })
+		host, _ := os.Hostname()
+		at := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+		for _, dir := range []string{py, gov} {
+			dir, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trial, first := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "first")
+			record := fmt.Sprintf(`{"pid": %d, "host": %q, "at": %q, "output": %q}`, run.Process.Pid, host, at, first)
+			if !gone {
+				put(t, filepath.Join(first, ".lock"), record)
+			}
+			path := fmt.Sprintf("/tmp/.ajx-lock-%d-%.16s-test", os.Geteuid(), fmt.Sprintf("%x", sha256.Sum256([]byte("\x00"+trial))))
+			put(t, path, record)
+			t.Cleanup(func() { _ = os.Remove(path) })
+			held, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { held.Close() })
+			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{{"status"}, {"doctor", "--offline"}, {"console", "since"}, {"run", "--no-synthesis"}} {
+			var runs [2]result
+			for i, which := range []string{"py", "go"} {
+				words := append([]string{}, args...)
+				runs[i] = runCLI(t, which, base, append(words, filepath.Join([]string{py, gov}[i], "trial.toml"))...)
+				said := runs[i].stdout + runs[i].stderr
+				names := strings.Contains(said, fmt.Sprintf("(pid %d)", run.Process.Pid)) && strings.Contains(said, "/first") ||
+					strings.Contains(said, "A run is in progress") && strings.Contains(said, fmt.Sprintf(`"pid": %d`, run.Process.Pid))
+				if quiet := args[0] == "doctor" && !gone; names == quiet {
+					t.Errorf("gone %v: %s %v: names the run: %v\n%s", gone, which, args, names, said)
+				}
+				if want := map[string]int{"run": 3, "doctor": 1}[args[0]]; gone && runs[i].code != want || !gone && args[0] == "run" && runs[i].code != 0 {
+					t.Errorf("gone %v: %s %v: exit %d\n%s", gone, which, args, runs[i].code, said)
+				}
+			}
+			if args[0] == "status" || args[0] == "run" && gone { // the others tell the time and the version
+				same(t, fmt.Sprintf("gone %v: %v", gone, args), runs[0], runs[1], dirs)
 			}
 		}
 	}

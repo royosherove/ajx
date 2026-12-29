@@ -108,6 +108,11 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 			l.Close()
 			return nil, err
 		}
+		if path, _ := trialPath(named); path != "" { // one file for each folder: two runs of a trial can be at work at once
+			if own, _ := lockBesideAs(output, trialFolder(path, output)); own != nil {
+				l.beside = append(l.beside, *own)
+			}
+		}
 		l.let = NoteLaunches(given, named...)
 		return l, nil
 	}
@@ -277,8 +282,11 @@ func besideRecord(names []string) M {
 	return nil
 }
 
-func besideRecordOf(name string) M {
-	f := openBeside(besidePath(name), os.O_RDONLY)
+func besideRecordOf(name string) M { return heldRecord(besidePath(name)) }
+
+// heldRecord is the record in a second lock's file while its run holds it.
+func heldRecord(path string) M {
+	f := openBeside(path, os.O_RDONLY)
 	if f == nil {
 		return nil
 	}
@@ -292,6 +300,80 @@ func besideRecordOf(name string) M {
 	}
 	record, _ := DecodeJSON(data)
 	return util.Map(record)
+}
+
+// trialPath begins the name of the second locks of all runs of one trial file, whatever output folder each works in;
+// "": named (spec.OutputName) names no trial.
+func trialPath(named []string) (path, trial string) {
+	if _, trial, _ = strings.Cut(strings.Join(named, ""), "\x00"); trial == "" {
+		return "", ""
+	}
+	return besidePath("\x00"+trial) + "-", trial
+}
+
+func trialFolder(path, output string) string {
+	return path + util.Sha256Bytes([]byte(resolvePath(output)))[:16]
+}
+
+// TrialHolds: the run at work in output is one of this trial file, not of another one that names the same folder.
+func TrialHolds(output string, named ...string) bool {
+	path, _ := trialPath(named)
+	return path != "" && heldRecord(trialFolder(path, output)) != nil
+}
+
+// TrialRuns are the records of the other runs of the same trial file that are at work now in another folder than output:
+// trial.output_dir was changed since they began, or `ajx ci --output` named the folder.
+func TrialRuns(output string, named ...string) []M {
+	path, _ := trialPath(named)
+	if path == "" {
+		return nil
+	}
+	var runs []M
+	files, _ := filepath.Glob(path + "*")
+	for _, file := range files {
+		record := heldRecord(file)
+		if at := util.S(record["output"]); at != "" && at != resolvePath(output) && !(lockPid(record["pid"]) == os.Getpid() && util.S(record["host"]) == hostname()) {
+			runs = append(runs, record)
+		}
+	}
+	return runs
+}
+
+// TrialRunText names a run of TrialRuns.
+func TrialRunText(record M) string {
+	return fmt.Sprintf("another ajx (pid %s) is at work on this trial since %s, in %s", pyStr(record["pid"]), pyStr(record["at"]), pyStr(record["output"]))
+}
+
+// TrialRunWays is how to stop that run, and how to have a second one beside it on purpose.
+func TrialRunWays(record M, trial string) string {
+	stop := fmt.Sprintf("Stop it with `kill %s`", pyStr(record["pid"]))
+	if util.S(record["host"]) != hostname() {
+		stop = "Stop it on " + pyStr(record["host"])
+	}
+	ext := filepath.Ext(trial)
+	second := ""
+	for n := 2; second == "" || lexists(second); n++ {
+		second = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(trial, ext), n, ext)
+	}
+	return fmt.Sprintf("%s, or wait. For a second run beside it, on purpose: `cp %s %s`, and start the copy", stop, util.ShellQuote(trial), util.ShellQuote(second))
+}
+
+// SecondRun is what a start that can begin a worker hears of the other runs of its trial file. refused: the reports of one were
+// removed or moved while it works, so nothing in its folder tells of it, and the start is most likely meant to take its
+// place. note: its folder is whole, and two runs in two folders are allowed.
+func SecondRun(output string, named ...string) (refused error, note string) {
+	_, trial := trialPath(named)
+	for _, record := range TrialRuns(output, named...) {
+		held := util.ReadMap(filepath.Join(util.S(record["output"]), ".lock"))
+		if held["pid"] == nil || lockPid(held["pid"]) != lockPid(record["pid"]) || util.S(held["started"]) != util.S(record["started"]) {
+			if !slices.ContainsFunc(TrialRuns(output, named...), func(now M) bool { return lockPid(now["pid"]) == lockPid(record["pid"]) }) {
+				continue // it ended just now, and took its .lock with it
+			}
+			return &LockedError{TrialRunText(record) + ". The reports in that folder were removed or moved while it ran. " + TrialRunWays(record, trial)}, ""
+		}
+		note += "\nNOTE " + TrialRunText(record) + ". This is a second run beside it"
+	}
+	return nil, strings.TrimPrefix(note, "\n")
 }
 
 // openBeside opens a file that is surely this user's: anybody can put something
@@ -332,7 +414,7 @@ func BesideWhy(output string, record M) string {
 func lockBeside(output string, names []string) (besideLocks, error) {
 	var locks besideLocks
 	for _, name := range names {
-		l, err := lockBesideAs(output, name)
+		l, err := lockBesideAs(output, besidePath(name))
 		if err != nil {
 			locks.release()
 			return nil, err
@@ -344,8 +426,7 @@ func lockBeside(output string, names []string) (besideLocks, error) {
 	return locks, nil
 }
 
-func lockBesideAs(output, name string) (*besideLock, error) {
-	path := besidePath(name)
+func lockBesideAs(output, path string) (*besideLock, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		f := openBeside(path, os.O_RDWR|os.O_CREATE)
 		if f == nil {
@@ -357,7 +438,7 @@ func lockBesideAs(output, name string) (*besideLock, error) {
 				return nil, nil
 			}
 			if attempt >= 5 {
-				return nil, besideHeld(output, besideRecordOf(name))
+				return nil, besideHeld(output, heldRecord(path))
 			}
 			time.Sleep(20 * time.Millisecond) // status or a page can be looking at it
 			continue
