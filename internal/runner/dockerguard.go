@@ -433,22 +433,24 @@ func (r *Run) heldDocker(names string) M {
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
 }
 
-var typesCommand, aboutDocker = regexp.MustCompile(`"(?:command|cmd)"`), regexp.MustCompile(`docker|compose|Creat`)
+var aboutDocker = regexp.MustCompile(`docker|compose|Creat`)
 
 // workerMade: docker made this while a command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
-// nothing: lists and manuals have the person's too. wrote: the record of the worker, by line, with the time of each.
-func workerMade(wrote []any, made time.Time, name, project string) bool {
-	named := regexp.MustCompile(`(?:^|\\[nrt]|[^\w.-])(?:` + regexp.QuoteMeta(name) + `|` + regexp.QuoteMeta(util.OrStr(project, name)) + `)(?:[^\w.-]|$)`)
-	says := func(line string) bool { return aboutDocker.MatchString(line) && named.MatchString(line) }
-	for i := 1; i < len(wrote); i++ {
-		typed, said := util.MapOr(wrote[i-1]), util.MapOr(wrote[i])
-		began, err1 := util.ParseTS(util.S(typed["at"]))
-		ended, err2 := util.ParseTS(util.S(said["at"]))
-		if err1 == nil && err2 == nil && began.Before(made.Add(time.Second)) && !ended.Before(made) && typesCommand.MatchString(util.S(typed["line"])) && (says(util.S(typed["line"])) || says(util.S(said["line"]))) {
-			return true
+// nothing: lists and manuals have the person's too. calls: the events of the worker; stop: its end, for a command that has none.
+func workerMade(calls []M, made, stop time.Time, name, project string) bool {
+	named := regexp.MustCompile(`(?:^|\\[nrt]|[^\w./-])(?:` + regexp.QuoteMeta(name) + `|` + regexp.QuoteMeta(util.OrStr(project, name)) + `)(?:[^\w./-]|$)`)
+	return slices.ContainsFunc(calls, func(call M) bool {
+		began, err := util.ParseTS(util.S(call["at"]))
+		ended, open := util.ParseTS(util.S(call["end"]))
+		if open != nil {
+			ended = stop
 		}
-	}
-	return false
+		if call["kind"] != "tool" || err != nil || !began.Before(made.Add(time.Second)) || ended.Before(made) {
+			return false
+		}
+		text := util.Compact(call["input_raw"]) + "\n" + util.S(call["output"])
+		return aboutDocker.MatchString(text) && named.MatchString(text)
+	})
 }
 
 // dockersOwn: docker has this network by itself.
@@ -597,7 +599,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
 	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at")))
-	var wrote []any // by the worker, read when it is asked for
+	var calls []M // of the worker, read when it is asked for
 	look := func(kind, name, project, key string, made time.Time, err error) {
 		if now[key] = true; project != "" && project == own {
 			used = true
@@ -612,10 +614,11 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		if byWorker && notIts[key] && !theirs[key] && !others {                                                         // another attempt began while it was there, and met it
-			if wrote == nil {
-				wrote = util.ReadJSONL(filepath.Join(r.RunDir, "execute.raw.jsonl"))
+			if calls == nil {
+				tel, _ := r.Harness.Normalize(r.Ctx(), "execute", nil)
+				calls = append([]M{}, util.Maps(tel["events"])...)
 			}
-			if slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || workerMade(wrote, made, name, project) {
+			if slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) || workerMade(calls, made, stop, name, project) {
 				return
 			}
 		}

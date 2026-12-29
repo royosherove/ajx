@@ -235,16 +235,17 @@ def after(run):
         _look(run)
 
 
-def _worker_made(wrote, made, name, project):
+def _worker_made(calls, made, stop, name, project):
     """docker made this while a command of the worker ran that names it or its compose project, as typed or in what it said. The name alone says
-    nothing: lists and manuals have the person's too. wrote: the record of the worker, by line, with the time of each."""
-    named = re.compile(rf"(?:^|\\[nrt]|[^\w.-])(?:{re.escape(name)}|{re.escape(project or name)})(?:[^\w.-]|$)", re.ASCII)
-
-    def says(line):
-        return re.search("docker|compose|Creat", line) and named.search(line)
-    lines = [(compose_name._seconds(each.get("at")), str(each.get("line"))) if isinstance(each, dict) else (None, "") for each in wrote]
-    return any(None not in (began, ended) and began < made + 1 and ended >= made and re.search('"(?:command|cmd)"', typed) and (says(typed) or says(said))
-               for (began, typed), (ended, said) in zip(lines, lines[1:]))
+    nothing: lists and manuals have the person's too. calls: the events of the worker; stop: its end, for a command that has none."""
+    named = re.compile(rf"(?:^|\\[nrt]|[^\w./-])(?:{re.escape(name)}|{re.escape(project or name)})(?:[^\w./-]|$)", re.ASCII)
+    for call in calls:
+        began, ended = compose_name._seconds(call.get("at")), compose_name._seconds(call.get("end"))
+        if call.get("kind") == "tool" and began is not None and began < made + 1 and (stop if ended is None else ended) >= made:
+            text = json.dumps(call.get("input_raw"), ensure_ascii=False) + "\n" + (call.get("output") or "")
+            if re.search("docker|compose|Creat", text) and named.search(text):
+                return True
+    return False
 
 
 def _look(run, first=False):
@@ -330,10 +331,10 @@ def _look(run, first=False):
     execute = inputfiles._dict(run.state.get("execute"))
     start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
 
-    wrote = None   # by the worker, read when it is asked for
+    calls = None   # of the worker, read when it is asked for
 
     def look(kind, name, project, key, made):
-        nonlocal used, wrote
+        nonlocal used, calls
         new.add(key)
         if project and project == own:
             used = True
@@ -344,10 +345,11 @@ def _look(run, first=False):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         if by_worker and key in not_its and key not in theirs and not others:   # another attempt began while it was there, and met it
-            if wrote is None:
-                with contextlib.suppress(OSError):
-                    wrote = util.read_jsonl(run.run_dir / "execute.raw.jsonl")
-            if any(home and home in name for home in homes) or _worker_made(wrote or (), made, name, project):
+            if calls is None:
+                calls = []
+                with contextlib.suppress(Exception):   # a plugin can parse by itself; without an answer it is held
+                    calls = run.harness.normalize(run.ctx(), "execute")["events"]
+            if any(home and home in name for home in homes) or _worker_made(calls, made, stop, name, project):
                 return
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):

@@ -713,7 +713,7 @@
    "held": "volume shop_data"
   },
   {
-   "name": "another attempt met a volume, and the worker's record does not name it: nobody knows whose it is",
+   "name": "another attempt met a volume of a worker whose record has no commands: nobody knows whose it is",
    "volume": false,
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [
@@ -722,27 +722,44 @@
    "held": "volume w1"
   },
   {
-   "name": "the same, and a command of the worker that names it ran then",
+   "name": "the same, and docker made it while a command that names it ran",
    "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''echo \"\\\\\"command\\\\\":\\\\\"docker volume create w1\\\\\"\"; docker volume create w1; echo ok; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "run": "printf '%s\\n' 'docker volume create w1' 'touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done' >HERE/does; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#^harness = \"sh1\"#harness = \"claude-code\"#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
   },
   {
    "name": "the same, and its name has that of the attempt's workspace",
    "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1-$(basename $PWD)#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1-$(basename $PWD); touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "run": "mkdir -p fixture; echo 'docker volume create w1-$(basename $PWD)' >fixture/make.sh; printf '%s\\n' 'sh make.sh # of the project' 'touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done' >HERE/does; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1-$(basename $PWD)#' -e 's#^harness = \"sh1\"#harness = \"claude-code\"#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
   },
   {
-   "name": "the same, and the commands that name it ran later: a list, a manual",
+   "name": "the same, and the commands that name it ran later: a list, a try, a manual",
    "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''echo \"\\\\\"command\\\\\":\\\\\"npm test\\\\\"\"; docker volume create w1; sleep 2; echo ok; echo \"\\\\\"command\\\\\":\\\\\"docker volume ls\\\\\"\"; echo local w1; echo \"\\\\\"command\\\\\":\\\\\"cat README\\\\\"\"; echo docker volume create w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "run": "printf 'docker volume create w1\\nsleep 2\\n' >quiet; printf '%s\\n' 'sh HERE/quiet' 'docker volume ls' 'docker volume inspect w1 || docker volume create w1 || true' 'echo docker volume create w1' 'touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done' >HERE/does; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#^harness = \"sh1\"#harness = \"claude-code\"#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [
     "volume w1"
    ],
    "held": "volume w1"
+  },
+  {
+   "name": "the same, and the command that ran then has only longer names",
+   "volume": false,
+   "run": "echo 'docker volume create w1' >quiet; printf '%s\\n' 'docker volume create w1-old; sh HERE/quiet; ls /w1 w1.txt my-w1' 'touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done' >HERE/does; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#^harness = \"sh1\"#harness = \"claude-code\"#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [
+    "volume w1",
+    "volume w1-old"
+   ],
+   "held": "volume w1"
+  },
+  {
+   "name": "another attempt met the volume of a worker's stack that was down",
+   "volume": false,
+   "run": "printf '%s\\n' 'docker compose -p w1 up -d >/dev/null 2>&1' 'docker compose -p w1 down' 'touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done' 'docker compose -p w1 up -d' >HERE/does; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker compose -p w1 down -v#' -e 's#^harness = \"sh1\"#harness = \"claude-code\"#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
   },
   {
    "name": "another trial takes up the person's name while this one begins",
@@ -753,30 +770,7 @@
     "volume shop_data"
    ],
    "held": "volume shop_data"
-  },
-  {
-   "name": "another attempt met the volume of a worker's stack that was down",
-   "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''echo \"\\\\\"command\\\\\":\\\\\"make up\\\\\"\"; docker compose -p w1 up -d; echo Volume w1_data  Created; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [],
-   "held": ""
-  },
-  {
-   "name": "the same, and compose's output is cut",
-   "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''echo \"\\\\\"command\\\\\":\\\\\"docker compose -p w1 up -d\\\\\"\"; docker compose -p w1 up -d; echo ok; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [],
-   "held": ""
-  },
-  {
-   "name": "the same, and the command that ran then has only a longer name",
-   "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1 down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''echo \"\\\\\"command\\\\\":\\\\\"docker compose -p w1-old up -d\\\\\"\"; docker compose -p w1 up -d; echo ok; sleep 2; echo \"\\\\\"command\\\\\":\\\\\"docker compose -p w1 ps\\\\\"\"; echo ok; docker compose -p w1 down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1 up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
-   "left": [
-    "container w1-db-1",
-    "volume w1_data"
-   ],
-   "held": "volume w1_data"
   }
- ]
+ ],
+ "claude": "#!/bin/sh\n# An agent for tests. Each line of HERE/does is a command of the worker: it stands in the record when it starts and when it ended, as with a real one.\ncase \"$*\" in *--version*) echo 2.1.0; exit ;; auth*) echo '{\"loggedIn\": true}'; exit ;; esac\ncat >/dev/null\nmv HERE/does HERE/does.now || exit 1 # asked for its journey after the cleanup\nwhile [ \"$1\" != --session-id ]; do shift; done\nmkdir -p \"$HOME/.claude/projects/p\"\nrow() { echo '{\"type\":\"'$1'\",\"timestamp\":\"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'\",\"message\":{\"id\":\"m'$n'\",\"role\":\"'$1'\",\"content\":['\"$2\"']}}' | tee -a \"$HOME/.claude/projects/p/$sid.jsonl\"; }\nsid=$2 n=0\nwhile read -r typed; do\n  n=$((n + 1))\n  row assistant '{\"type\":\"tool_use\",\"id\":\"t'$n'\",\"name\":\"Bash\",\"input\":{\"command\":\"'\"$typed\"'\"}}'\n  said=$(sh -c \"$typed\" 2>&1 </dev/null | tr '\\n\"' '  ')\n  row user '{\"type\":\"tool_result\",\"tool_use_id\":\"t'$n'\",\"content\":\"'\"$said\"'\"}'\ndone <HERE/does.now\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n"
 }

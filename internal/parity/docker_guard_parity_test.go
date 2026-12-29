@@ -114,8 +114,8 @@ func inDocker(dir string) (left []string) {
 // attempt left is removed by the next one as ever.
 func TestParityYoursStaysYours(t *testing.T) {
 	var table struct {
-		Docker string
-		Again  []struct {
+		Docker, Claude string
+		Again          []struct {
 			Name, Run, Held string
 			Volume          *bool
 			Left            []string
@@ -130,6 +130,10 @@ func TestParityYoursStaysYours(t *testing.T) {
 			dir := printedTrial(t, "true", "true", "docker compose -p shop down -v", "[[setup]]\nrun = 'docker compose -p shop up -d'\n")
 			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
 			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			put(t, dir+"bin/claude", strings.ReplaceAll(table.Claude, "HERE", strings.TrimSuffix(dir, "/")))
+			if err := os.Chmod(dir+"bin/claude", 0o755); err != nil {
 				t.Fatal(err)
 			}
 			put(t, dir+"d/c", "")
