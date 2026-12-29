@@ -10,6 +10,10 @@ import (
 // Fault H942: a folder of the person in runs/ ended a paid run with exit 2, and the advice was to pay for all of it again.
 func TestAFolderOfThePersonInRunsEndsNoPaidRun(t *testing.T) {
 	trial, out, record, _ := oneAttemptTrial(t, 1)
+	out, err := filepath.EvalSymlinks(out) // ajx names the folder without links
+	if err != nil {
+		t.Fatal(err)
+	}
 	runs := filepath.Join(out, "runs")
 	write := func(path, text string) {
 		t.Helper()
