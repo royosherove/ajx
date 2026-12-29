@@ -110,6 +110,7 @@ type Run struct {
 	endsOnly        bool               // Go only ends what a killed ajx left at work: see endCut
 	settingsKey     string             // of the marks that this process made
 	saidRight       bool               // the file that askShell named was made
+	saidOnce        string             // that file, when ajx cannot use its own folder: it is removed
 	saidLost        bool               // the same, where the marks could not be compared: it is for the files, too
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
@@ -1074,6 +1075,7 @@ func (r *Run) stagePrepare() error {
 	if len(problems) > 0 && r.EnvironmentProfile != nil {
 		return runtimeErr("environment authentication configuration is not ready: %s", strings.Join(problems, "; "))
 	}
+	r.recordShell()
 	if r.EnvironmentProfile != nil {
 		mr, err := r.needManaged()
 		if err != nil {
@@ -1145,7 +1147,6 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
-	r.recordShell()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
@@ -2207,6 +2208,14 @@ func (r *Run) salt(create bool) (salt, sign string) {
 	return token, ""
 }
 
+// leftSalt is the salt to read setup-left.json with. Notes made without a key stay readable when there is one now.
+func (r *Run) leftSalt() (salt, sign string) {
+	if r.notesLeft()["key"] == "" {
+		return util.S(r.State["run_token"]), ""
+	}
+	return r.salt(false)
+}
+
 func (r *Run) noteLeft(left *spec.Left) error {
 	record := left.Record()
 	_, record["key"] = r.salt(true)
@@ -2234,7 +2243,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 	}
 	touch := "`" + spec.Stays + " " + util.ShellQuote(ctx.Workspace) + "`"
 	look := fmt.Sprintf("Look what the cleanup would reach from %s. If that is only the attempt's own, type %s", ctx.Workspace, touch)
-	salt, key := r.salt(false)
+	salt, key := r.leftSalt()
 	ended, of := util.Int(setups["ended"], 0), util.Int(setups["of"], 0)
 	switch {
 	case ended < of:
@@ -2307,7 +2316,7 @@ func (r *Run) checksWait(ctx *plugin.Ctx) string {
 		r.State["teardown_may_run"] = true
 	}
 	left := r.notesLeft()
-	salt, key := r.salt(false)
+	salt, key := r.leftSalt()
 	if r.State["teardown_may_run"] == true || !spec.HasNotes(left) || left["key"] != key && (r.State["files_right"] == true || !util.Truthy(left["key"])) {
 		return ""
 	}

@@ -64,15 +64,17 @@ class GivenTest(unittest.TestCase):
 
     def ajx(self, stages, run="c-r1", **env):
         base = {name: value for name, value in os.environ.items() if name != "OPENAI_API_KEY"}
-        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, *(["--stages", stages] if stages else [])],
-                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
+        for _ in range(2):
+            done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, *(["--stages", stages] if stages else [])],
+                                  capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
+            yes = re.search("(?:OPENAI_API_KEY|OLD) (?:has another value|is set, and was not) .*`touch ([^`]+)`", done.stdout + done.stderr)
+            if not yes or run != "c-r1":
+                break
+            Path(yes[1]).touch()   # another key is asked about first
         return done.stdout + done.stderr
 
     def later(self, **env):
         said = self.ajx("verify,teardown", **env)
-        if yes := re.search("OLD is set, and was not .*`touch ([^`]+)`", said):   # another name is asked about first
-            Path(yes[1]).touch()
-            said = self.ajx("verify,teardown", **env)
         checks = json.loads((self.run_dir / "verify.json").read_text())["checks"]
         self.assertEqual([check["passed"] for check in checks], [True, False], said)   # the verdicts are what they were
         self.assertTrue(checks[1]["auth_errors"][0].startswith("AccessDenied"), checks)

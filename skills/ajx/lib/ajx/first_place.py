@@ -54,9 +54,15 @@ def in_project(run):
 def asks_command(run, first):
     """A check runs a command of the trial (or a plugin, which can). first: the recorded checks, where one with a verdict is
     not asked again."""
-    return any(check["type"] not in ("file_exists", "http") and not run._needs_released(check)
-               and (not first or first[i].get("auth_errors") or first[i].get("not_made") or first[i].get("left_running"))
-               for i, check in enumerate(run.spec["verify"]))
+    return any(starts_command(run, check) for check in still_asked(run, first))
+
+
+def starts_command(run, check):
+    return check["type"] not in ("file_exists", "http") and not run._needs_released(check)
+
+
+def still_asked(run, first):
+    return [check for i, check in enumerate(run.spec["verify"]) if not first or first[i].get("auth_errors") or first[i].get("not_made") or first[i].get("left_running")]
 
 
 def confirmed(run):
