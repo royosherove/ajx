@@ -1,7 +1,7 @@
 package runner
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -437,14 +437,12 @@ func (r *Run) heldDocker(names string) M {
 // workerSaid: the name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's.
 func (r *Run) workerSaid(name string) bool {
 	said := regexp.MustCompile(`(^|\\[nrt]|[^\w.-])` + regexp.QuoteMeta(name) + `([^\w.-]|$)`)
-	return slices.ContainsFunc([]string{"execute.raw.jsonl", "execute.stderr.txt"}, func(file string) bool {
-		f, err := os.Open(filepath.Join(r.RunDir, file))
-		if err != nil {
-			return false
+	for _, file := range []string{"execute.raw.jsonl", "execute.stderr.txt"} {
+		if text, _ := os.ReadFile(filepath.Join(r.RunDir, file)); bytes.Contains(text, []byte(name)) && said.Match(text) { // the pattern alone takes seconds
+			return true
 		}
-		defer f.Close()
-		return said.MatchReader(bufio.NewReader(f))
-	})
+	}
+	return false
 }
 
 // dockersOwn: docker has this network by itself.

@@ -239,8 +239,8 @@ def _worker_said(run, name):
     """The name stands in what the worker of this attempt typed or was told, so docker's thing of that name that came meanwhile is the worker's."""
     said = re.compile(rb"(^|\\[nrt]|[^\w.-])" + re.escape(name.encode()) + rb"([^\w.-]|$)")
     for file in ("execute.raw.jsonl", "execute.stderr.txt"):
-        with contextlib.suppress(OSError), open(run.run_dir / file, "rb") as lines:
-            if any(map(said.search, lines)):
+        with contextlib.suppress(OSError):
+            if name.encode() in (text := (run.run_dir / file).read_bytes()) and said.search(text):   # the pattern alone takes seconds
                 return True
     return False
 
