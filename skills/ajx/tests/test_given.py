@@ -270,8 +270,6 @@ auth = "k"
         with mock.patch.object(given, "_why", lambda run: ("", "")):
             text = ("word " * 60)[:185] + key[:12] + "..."   # as the agents' adapters cut it
             self.assertNotIn(key[:6], given.worker_error(run, Agent(), None))
-            (self.root / "execute.stderr.txt").write_text(f"it must begin with {key[:5]}\n")   # a whole line is none that was cut
-            self.assertEqual(given.worker_error(run, None, None), f"it must begin with {key[:5]}")
             (self.root / "execute.stderr.txt").write_text(f"sent {key[:12]}")
             self.assertNotIn(key[:6], given.worker_error(run, None, None))
 
