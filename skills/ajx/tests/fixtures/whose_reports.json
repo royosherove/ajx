@@ -7,7 +7,7 @@
   "trials/c/trial.toml": "[trial]\noutput_dir = \"../../reports\"\n",
   "reports/template.html": "own",
   "reports/matrix-plan.json": "{\"trial_file\": \"$OLD/trials/c/trial.toml\", \"output_dir\": \"$OLD/reports\", \"order\": [\"a-r1\"]}",
-  "reports/matrix.json": "ajx",
+  "reports/matrix.json": "{\"configuration_note\": 1}",
   "reports/runs/a-r1/state.json": "{\"stages\": {\"archive\": {\"status\": \"done\"}}}",
   "reports/runs/exp-r1/report.html": "own",
   "reports/runs/exp-r1/n.csv": "own",

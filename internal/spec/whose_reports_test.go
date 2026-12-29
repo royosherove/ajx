@@ -1,7 +1,9 @@
 package spec
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,5 +95,63 @@ func TestAnUpdateOfAjxChangesNoStartingFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "old/runs/a-r1/state.json")); err != nil {
 		t.Error(err)
+	}
+}
+
+// The folder of a file of the person becomes the output folder of another trial after the first attempt: the file is no less there, and the next
+// attempt gets it too. What another trial's ajx wrote at that moment was never a starting file.
+func TestAFileThatIsThereIsNotGone(t *testing.T) {
+	top := Resolve(t.TempDir())
+	repo := top + "/repo"
+	mark := func(text string) string { return fmt.Sprintf("%x %d", sha256.Sum256([]byte(text)), len(text)) }
+	plan := `{"task_prompt_sha256": "x", "trial_file": "` + repo + `/two/trial.toml", "output_dir": "` + repo + `/%s"}`
+	laidOut(t, repo, map[string]string{"one/trial.toml": "", "one/out/runs/a-r1/state.json": "{}", "one/out/runs/a-r1/verify.json": `{"window": {"start": "2026-12-28T00:00:00.500Z", "end": "2026-12-28T00:00:00.600Z"}}`, "reports/q3.md": "q", "reports/matrix-plan.json": fmt.Sprintf(plan, "reports"),
+		"two/out/.gitignore": util.IgnoreAll, "gate/ci-summary.md": "## AJX: ours", "gate/matrix-plan.json": fmt.Sprintf(plan, "gate"), "two/out/matrix-plan.json": fmt.Sprintf(plan, "two/out"), "one/data/d.csv": "d", "one/data/matrix-plan.json": fmt.Sprintf(plan, "one/data")})
+	for _, args := range []string{"init -q", "add -f gate/ci-summary.md"} {
+		if said, err := exec.Command("git", append([]string{"-C", repo}, strings.Fields(args)...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %s", args, said)
+		}
+	}
+	for _, fixture := range []string{repo, repo + "/reports", ""} {
+		sp := M{"path": repo + "/one/trial.toml", "task": M{"fixture_dir": fixture}, "trial": M{"output_dir": repo + "/one/out", "workspace_root": top + "/ws"}, "cells": []any{}}
+		all := map[string]M{"trial": {"data/d.csv": mark("d")}}
+		if fixture == repo {
+			all["fixture"] = M{"reports/q3.md": mark("q"), "gate/ci-summary.md": mark("## AJX: ours"), "two/out/.gitignore": mark(util.IgnoreAll), "two/before/.gitignore": mark(util.IgnoreAll)}
+		} else if fixture != "" {
+			all["fixture"] = M{"q3.md": mark("q")}
+		}
+		if err := util.WriteJSON(repo+"/one/out/"+InputsFile, M{"recorded_at": "2026-12-28T00:00:00.000Z", "ended_at": "2026-12-28T00:00:01.000Z", "reports_by": byContent, "ajx_files": []any{}, "files": all}); err != nil {
+			t.Fatal(err)
+		}
+		changed := func() string { return strings.Join(CheckInputs(sp).Changed, ", ") }
+		if c := CheckInputs(sp); len(c.Changed)+len(c.Unsure) > 0 || fixture != "" && len(c.StartedFrom(sp)) > 0 {
+			t.Errorf("%s: %q %q %v", fixture, c.Changed, c.Unsure, c.StartedFrom(sp))
+		}
+		laidOut(t, repo, map[string]string{"reports/q3.md": "other", "one/data/d.csv": "other"})
+		if got := changed(); !strings.Contains(got, "data/d.csv (changed") || fixture != "" && !strings.Contains(got, "q3.md (changed") {
+			t.Errorf("%s: a real change is not told: %s", fixture, got)
+		}
+		for _, name := range []string{"reports/q3.md", "one/data/d.csv"} {
+			if err := os.Remove(repo + "/" + name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := changed(); !strings.Contains(got, "data/d.csv (gone") || fixture != "" && !strings.Contains(got, "q3.md (gone") {
+			t.Errorf("%s: a loss is not told: %s", fixture, got)
+		}
+		laidOut(t, repo, map[string]string{"reports/q3.md": "q", "one/data/d.csv": "d"})
+	}
+	// The record lists what lies beside the trial for the checks. When the output folder holds the trial folder, no workspace has it.
+	laidOut(t, repo, map[string]string{"up/t/trial.toml": "", "up/t/want.txt": "answer", "up/own.txt": "o", "up/runs/a-r1/state.json": "{}", "up/" + InputsFile: `{"recorded_at": "x", "ajx_files": [], "files": {"trial": {"want.txt": "x"}, "fixture": {"up/own.txt": "x"}}}`})
+	if err := os.Mkdir(repo+"/up/plots", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leaveOut := FixtureLeavesOut(M{"path": repo + "/up/t/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": repo + "/up", "workspace_root": top + "/ws"}})
+	if leaveOut(repo+"/up/own.txt") || leaveOut(repo+"/up/plots") || !leaveOut(repo+"/up/t/want.txt") {
+		t.Error("the workspace gets an answer beside the trial, or not what the first attempt had")
+	}
+	sp := M{"path": repo + "/one/trial.toml", "task": M{"fixture_dir": repo}, "trial": M{"output_dir": repo + "/one/new", "workspace_root": top + "/ws"}}
+	if files, _ := inputTree(sp, repo+"/two", func(string) bool { return false }); files["out/.gitignore"] != nil {
+		t.Error("the first file of another trial is a starting file")
 	}
 }

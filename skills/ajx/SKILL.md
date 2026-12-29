@@ -136,11 +136,13 @@ folder outside the fixture is left out; a link to a folder inside them is
 followed. So a trial may live inside the repository it uses as its fixture,
 and each attempt still starts from the same files; a folder of the user's own
 named `ajx-reports` or `runs` anywhere else is copied. When one of these folders was the user's before (`output_dir = "reports"`, with their
-`reports/template.html`), each file there that git tracked before the first attempt and AJX did not write is copied, and a NOTE names their other files, which are not
+`reports/template.html`), each file there that git tracked before the first attempt and AJX did not write is copied: what is in a file tells, so their own `junit.xml` is theirs. So is each file that the
+attempts of this trial had before the folder became one of these, or before git stopped tracking it. A NOTE names their other files, logs too, which are not copied
 (what came later is mostly about the attempts): put one that the task or a check needs into another folder. That holds for an `output_dir` and a `workspace_root`, of this trial or another one, not for the default `ajx-reports`.
 Reports of AJX stay out also when they are committed, but for whole ones that were moved to a folder where no trial writes, and committed there
 (`docs/results`): these are the project's files now, and a NOTE says that the worker can read them.
-Reports that git does not track, kept as data or exported into `docs/`, stay out and a NOTE names them, not the files beside them; when the task is about such reports, name their folder itself in `task.fixture_dir`,
+Reports that git does not track, kept as data or exported into `docs/`, stay out and a NOTE names them; the files beside them are copied, unless a whole output folder with its `matrix-plan.json` was put there (`cp -r <output>/. docs/`): then
+`docs/` counts as an output folder, as above. When the task is about such reports, name their folder itself in `task.fixture_dir`,
 with the trial and everything else outside it. A folder of the user's own with files such as `run.json` or `report.html` is theirs, whatever its name is: AJX looks at what is in them. Everything else in the fixture
 reaches the worker, the trial folder included: when the trial is inside its
 fixture the worker can read `trial.toml` and any expected answer kept beside

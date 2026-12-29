@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -17,7 +18,8 @@ import (
 
 var (
 	// what ajx writes in an output folder beside the attempts
-	matrixFile = regexp.MustCompile(`^(?:index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml)$`)
+	matrixFile  = regexp.MustCompile(`^(?:index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml)$`)
+	ofSynthesis = regexp.MustCompile(`^(?:synthesize\.(?:raw\.jsonl|stderr\.txt|response\.txt|(?:process|schema)\.json|reporter)(?:\..*)?|clusters\.json\..*tmp|\.process-.*)$`)
 	// those that a run makes again or brings back (kept_reports.go)
 	madeAnew = regexp.MustCompile(`^(?:index|matrix|input-files|task-prompt)`)
 	// what comes and goes while ajx works
@@ -83,14 +85,34 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 				}
 				p.attempt(run, name+"/"+e.Name(), state, keep, mine)
 			}
-		case out && matrixFile.MatchString(base):
-			if keep && (real != output || !madeAnew.MatchString(base)) {
+		case out && base == "synthesis" && e.IsDir():
+			p.among(sp, dir+"/"+base, name+"/"+base, keep, visit)
+		case out && matrixFile.MatchString(base) && ofMatrix(dir+"/"+base), filepath.Base(dir) == "synthesis" && (ofSynthesis.MatchString(base) || ajxFile(dir+"/"+base)):
+			if keep && (real != output || !madeAnew.MatchString(base)) && !holdsSignIns.MatchString("/"+base) && !strings.HasSuffix(base, ".process.json") {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
 		default:
 			other(e, dir, name)
 		}
 	}
+}
+
+// ofMatrix: ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides of the prompt,
+// the plan and the record, which nobody else writes there, and of another file that is too big to be read.
+func ofMatrix(path string) bool {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	if base := filepath.Base(path); st.Size() > 8<<20 && base == "junit.xml" { // tests can print much, and ajx's own begins with its mark
+		head := make([]byte, 1<<16)
+		if f, err := os.Open(path); err == nil {
+			_, _ = io.ReadFull(f, head)
+			f.Close()
+		}
+		return strings.Contains(string(head), ajxMarks[base])
+	}
+	return slices.Contains(outFiles, filepath.Base(path)) || st.Size() > 8<<20 || ajxFile(path)
 }
 
 var stageNames = strings.Fields("prepare execute verify teardown normalize narrate release extract measure render archive") // runner.Stages

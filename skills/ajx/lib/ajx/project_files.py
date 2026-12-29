@@ -38,6 +38,7 @@ MAX_NAMES = 100
 # What ajx writes in an output folder beside the attempts; of these a run makes some again or brings them back (kept_reports.py); and
 # what comes and goes while ajx works.
 MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml")
+OF_SYNTHESIS = re.compile(r"synthesize\.(?:raw\.jsonl|stderr\.txt|response\.txt|(?:process|schema)\.json|reporter)(?:\..*)?|clusters\.json\..*tmp|\.process-.*", re.S)
 MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
 PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-room|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
@@ -73,12 +74,27 @@ class Look:
         return _plain(name)
 
 
-def not_by_ajx(spec, root):
-    """The files in root, a folder that ajx writes to, that ajx did not write."""
-    return look(spec, only=root)
+def _of_matrix(path):
+    """Whether ajx wrote this file of the matrix, by what is in it: a person has a junit.xml or an index.html, too. The name decides
+    of the prompt, the plan and the record, which nobody else writes there, and of another file that is too big to be read."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    base = os.path.basename(path)
+    if base == "junit.xml" and os.path.getsize(path) > 8 << 20:   # tests can print much, and ajx's own begins with its mark
+        try:
+            with open(path, "rb") as fh:
+                return specmod._AJX_MARKS[base].encode() in fh.read(1 << 16)
+        except OSError:
+            return True
+    return base in kept_reports.OUT_FILES or os.path.getsize(path) > 8 << 20 or specmod._ajx_file(path)
 
 
-def look(spec, repos=False, only=""):
+def not_by_ajx(spec, root, empty=None):
+    """The files in root, a folder that ajx writes to, that ajx did not write. empty: gets the empty folders of theirs."""
+    return look(spec, only=root, empty=empty)
+
+
+def look(spec, repos=False, only="", empty=None):
     """What the copy of the starting files takes, and what can make git start a command. repos: also
     all files of the repositories in it."""
     folder = only or os.path.realpath(spec["task"]["fixture_dir"])
@@ -183,7 +199,9 @@ def look(spec, repos=False, only=""):
                 continue
             if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
                 continue
-            if out and base == "runs" and folder_too or f"{real}/{base}" == linked:
+            if out and base == "synthesis" and folder_too:
+                among(path, name)
+            elif out and base == "runs" and folder_too or f"{real}/{base}" == linked:
                 for run in listed(path, name):
                     at = f"{path}/{run}"
                     state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
@@ -193,8 +211,8 @@ def look(spec, repos=False, only=""):
                         other(at, f"{name}/{run}")
                         continue
                     attempt(at, f"{name}/{run}", state, real == output or f"{real}/{base}" == linked)
-            elif out and MATRIX_FILE.fullmatch(base):
-                if repos and (real != output or not base.startswith(MADE_ANEW)):
+            elif out and MATRIX_FILE.fullmatch(base) and _of_matrix(path) or os.path.basename(place) == "synthesis" and (OF_SYNTHESIS.fullmatch(base) or specmod._ajx_file(path)):
+                if repos and (real != output or not base.startswith(MADE_ANEW)) and not kept_reports.HOLDS_SIGN_INS.fullmatch(base) and not base.endswith(".process.json"):
                     report(path, name, True)
             else:
                 other(path, name)
@@ -281,6 +299,10 @@ def look(spec, repos=False, only=""):
         theirs = set()
         def visit(path, name, whole): theirs.add(name[1:])
         among(only, "")
+        for name in marks if empty is not None else ():
+            with suppress(OSError):
+                if not os.listdir(only + name):
+                    empty.append(name[1:])
         return theirs
     marks["."] = kept.state_of(os.stat(folder))
     walk(folder, "", False)
