@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -483,7 +482,7 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if lock := lockInfo(out, lockNames(trial)...); util.Truthy(lock["alive"]) {
+	if lock := lockInfo(out, lockName(trial)); util.Truthy(lock["alive"]) {
 		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
 			return at
 		}
@@ -579,25 +578,6 @@ func configuredOutput(trial string, sp M) string {
 }
 
 func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
-
-// seenNames holds, by trial, each lockName that its file gave this process.
-var seenNames sync.Map
-
-// lockNames are the names under which a run of the trial can hold its second lock: the one that its file gives now, and
-// each one seen before. The file can have been changed since the run began, or be gone with its folder.
-func lockNames(trial string) []string {
-	name := lockName(trial)
-	last, _ := seenNames.Load(trial)
-	seen, _ := last.([]string)
-	if slices.Contains(seen, name) {
-		return seen
-	}
-	seen = append(slices.Clone(seen), name)
-	if len(rawTOML(trial)) > 0 { // asked last: the file can go between two looks
-		seenNames.Store(trial, seen)
-	}
-	return seen
-}
 
 // outputName is the path that the trial file names, before its links are followed.
 func outputName(trial string) string {
@@ -728,7 +708,7 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 				continue
 			}
 			link := info.Mode()&os.ModeSymlink != 0
-			if (link || info.IsDir()) && leaveOut(path) {
+			if leaveOut(path) {
 				continue
 			}
 			if link {
@@ -794,7 +774,7 @@ func PlanInfo(trial string, sp M) (M, error) {
 // pluginCache names what in a trial's plugins folder is no plugin.
 func pluginCache(path string) bool {
 	name := filepath.Base(path)
-	return name == StateDirName || name == "__pycache__"
+	return (name == StateDirName || name == "__pycache__") && !isFile(path)
 }
 
 // planParts is PlanInfo plus the two halves of the plan id, taken in the same

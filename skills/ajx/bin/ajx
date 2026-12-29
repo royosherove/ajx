@@ -52,7 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
 from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
@@ -646,7 +646,7 @@ def cmd_doctor(args):
         for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)) + runner.prepared_inside(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
-        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, plan):
+        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan):
             print(f"    WARNING {warning}")
         for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
             print(f"    NOTE {note}")
@@ -667,7 +667,13 @@ def cmd_doctor(args):
                 problem = runner.root_problem(spec, plan)
             if not problem and key == "output_dir":
                 left, call = left_worker.problems_of(spec, consolemod.CLI)
-                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left
+                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"])
+                if not problem:
+                    try:
+                        runner.second_run(spec["trial"][key], spec["_output_name"])
+                    except runner.LockedError as exc:
+                        problem = str(exc)
+                problem = problem or left
                 if call:
                     print(f"    NOTE {call}")
                 try:
@@ -1282,7 +1288,7 @@ def _trial_warnings(spec, plan):
     return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -1535,6 +1541,7 @@ def cmd_status(args):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     live = runner.live_record(out, spec and spec["_output_name"]) or {}
+    others = "\n".join(f"A{runner.trial_run_text(run)[1:]}." for run in (runner.trial_runs(out, spec["_output_name"]) if spec else ()))
     left_alone = " ".join(filter(None, left_worker.problems_of(spec, consolemod.CLI) if spec else left_worker.texts(out, cli=consolemod.CLI)))
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
@@ -1544,12 +1551,17 @@ def cmd_status(args):
               "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
     elif left_alone:
         print(f"{'' if runs else 'No runs recorded here, but '}{left_alone}")
+    elif not runs and others:
+        print(f"No runs recorded here. {others}")
+        others = ""
     elif not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
+    if others:
+        print(others)
     if not live and (problem := runner.lock_unusable(out) or runner.lock_unread(out)):
         print(f"{problem}.")
     bad, cleanup, first, states, redo, waiting = int(bool(left_alone)), [], [], [], False, 0

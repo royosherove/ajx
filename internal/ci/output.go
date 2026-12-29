@@ -57,6 +57,12 @@ func (s *Session) claimOutput(out string) error {
 	if dead := spec.DeadOutput(util.M{"_output_name": name}); dead != "" {
 		return errors.New(dead)
 	}
+	refused, note := runner.SecondRun(out, name)
+	if refused != nil {
+		return refused
+	} else if note != "" {
+		s.o.Say("ci: " + note)
+	}
 	lock, err := runner.AcquireMatrixLock(out, name)
 	if err != nil {
 		return err

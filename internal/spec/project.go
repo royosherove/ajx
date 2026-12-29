@@ -195,15 +195,14 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 
 // leaves: the copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports.
 func (p *ProjectFiles) leaves(sp M, path, name string, keep bool, leaveOut func(string) bool, visit func(path, name string, all bool)) bool {
-	if !leaveOut(path) {
-		return false
-	}
 	output, reports, _, workspaces, temp := ownFolders(sp)
 	if real := Resolve(path); real != temp && (real == output || real == reports || real == workspaces || outputOfTrialIn(real, p.Folder)) {
 		p.among(sp, path, name, keep, visit)
-	} else {
-		p.own = append(p.own, name)
+		return true
+	} else if !leaveOut(path) {
+		return false
 	}
+	p.own = append(p.own, name)
 	return true
 }
 

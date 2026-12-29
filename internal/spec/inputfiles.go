@@ -227,7 +227,7 @@ func neverInput(name string) bool {
 // inputTree lists the files below root by path relative to it, links followed
 // as the fixture copy follows them; nil when root holds too much to compare.
 func inputTree(sp M, root string, skip func(real string) bool) (M, map[string]inputFile) {
-	_, leaveOut := fixtureRule(sp, root, "")
+	_, leaveOut, _ := fixtureRule(sp, root, "")
 	files, seen := M{}, map[string]inputFile{}
 	var total int64
 	open := map[string]bool{} // the folders the walk is in: a link back to one of them is not followed
@@ -246,7 +246,7 @@ func inputTree(sp M, root string, skip func(real string) bool) (M, map[string]in
 				continue
 			}
 			link := info.Mode()&os.ModeSymlink != 0
-			if (link || info.IsDir()) && leaveOut(path) {
+			if leaveOut(path) {
 				continue
 			}
 			if link {
