@@ -286,3 +286,24 @@ func TestAPipeIsNotCopied(t *testing.T) {
 		t.Fatal("copied")
 	}
 }
+
+// Which page of another trial is the person's, and which record beside the attempts is an older one.
+func TestWhoseIsWhatStandsThere(t *testing.T) {
+	for name, mine := range map[string]bool{"r/runs/a-r1/asks.md": false, "r/runs/a-r1/REVIEW.md": false, "r/runs/a-r1/workspace-notes.md": false,
+		"r/task-prompt.md": true, "r/ci-summary.md": true, "r/runs/a-r1/digest.narrator.md": true, "r/runs/a-r1/workspace.previous-1/x.md": true} {
+		if noMark.MatchString(name) != mine {
+			t.Error(name)
+		}
+	}
+	dir := t.TempDir()
+	there, copied := dir+"/there", dir+"/copied"
+	if err := errors.Join(os.WriteFile(there, []byte(`"2026-01-01T00:00:00Z"`), 0o644), os.WriteFile(copied, []byte(`"2026-01-02T00:00:00Z"`), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if !otherThan(InputsFile, there, copied) || otherThan(InputsFile, copied, there) {
+		t.Fatal("the time tells")
+	}
+	if util.Wrote(there, false); otherThan(InputsFile, there, copied) {
+		t.Fatal("this process wrote it, whatever the clock said")
+	}
+}

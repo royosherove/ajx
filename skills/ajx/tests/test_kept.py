@@ -719,6 +719,18 @@ class KeptTests(unittest.TestCase):
         self.assertTrue(reports.again)
         self.sh(f"{good} && test ! -e state/ajx/kept/*/reports")
 
+    def test_whose_is_what_stands_there(self):
+        # which page of another trial is the person's, and which record beside the attempts is an older one
+        for name, mine in {"r/runs/a-r1/asks.md": False, "r/runs/a-r1/REVIEW.md": False, "r/runs/a-r1/workspace-notes.md": False, "r/task-prompt.md": True,
+                           "r/ci-summary.md": True, "r/runs/a-r1/digest.narrator.md": True, "r/runs/a-r1/workspace.previous-1/x.md": True}.items():
+            self.assertEqual(bool(kept_reports.NO_MARK.search(name)), mine, name)
+        there, copy = str(self.root / "there"), str(self.root / "copy")
+        Path(there).write_text('"2026-01-01T00:00:00Z"')
+        Path(copy).write_text('"2026-01-02T00:00:00Z"')
+        self.assertEqual((kept_reports.other("input-files.json", there, copy), kept_reports.other("input-files.json", copy, there)), (True, False))
+        runner.util.wrote(there)
+        self.assertFalse(kept_reports.other("input-files.json", there, copy))   # this process wrote it, whatever the clock said
+
     def test_notes_in_a_report_are_not_dropped(self):
         # a person writes in a page of a report that git tracks, and a command types `git checkout .`
         self.reports_trial("[ -e n ] && cp p1 p2 && mv p2 @/runs/a-r1/asks.md; touch n", 2)

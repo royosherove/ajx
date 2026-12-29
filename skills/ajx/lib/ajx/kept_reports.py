@@ -35,7 +35,7 @@ OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json se
 
 
 # Pages that ajx writes without its mark, so nobody can tell whose they are now; the workspace is the worker's.
-NO_MARK = re.compile(r"(?:^|/)(?:task-prompt|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md\Z|/runs/[^/]+/workspace")
+NO_MARK = re.compile(r"(?:^|/)(?:task-prompt|ci-summary|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md\Z|/runs/[^/]+/workspace(?:\.previous-\d+)?/")
 
 
 def place(out):
@@ -122,7 +122,7 @@ def drop(out):
         plan = read_json(Path(f"{os.path.realpath(out)}/matrix-plan.json"), {})
         ids = [*((plan.get("order") if isinstance(plan, dict) else None) or []), *(os.listdir(runs) if os.path.isdir(runs) else ())]
         if any(not _archived(f"{there}/{name}") or os.path.lexists(f"{there}/{name}/project-files") or edited_in(f"{there}/{name}", f"{runs}/{name}") for name in ids) or any(
-                os.path.lexists(f"{out}/{file}") and os.path.lexists(f"{place(out)}/{file}") and _other(file, f"{out}/{file}", f"{place(out)}/{file}") for file in OUT_FILES[2:]):
+                os.path.lexists(f"{out}/{file}") and os.path.lexists(f"{place(out)}/{file}") and other(file, f"{out}/{file}", f"{place(out)}/{file}") for file in OUT_FILES[2:]):
             return   # the next run needs them
         kept._drop(place(out))
         with suppress(OSError):
@@ -202,7 +202,7 @@ class Reports:
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
-            if _other(file, path, copy):
+            if other(file, path, copy):
                 with suppress(OSError):
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
@@ -498,8 +498,10 @@ class Reports:
                 kept._bring(path, at)
 
 
-def _other(file, path, copy):
+def other(file, path, copy):
     """What stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it."""
+    if (info := _info(path)) and wrote_it(info):
+        return False   # the clock can have gone back
     return not _same(copy, path) if file == "task-prompt.md" else last_time_in(path) < last_time_in(copy)
 
 

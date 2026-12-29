@@ -789,7 +789,7 @@ class _Lost:
         from .kept_reports import NO_MARK, edited_since   # it imports this module
         for name, state in self.before.reports.items():
             copy = self.store.have.get((name, state), "")
-            if copy and self.there(name) and not NO_MARK.search(name) and edited_since(copy, "/".join(self.place(name))):
+            if copy and self.there(name) and not NO_MARK.search(name) and edited_since(copy, "/".join(self.place(name))) and not self.went_on(name):
                 self.file(name, state)
                 self.pages.add(name)
                 self.found.beside[name] = "changed"

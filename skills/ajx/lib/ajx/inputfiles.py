@@ -264,11 +264,11 @@ def own_record(value):
 
 def _read(path):
     """The record; empty when there is none that ajx wrote."""
-    from .kept_reports import last_time_in, place   # it imports this module
+    from .kept_reports import other, place   # it imports this module
     copy = f"{place(Path(path).parent)}/{INPUTS_FILE}"
     try:
         # an older one can stand in its place, and ajx puts the other one back
-        record = _dict(read_json(copy if os.path.isfile(copy) and last_time_in(path) < last_time_in(copy) else path, {}))
+        record = _dict(read_json(copy if os.path.isfile(copy) and other(INPUTS_FILE, path, copy) else path, {}))
     except (OSError, ValueError, RecursionError):
         return {}
     return record if own_record(record) else {}

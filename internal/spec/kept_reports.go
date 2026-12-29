@@ -133,7 +133,9 @@ func (r *Reports) outOwn() {
 
 // otherThan: what stands there beside the attempts is older than what ajx wrote last. The prompt has no time, and no other ajx writes it.
 func otherThan(name, path, copied string) bool {
-	if name == "task-prompt.md" {
+	if is, err := os.Lstat(path); err == nil && util.WroteIt(is) {
+		return false // the clock can have gone back
+	} else if name == "task-prompt.md" {
 		return !sameBytes(copied, path)
 	}
 	return lastTimeIn(path) < lastTimeIn(copied)

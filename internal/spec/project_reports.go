@@ -30,7 +30,7 @@ var (
 )
 
 // pages that ajx writes without its mark, so nobody can tell whose they are now; the workspace is the worker's
-var noMark = regexp.MustCompile(`(?:^|/)(?:task-prompt|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md$|/runs/[^/]+/workspace`)
+var noMark = regexp.MustCompile(`(?:^|/)(?:task-prompt|ci-summary|digest(?:\.narrator)?|(?:narrate|extract)\.prompt)\.md$|/runs/[^/]+/workspace(?:\.previous-\d+)?/`)
 
 const manyMore = 5000 // files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
 
