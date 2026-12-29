@@ -515,8 +515,6 @@ class Reports:
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = self.kept.at(name), f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
-                if has and mark and not _archived(copy):
-                    self._own(name)   # also of an attempt whose turn has not come
                 stale = has and mark and other_reports(there, copy) and os.path.realpath(there) == there
                 if stale and not _archived(copy):
                     self.known.add(name)   # of what an ajx that was killed wrote, only the second names tell

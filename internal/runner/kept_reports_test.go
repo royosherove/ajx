@@ -316,7 +316,7 @@ func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
 		}
 		if r := next(); how == "owed" {
 			r.End()
-			k.sh("rm " + at + "/execute.raw.jsonl") // because of what is in it
+			k.sh("rm " + at + "/execute.raw.jsonl; sed -i.b 's/\"succeeded\"/\"partial\"/' " + at + "/verify.json; rm " + at + "/*.b") // because of what is in it
 		}
 		k.sh("for f in $(grep -rl river1234 " + at + "); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> " + at + "/digest.md; echo mine > " + at + "/mine.txt")
 		k.said = nil
@@ -331,6 +331,24 @@ func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
 		if n := strings.Count(strings.Join(k.said, "\n"), "NOTE "); n != 1 {
 			t.Fatal(how, k.said)
 		}
+	}
+}
+
+// As after --keep-workspace: a change in it while ajx worked on another one was undone.
+func TestAPageOfAnAttemptThatIsNotArchivedIsThePersonsToo(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("echo river1234", 2), false, "prepare", "execute", "verify", "teardown", "normalize", "render")
+	var said []string
+	r, _ := spec.ReportsOf(out, func(line string) { said = append(said, line) })
+	r.Begin()
+	at := out + "/runs/a-r1"
+	said = nil
+	k.sh("for f in $(grep -rl river1234 " + at + "); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> " + at + "/digest.md")
+	r.End()
+	k.sh("! grep -rl river1234 " + at + " && grep -q 'my words' " + at + "/digest.md && test ! -e " + out + "/replaced")
+	if len(said) != 0 {
+		t.Fatal(said)
 	}
 }
 

@@ -696,9 +696,6 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}
-		if has && mark != "" && !archived(copied) {
-			r.own(id) // also of an attempt whose turn has not come
-		}
 		if older := has && mark != "" && OtherReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
 			if r.known == nil { // of what an ajx that was killed wrote, only the second names tell
 				r.known = map[string]bool{}

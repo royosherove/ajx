@@ -880,7 +880,7 @@ class KeptTests(unittest.TestCase):
                 reports = following()
                 if how == "owed":
                     reports.end()
-                    self.sh(f"rm {at}/execute.raw.jsonl")   # because of what is in it
+                    self.sh(f"rm {at}/execute.raw.jsonl; sed -i.b 's/\"succeeded\"/\"partial\"/' {at}/verify.json; rm {at}/*.b")   # because of what is in it
                 self.sh(f"for f in $(grep -rl river1234 {at}); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> {at}/digest.md; echo mine > {at}/mine.txt")
                 self.said.clear()
                 reports = following()
@@ -891,6 +891,19 @@ class KeptTests(unittest.TestCase):
                 self.assertTrue(how == "killed" or back == [], back)   # its cleanup had run to its end
                 self.sh(f"! grep -rl river1234 {out} | grep -v /a-r2")
                 self.assertEqual("\n".join(self.said).count("NOTE "), 1, self.said)
+
+    def test_a_page_of_an_attempt_that_is_not_archived_is_the_persons_too(self):
+        # as after --keep-workspace: a change in it while ajx worked on another one was undone
+        self.reports_trial("echo river1234", 2)
+        self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "render"])
+        reports = kept_reports.Reports(self.out, self.said.append)
+        reports.begin()
+        at = self.out / "runs/a-r1"
+        self.said.clear()
+        self.sh(f"for f in $(grep -rl river1234 {at}); do sed -i.b s/river1234/x/ $f && rm $f.b; done; echo my words >> {at}/digest.md")
+        reports.end()
+        self.sh(f"! grep -rl river1234 {at} && grep -q 'my words' {at}/digest.md && test ! -e {self.out}/replaced")
+        self.assertEqual(self.said, [])
 
     def test_an_attempt_that_comes_in_while_others_work_does_not_count(self):
         # Fault SC16-5: `git checkout .` in a run of some attempts put an old one of another cell there, and it counted as made from today's files
