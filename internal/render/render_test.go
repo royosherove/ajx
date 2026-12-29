@@ -834,3 +834,33 @@ func TestARunWithoutARegisterIsNotCounted(t *testing.T) {
 	report := read(t, filepath.Join(rd, "report.html"))
 	expectIn(t, report, "<h2>Product asks</h2><p>Not known</p>")
 }
+
+// A version of which only a part is on record is said to be one, where the versions of several runs stand side by side.
+func TestMatrixCannotTellAVersionThatIsKeptInPart(t *testing.T) {
+	const note = "harness_versions_note: For some run only a part of the harness version is on record"
+	p := newProfiles(t)
+	version := func(rep int, text string) {
+		path := filepath.Join(p.out, "runs", "sample-r"+itoa(rep), "run.json")
+		run := pyfmt.ReadMap(path)
+		run["agent"].(M)["harness_version"] = text
+		if err := pyfmt.WriteJSON(path, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.makeRun("sample", 1, runOpts{})
+	for i, c := range []struct {
+		text string
+		told bool
+	}{{"2.1.4 (the rest is not kept)", false}, {"2.1.4 (Claude Code)", false}, {"2.1.4 (the rest is not kept)", true}, {"not kept: this attempt", true}} {
+		if i == 1 { // one run alone has nothing to be compared with
+			p.makeRun("sample", 2, runOpts{})
+			version(1, "2.1.4 (Claude Code)")
+		}
+		version(min(i, 1)+1, c.text)
+		p.matrix()
+		if text, page := read(t, filepath.Join(p.out, "matrix.md")), read(t, filepath.Join(p.out, "index.html")); strings.Contains(text, note) != c.told ||
+			strings.Contains(page, "<dt>harness versions note</dt>") != c.told {
+			t.Errorf("%d %s: want %v:\n%s", i, c.text, c.told, text)
+		}
+	}
+}

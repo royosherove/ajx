@@ -281,6 +281,60 @@ func reference(name string) (repository, tag, digest string) {
 	return repository, tag, digest
 }
 
+// sameVersion compares what two attempts recorded of the agent's version. ajx
+// keeps only a part of the text while a key of an earlier attempt is missing:
+// then another number tells two versions apart, and the same one says nothing.
+func sameVersion(a, b Run) sameness {
+	x, y := a.HarnessVersion, b.HarnessVersion
+	switch {
+	case x == "" || y == "" || !a.VersionInPart() && !b.VersionInPart():
+		return likely(x == y, same)
+	case strings.HasPrefix(x, "j:") || strings.HasPrefix(y, "j:"):
+		return other
+	}
+	x, y = x[2:], y[2:]
+	if held := func(text string) bool {
+		return strings.HasPrefix(text, util.NotKept) || strings.HasSuffix(text, util.RestNotKept)
+	}; !held(x) && !held(y) { // a value is hidden in one: what stands around it counts
+		startX, endX := around(x)
+		startY, endY := around(y)
+		return likely((strings.HasPrefix(startX, startY) || strings.HasPrefix(startY, startX)) &&
+			(strings.HasSuffix(endX, endY) || strings.HasSuffix(endY, endX)), mayBeSame)
+	}
+	numberX, knownX := versionNumber(x)
+	numberY, knownY := versionNumber(y)
+	return likely(!knownX || !knownY || numberX == numberY, mayBeSame)
+}
+
+// around is what a version says before its first and after its last hidden value; without one, both are all of it.
+func around(text string) (start, end string) {
+	parts := strings.Split(text, util.Redacted)
+	return parts[0], parts[len(parts)-1]
+}
+
+// VersionInPart: the attempt recorded only a part of what the agent said of its version.
+func (r Run) VersionInPart() bool {
+	return strings.HasPrefix(r.HarnessVersion, "s:") && util.VersionInPart(r.HarnessVersion[2:])
+}
+
+// Versions are the harness versions that the attempts of a side recorded.
+func Versions(runs []Run) []string {
+	return shown(tally(runs, func(r Run) string { return r.HarnessVersion }), len(runs), false)
+}
+
+// versionNumber is the number in a recorded version, "" for none; not known when what is not kept can be it.
+func versionNumber(text string) (number string, known bool) {
+	if strings.HasPrefix(text, util.NotKept) {
+		return "", false
+	}
+	before, _, hidden := strings.Cut(text, util.Redacted)
+	if hidden { // the word that it ends in can be longer
+		before = before[:strings.LastIndexAny(before, " \t")+1]
+	}
+	number = util.VersionNumber(before)
+	return number, !hidden || number != ""
+}
+
 func likely(alike bool, how sameness) sameness {
 	if alike {
 		return how
@@ -375,19 +429,25 @@ func kinds(runs []Run, key func(Run) string) (one []Run, counts []int) {
 	return one, counts
 }
 
-// images compares the images of the two sides: what they show, and whether they
-// are the same.
-func images(before, after []Run) (show func(Run) string, how sameness) {
-	how = other
-	key := func(r Run) string { return r.Image + "\x00" + r.imageRan }
+// alikeAs tells how surely the sides are the same, by what as says of two attempts.
+func alikeAs(before, after []Run, key func(Run) string, as func(b, a Run) sameness) sameness {
 	b, countB := kinds(before, key)
 	a, countA := kinds(after, key)
 	for _, want := range []sameness{same, mayBeSame} {
-		if pairUp(countB, countA, func(i, j int) bool { return sameImage(b[i], a[j]) >= want }) {
-			how = want
-			break
+		if pairUp(countB, countA, func(i, j int) bool { return as(b[i], a[j]) >= want }) {
+			return want
 		}
 	}
+	return other
+}
+
+// images compares the images of the two sides: what they show, and whether they
+// are the same.
+func images(before, after []Run) (show func(Run) string, how sameness) {
+	key := func(r Run) string { return r.Image + "\x00" + r.imageRan }
+	b, _ := kinds(before, key)
+	a, _ := kinds(after, key)
+	how = alikeAs(before, after, key, sameImage)
 	nameOnly := func(r Run) bool { return r.Image != notSet && r.imageID() == "" }
 	names := slices.ContainsFunc(b, nameOnly) || slices.ContainsFunc(a, nameOnly)
 	return func(r Run) string {
@@ -657,6 +717,8 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 		how := other
 		if c.what == Image {
 			get, how = images(before, after)
+		} else if c.what == HarnessVersion && slices.ContainsFunc(append(slices.Clone(before), after...), Run.VersionInPart) {
+			how = alikeAs(before, after, get, sameVersion)
 		}
 		b, a := tally(before, get), tally(after, get)
 		switch {

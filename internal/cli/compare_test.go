@@ -1342,3 +1342,28 @@ func TestCompareNamesTheChecksItCannotSeeInto(t *testing.T) {
 		}
 	}
 }
+
+// After a renewed key only the number of an agent's version is on record: that is neither the same version nor another one.
+func TestCompareCannotTellAVersionThatIsKeptInPart(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	version := func(dir, text string) {
+		editJSON(t, filepath.Join(dir, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["harness_version"] = text })
+	}
+	version(before, "2.1.400 (Claude Code)")
+	version(after, "2.1.400 (the rest is not kept)")
+	doc := compareJSON(t, 0, before, after)
+	told := strings.Join(util.Strings(doc["warnings"]), "\n")
+	if fair, there := doc["fair"]; !there || fair != nil || len(util.List(doc["differences"])) > 0 || !slices.Contains(util.Strings(doc["not_checked"]), "harness version") ||
+		!strings.Contains(told, "ajx cannot tell whether the harness version was the same") || !strings.Contains(told, "Before: 2.1.400 (Claude Code). After: 2.1.400 (the rest is not kept).") {
+		t.Errorf("fair %v, %v, %v\n%s", doc["fair"], doc["differences"], doc["not_checked"], told)
+	}
+	_, text, _ := run(t, "compare", before, after)
+	if strings.Contains(text, "Not a fair compare") || strings.Contains(text, "Fair only") || !strings.Contains(text, "Not known, see below: harness version.") {
+		t.Errorf("text:\n%s", text)
+	}
+	version(after, "2.1.401 (the rest is not kept)")
+	if doc := compareJSON(t, 0, before, after); doc["fair"] != false {
+		t.Errorf("another number: fair %v", doc["fair"])
+	}
+}
