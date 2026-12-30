@@ -795,6 +795,40 @@
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1-$(basename $PWD) down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1-$(basename $PWD) up -d; docker compose -p w1-$(basename $PWD) down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1-$(basename $PWD) up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
+  },
+  {
+   "name": "no folder for the notes: what somebody made while the worker worked is held",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'w1\\t\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; touch HERE/end; wait; cat a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name"
+  },
+  {
+   "name": "the same, and its name has the run token",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm $AJX_RUN_TOKEN-w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create $AJX_RUN_TOKEN-w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; touch HERE/end; wait; cat a.log",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "a volume that the person put into the stack of another attempt at work",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'more\\tshop\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm more#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log",
+   "left": [
+    "container shop-db-1",
+    "volume more",
+    "volume shop_data"
+   ],
+   "held": "volume more"
+  },
+  {
+   "name": "a worker's stack stands while another attempt begins that has nothing to do with it",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#docker compose -p shop down -v#' -e 's#docker compose -p shop up -d#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p shop up -d; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#true#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
   }
  ]
 }

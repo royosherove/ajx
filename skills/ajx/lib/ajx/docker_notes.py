@@ -40,6 +40,21 @@ def home(makes):
     return folder if stat.S_ISDIR(info.st_mode) and _own(info) else None
 
 
+def fail(run):
+    """Why this attempt cannot keep its note where the others look, or cannot read theirs, "" when it can. Without them nobody can tell it that a thing is the person's."""
+    folder = home(True)
+    if not folder or run.note_lost or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        return f"the notes folder {Path(kept.home()).with_name('docker')} cannot be written" if kept.home() else "HOME is no full path, so there is no folder for ajx's notes on docker"
+    for each in filter(lambda each: _WORKSPACE.fullmatch(each.name), folder.iterdir()):
+        try:
+            read = inputfiles._dict(util.read_json(each, {"gone": "just now"}))
+        except (OSError, ValueError, RecursionError):
+            read = None
+        if not read:
+            return f"the note {each} cannot be read"
+    return ""
+
+
 def write(run, over=False):
     """The note of this attempt. over: its commands are."""
     name, seen = str(run.state.get("compose_project") or ""), run.state.get("docker_seen") or {}
@@ -53,9 +68,11 @@ def write(run, over=False):
             for each in folder.iterdir():
                 if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (7 if each.name.startswith(_GUARD) else _DAYS) * 86400:
                     remove(each)
-    with contextlib.suppress(OSError):
-        util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
+    try:
+        util.write_json(folder / name, {"theirs": [key for key in seen.get("theirs") or () if key not in run.met], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
                                         "pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()})
+    except OSError:
+        run.note_lost = True
 
 
 def of_all(run, first):

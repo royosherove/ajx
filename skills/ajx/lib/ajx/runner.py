@@ -1889,7 +1889,7 @@ class Run(held_sign_in.Holder):
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
-    guard_asked, guard_told, guard_missing, guard_alone, docker_noted = False, False, None, "", False
+    guard_asked, guard_told, guard_missing, guard_alone, docker_noted, note_lost, notes_off, met = False, False, None, "", False, False, "", ()
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -3918,7 +3918,8 @@ class Run(held_sign_in.Holder):
         remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))
         if users := "".join(f" --filter volume={each[7:]}" for each in names.split(", ") if each.startswith("volume ")):   # the attempt's own container can have it, and nothing else names that one
             remove += f" (docker keeps a volume that a container uses: `docker ps -a{users}` names it, remove that one first)"
-        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}",
+        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
+        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
                 "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
 
     def _others_stack(self, ctx):

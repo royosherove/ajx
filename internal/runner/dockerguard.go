@@ -436,7 +436,11 @@ func (r *Run) heldDocker(names string) M {
 	if users != "" { // the attempt's own container can have it, and nothing else names that one
 		users = " (docker keeps a volume that a container uses: `docker ps -a" + users + "` names it, remove that one first)"
 	}
-	return M{"why": "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names,
+	why := "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names
+	if r.notesOff != "" {
+		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name"
+	}
+	return M{"why": why,
 		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ") + users}
 }
 
@@ -521,6 +525,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	theirs, ours := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"])
 	notes := r.dockerNotes(first) // of all attempts, also of other trials
+	r.notesOff = r.notesFail()
+	blind := r.notesOff != "" // then only what is surely the attempt's is not held
 	// earlier: what those of this trial made; left: what any made; notIts: what was there before another one
 	earlier, left, notIts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for name, each := range notes {
@@ -538,6 +544,10 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	homes := []string{own}                             // the names of its workspaces
 	for _, folder := range util.Strings(r.State["earlier_workspaces"]) {
 		homes = append(homes, strings.ToLower(filepath.Base(folder)))
+	}
+	names := append(slices.Clone(homes), util.S(r.State["run_token"]))
+	named := func(name string) bool {
+		return slices.ContainsFunc(names, func(each string) bool { return each != "" && strings.Contains(name, each) })
 	}
 	tell := func(thing string, key string, isTheirs bool) {
 		if isTheirs {
@@ -573,7 +583,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if fresh(id, made, bad) && !theirs[key] && !inAttempt {
 			ours[id] = true
 		}
-		isTheirs := first || where != "" || old(made, bad)
+		isTheirs := first || where != "" || old(made, bad) || blind && !named(name)
 		if inAttempt { // compose makes a container anew: under this name the person had one when that attempt began, or nobody knows
 			isTheirs = !its && (note == nil || note["late"] == true || slices.Contains(util.Strings(note["theirs"]), key))
 		}
@@ -595,25 +605,27 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if fresh(key, made, err) && !theirs[key] && !others { // also when another attempt saw it first, half made: its next look sees whose it is
 			ours[key] = true
 		}
-		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
-			ours[key] = true
+		if there && !others && mine[project] && !first && !blind && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it, or the person: only this attempt takes it for its own
+			return
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
-		if byWorker && !theirs[key] && !others && slices.ContainsFunc(append(homes, util.S(r.State["run_token"])), func(home string) bool { return home != "" && strings.Contains(name, home) }) {
+		if (byWorker || blind) && !theirs[key] && !others && named(name) {
 			return // its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
 		}
 		// An attempt made it. A volume that was there without a container the person can have used since.
-		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {
+		if ours[key] || earlier[key] || !blind && left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {
 			delete(theirs, key)
 			return
 		}
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
-			isTheirs = others || !busy[project]
+			if isTheirs = others || first || !busy[project]; first && busy[project] && !others && !theirs[key] {
+				r.met = append(r.met, key)
+			}
 		} else if project != "" {
 			isTheirs = first || !byWorker
 		}
-		tell(kind+" "+name, key, theirs[key] || isTheirs || notIts[key]) // more than one attempt met it, and ajx did not see this one make it
+		tell(kind+" "+name, key, theirs[key] || isTheirs || notIts[key] || blind) // more than one attempt met it, and ajx did not see this one make it
 	}
 	for _, row := range volumes {
 		made, err := util.ParseTS(row[2])

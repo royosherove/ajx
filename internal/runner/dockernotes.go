@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,24 @@ func dockerHome(makes bool) string {
 	return home
 }
 
+// notesFail says that this attempt cannot keep its note where the others look, or cannot read theirs; "". Then nobody can tell it that a thing is the person's.
+func (r *Run) notesFail() string {
+	home := dockerHome(true)
+	if home == "" || r.noteLost || syscall.Access(home, 7) != nil {
+		if home = spec.KeptHome(); home == "" {
+			return "HOME is no full path, so there is no folder for ajx's notes on docker"
+		}
+		return "the notes folder " + filepath.Join(filepath.Dir(home), "docker") + " cannot be written"
+	}
+	entries, _ := os.ReadDir(home)
+	for _, e := range entries {
+		if path := filepath.Join(home, e.Name()); attemptFolder.MatchString("/"+e.Name()) && len(util.ReadMap(path)) == 0 && lexists(path) {
+			return "the note " + path + " cannot be read"
+		}
+	}
+	return ""
+}
+
 func ownOrRoots(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && (st.Uid == 0 || int(st.Uid) == os.Geteuid())
@@ -74,7 +93,8 @@ func (r *Run) noteDocker(over bool) {
 		}
 	}
 	started, _ := util.ProcessStart(os.Getpid())
-	_ = util.WriteJSON(path, M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
+	theirs := slices.DeleteFunc(util.Strings(seen["theirs"]), func(key string) bool { return slices.Contains(r.met, key) })
+	r.noteLost = r.noteLost || nil != util.WriteJSON(path, M{"theirs": anyList(theirs), "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
 }
 
 // dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very

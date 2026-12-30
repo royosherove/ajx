@@ -140,7 +140,7 @@ func TestParityYoursStaysYours(t *testing.T) {
 			last := said[max(0, strings.LastIndex(said, "matrix report:")):]
 			_, held, _ := strings.Cut(last, "did not make: ")
 			held, _, _ = strings.Cut(held, ";")
-			if left := inDocker(dir); !slices.Equal(left, c.Left) || held != c.Held || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
+			if left := inDocker(dir); !slices.Equal(left, c.Left) || held != strings.ReplaceAll(c.Held, "HERE/", dir) || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
 				t.Errorf("%s: %s: left %v, held %q\n%s", which, c.Name, left, held, said)
 			}
 			notes, _ := filepath.Glob(dir + "state/ajx/docker/*")

@@ -277,6 +277,7 @@ def _look(run, first=False):
         return brought and (key not in known if known is not None else begins is not None and made is not None and not old(made))
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     notes = docker_notes.of_all(run, first)   # of all attempts, also of other trials
+    run.notes_off = blind = docker_notes.fail(run)   # then only what is surely the attempt's is not held
     left = {key for each in notes.values() for key in each.get("ours") or ()}
     earlier = {key for each in notes.values() if each.get("same") for key in each.get("ours") or ()}   # what those of this trial made
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
@@ -284,6 +285,9 @@ def _look(run, first=False):
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
     found, whose, new, used = unknown, {}, set(), brought   # used: something of the attempt is there
     mine, busy = set(), set()   # compose projects in which this attempt has a container, or another one that is at work now
+
+    def named(name):
+        return any(each and each in name for each in (*homes, run.state.get("run_token")))
 
     def tell(kind, name, key, is_theirs):
         if is_theirs:
@@ -305,7 +309,7 @@ def _look(run, first=False):
         key = _key("container", name, project) if project else ident
         if key not in theirs and fresh(ident, made) and not in_attempt:
             ours.add(ident)
-        is_theirs = first or folder or old(made)
+        is_theirs = first or folder or old(made) or blind and not named(name)
         if in_attempt:   # compose makes a container anew: under this name the person had one when that attempt began, or nobody knows
             is_theirs = not its and (note is None or note.get("late") or key in (note.get("theirs") or ()))
         is_theirs = tell("container", name, key, key in theirs or bool(is_theirs) and ident not in ours and ident not in earlier)
@@ -326,21 +330,25 @@ def _look(run, first=False):
             return
         others = whose.get(project)
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
-        if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
+        if key not in theirs and not others and fresh(key, made):
             ours.add(key)
+        if project in mine and not others and key not in theirs | not_its | ours and not first and not blind and not old(made):
+            return   # the worker can have made it, or the person: only this attempt takes it for its own
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key not in theirs and not others and any(home and home in name for home in (*homes, run.state.get("run_token"))):
+        if (by_worker or blind) and key not in theirs and not others and named(name):
             return   # its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
         # An attempt made it. A volume that was there without a container the person can have used since.
-        if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
+        if key in ours or key in earlier or not blind and key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
             return
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
-            is_theirs = others or project not in busy
+            is_theirs = others or first or project not in busy
+            if first and not others and project in busy and key not in theirs:
+                run.met = (*run.met, key)
         elif project:
             is_theirs = first or not by_worker
-        tell(kind, name, key, bool(key in theirs or is_theirs or key in not_its))   # more than one attempt met it, and ajx did not see this one make it
+        tell(kind, name, key, bool(key in theirs or is_theirs or key in not_its or blind))   # more than one attempt met it, and ajx did not see this one make it
     for name, project, at, *_ in volumes:
         look("volume", name, project, _key("volume", name, at), compose_name._seconds(at))   # one that was removed and made again is another one
     for ident, name, project, at, *_ in networks:
