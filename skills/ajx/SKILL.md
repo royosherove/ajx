@@ -224,7 +224,8 @@ to a clean copy of the project (`git clone <project> <new folder>`, whose `origi
 build along), or clean the project first.
 Every other project that `./configure` set up in place gets one NOTE, and starts: its Makefiles and tests know the user's
 folder, so a check in the copy can run the user's own build (jq's `make check` does) and judge that, not the worker's.
-AJX does not look which project does so. Take the `[[setup]]` that the NOTE prints: it configures and builds the copy, and the NOTE is gone.
+AJX does not look which project does so. Take the `[[setup]]` that the NOTE prints: it configures and builds the copy, and the NOTE is gone. With a
+`[[setup]]` of another form the NOTE stays: AJX does not read what that does.
 A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`, `.cargo/config.toml`,
 `package.json`, `build.ninja`, or as `binaryDir` or `installDir` in a CMake presets file
 stops the start too: write the path as seen from the project. AJX looks again

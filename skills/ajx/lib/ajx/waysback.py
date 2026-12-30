@@ -44,7 +44,6 @@ _STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|el
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
-SUB_FOLDER = re.compile(r"\(cd (?:[^()]|\([^()]*\))*\)")
 SUB_CONFIGS = re.compile(r'^S\["subdirs"\]="(.*)"$', re.M)
 PATH_NAME = re.compile(r"""^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$""", re.M | re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
@@ -487,27 +486,26 @@ class _WaysBack:
 
     def say_configured(self):
         """How a Makefile or a test hands on the path that configure gave it, ajx does not try to know: each project has a way of its own."""
-        texts = self.setup + "".join(f"{c.get('run') or ''}\n" for c in (self.spec or {}).get("preflight") or [])
         wrapped = any(os.path.isdir(os.path.join(self.root, os.path.dirname(rel), ".libs")) for rel, _ in self.naming)   # libtool's: that is a warning already
-        texts = re.sub(r"(?m)^[ \t]*#.*$", "", texts)
-
-        def anew(rel, source):
-            """Only the plain form counts: `[ -f Makefile ] || ./configure` does nothing in a copy that has one."""
-            commands, before = (OTHER_FOLDER.sub("", SUB_FOLDER.sub("", texts)), r"(?:^|;|&&)[ \t]*") if rel == "." else (texts, r"""\bcd[ \t]+["']?(?:\./)?""" + re.escape(rel) + r"""/?["']?[ \t]*(?:;|&&)[ \t]*""")
-            return re.search(before + r"""(?:eval[ \t]+")?(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])*[ \t]+)*""" + re.escape(source) + r"""/configure(?:[\s"';&]|$)""", commands, re.M)
-        healthy = [h for h in self.healthy if not anew(h[0], h[2]) and (h[0] == "." or not self.cured(h[0]))]
-        if not healthy or wrapped:
-            return
-        files, runs, how = [os.path.normpath(f"{h[0]}/{h[3]}") for h in healthy], [], "with your own options"
-        for rel, _, source, status, options, build, _ in healthy:
+        commands = [" ".join((c.get("run") or "").split()) for key in ("setup", "preflight") for c in (self.spec or {}).get(key) or []]
+        files, places, runs, how = [], [], [], "with your own options"
+        for rel, place, source, status, options, build, _ in self.healthy:
             run = f'eval "{source}/configure{options}"{build}'
             if not options:
                 run, how = f"{source}/configure{build}", f"once you add the options that `{status} --version` tells"
-            runs.append(run if rel == "." else f"(cd {_shell_path(rel)} && {run})")
+            run = run if rel == "." else f"(cd {_shell_path(rel)} && {run})"
+            # Only a command that begins with this one: nothing else is read out of a setup, for each reading of a shell's text can be fooled.
+            begins = [i for i, command in enumerate(commands) if command.startswith(" ".join(run.split()))]
+            for i in begins:   # the rest: the one for the next folder
+                commands[i] = commands[i][len(" ".join(run.split())):].removeprefix(" && ")
+            if not begins:
+                files, places, runs = [*files, os.path.normpath(f"{rel}/{status}")], [*places, place], [*runs, run]
+        if not files or wrapped:
+            return
         self.found.append(StartingFile(files[0], (
-            f"starting files: configure worked in {', '.join(place for _, place, *_ in healthy)} ({_some_of(files)}), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "
+            f"starting files: configure worked in {', '.join(places)} ({_some_of(files)}), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "
             f"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = {json.dumps(' && '.join(runs), ensure_ascii=False)}: it configures the copy {how}. "
-            f"Or set task.fixture_dir to a clean copy of {self.fixture}{_clone_of(self.fixture)}, and configure and build it in a [[setup]]"), calm=True))
+            f"Or set task.fixture_dir to a clean copy of {self.fixture}{_clone_of(self.fixture)}, and configure and build it in a [[setup]]. If your [[setup]] configures this folder anew in the copy already, this is cured"), calm=True))
 
     def pnp(self, folder, rel):
         """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""

@@ -76,7 +76,6 @@ var (
 	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
 	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
-	subFolder   = regexp.MustCompile(`\(cd (?:[^()]|\([^()]*\))*\)`)
 	subConfigs  = regexp.MustCompile(`(?m)^S\["subdirs"\]="(.*)"$`)
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
@@ -714,27 +713,16 @@ func cloneOf(top string) string {
 
 // sayConfigured: how a Makefile or a test hands on the path that configure gave it, ajx does not try to know: each project has a way of its own.
 func (b *waysBack) sayConfigured() {
-	texts := b.setup
-	for _, cmd := range util.Maps(b.sp["preflight"]) {
-		texts += util.S(cmd["run"]) + "\n"
-	}
 	wrapper := func(n [2]string) bool { return isDir(filepath.Join(b.root, filepath.Dir(n[0]), ".libs")) } // libtool's: that is a warning already
-	texts = comment.ReplaceAllString(texts, "")
 	if slices.ContainsFunc(b.naming, wrapper) {
 		return
 	}
-	var files, places, runs []string
+	var commands, files, places, runs []string
+	for _, cmd := range append(util.Maps(b.sp["setup"]), util.Maps(b.sp["preflight"])...) {
+		commands = append(commands, strings.Join(strings.Fields(util.S(cmd["run"])), " "))
+	}
 	with := "with your own options"
 	for _, h := range b.healthy {
-		in, before := otherFolder.ReplaceAllString(subFolder.ReplaceAllString(texts, ""), ""), `(?:^|;|&&)[ \t]*`
-		if h.rel != "." {
-			in, before = texts, `\bcd[ \t]+["']?(?:\./)?`+literal(h.rel)+`/?["']?[ \t]*(?:;|&&)[ \t]*`
-		}
-		// Only the plain form counts: `[ -f Makefile ] || ./configure` does nothing in a copy that has one.
-		plain := regexp.MustCompile("(?m)" + before + `(?:eval[ \t]+")?(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])*[ \t]+)*` + literal(h.source) + `/configure(?:[\s"';&]|$)`)
-		if plain.MatchString(in) || h.rel != "." && b.cured(h.rel) {
-			continue
-		}
 		run := `eval "` + h.source + `/configure` + h.options + `"` + h.build
 		if h.options == "" {
 			run, with = h.source+"/configure"+h.build, "once you add the options that `"+h.status+" --version` tells"
@@ -742,11 +730,19 @@ func (b *waysBack) sayConfigured() {
 		if h.rel != "." {
 			run = "(cd " + shellPath(h.rel) + " && " + run + ")"
 		}
-		files, places, runs = append(files, filepath.Join(h.rel, h.status)), append(places, h.place), append(runs, run)
+		there := false // only a command that begins with this one: nothing else is read out of a setup, for each reading of a shell's text can be fooled
+		for i, command := range commands {
+			if rest, begins := strings.CutPrefix(command, strings.Join(strings.Fields(run), " ")); begins {
+				there, commands[i] = true, strings.TrimPrefix(rest, " && ") // the one for the next folder
+			}
+		}
+		if !there {
+			files, places, runs = append(files, filepath.Join(h.rel, h.status)), append(places, h.place), append(runs, run)
+		}
 	}
 	if len(files) > 0 {
 		b.found = append(b.found, StartingFile{File: files[0], Calm: true, Text: fmt.Sprintf("starting files: configure worked in %s (%s), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "+
-			"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = %s: it configures the copy %s. Or set task.fixture_dir to a clean copy of %s%s, and configure and build it in a [[setup]]",
+			"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = %s: it configures the copy %s. Or set task.fixture_dir to a clean copy of %s%s, and configure and build it in a [[setup]]. If your [[setup]] configures this folder anew in the copy already, this is cured",
 			strings.Join(places, ", "), someOf(files), tomlText(strings.Join(runs, " && ")), with, b.fixture, cloneOf(b.fixture))})
 	}
 }
