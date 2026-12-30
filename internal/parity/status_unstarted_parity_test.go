@@ -46,7 +46,7 @@ func TestParityStatusOfPlannedAndDamagedRunFolders(t *testing.T) {
 		{"a half-written state file", write("state.json", `{"stages": {"prepare": {"sta`), 2},
 		{"only the temporary file of a first save", write("state.json.tmp", `{"stages": {}}`), 2},
 		{"a state that is a folder", func(next string) error { return os.Mkdir(filepath.Join(next, "state.json"), 0o755) }, 2},
-		{"only a folder left", func(next string) error { return os.Mkdir(filepath.Join(next, "workspace"), 0o755) }, 2},
+		{"only a folder left", func(next string) error { return os.Mkdir(filepath.Join(next, "workspace"), 0o755) }, 0},
 		{"a state without stages", write("state.json", `{}`), 2},
 		{"a state that is a list", write("state.json", `[]`), 2},
 		{"stages that are a list", write("state.json", `{"stages": []}`), 2},

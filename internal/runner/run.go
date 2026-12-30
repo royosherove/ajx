@@ -137,15 +137,14 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 // state file is not permission to replay a partially recorded attempt, or to
 // write over files ajx did not make. Asked before anything is created.
 func stateMissing(dir, id string) error {
-	if entries, err := os.ReadDir(dir); err == nil && !spec.NothingBegan(entries) {
-		if _, err := os.Stat(filepath.Join(dir, "state.json")); errors.Is(err, os.ErrNotExist) {
-			return spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
-				"preserve this evidence and use a new output directory", id)
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if spec.NothingBegan(dir) {
+		return nil
 	}
-	return nil
+	_, err := os.Stat(filepath.Join(dir, "state.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return spec.Errorf("%s: state.json is missing from a nonempty run directory; %s", id, spec.NoState(dir))
+	}
+	return err
 }
 
 // asRan is the trial and the cell for the cleanup of a recorded attempt: the cell
@@ -2152,7 +2151,7 @@ func (r *Run) endedWellOnce() []string {
 		return nil
 	}
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-	began := util.OrStr(util.S(util.Get(r.stages(), "prepare", "started_at")), util.S(util.Get(r.stages(), "prepare", "at")))
+	began := spec.PreparedAt(r.State)
 	var well, bad []string
 	for _, rec := range util.Maps(saved) {
 		if util.S(rec["started_at"]) < began {

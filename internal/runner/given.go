@@ -142,8 +142,9 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	runs := filepath.Dir(r.RunDir)
 	givenElsewhere.Lock()
 	files := map[string]string{}
-	for _, path := range util.GlobIn(spec.KeptFor(filepath.Dir(runs)).Reports(), "runs/*/state.json") { // an ajx that was killed left it
-		files[filepath.Join(runs, "copy of "+filepath.Base(filepath.Dir(path)), "state.json")] = path
+	store := filepath.Dir(spec.KeptFor(filepath.Dir(runs)).Reports())
+	for _, path := range append(util.GlobIn(store, "reports/runs/*/state.json"), util.GlobIn(store, "apart/*/runs/*/state.json")...) { // ajx still has it
+		files[path] = path
 	}
 	for _, path := range util.GlobIn(runs, "*/state.json") {
 		files[path] = path
@@ -289,8 +290,7 @@ func keptMarks(plan string) []M {
 
 // holdsAttempt: something of a started attempt is in the folder, or it cannot be read.
 func holdsAttempt(at string) bool {
-	in, err := os.ReadDir(at)
-	return isDir(at) && (err != nil || !spec.NothingBegan(in))
+	return isDir(at) && !spec.NothingBegan(at)
 }
 
 // marksToKeep are the marks of all attempts for matrix-plan.json: one can lose its state.json or its folder before the next run.
@@ -329,9 +329,6 @@ func MarksLost(sp M) string {
 	kept, lost, keys, why := keptMarks(filepath.Join(out, "matrix-plan.json")), []string{}, keysNow(sp), "its state.json is gone or damaged"
 	for _, id := range ids {
 		state := util.ReadMap(filepath.Join(out, "runs", id, "state.json"))
-		if len(state) == 0 {
-			state = util.ReadMap(filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"))
-		}
 		if holdsAttempt(filepath.Join(out, "runs", id)) && util.Map(state["given"]) == nil && util.Map(state["stages"]) == nil &&
 			!slices.ContainsFunc(kept, func(marks M) bool { return marks["attempt"] == id }) {
 			lost = append(lost, id)

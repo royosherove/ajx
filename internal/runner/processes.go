@@ -93,9 +93,6 @@ func (r *Run) ensureWorkerStopped() error {
 		return r.workerUnconfirmed(reason)
 	}
 	if util.S(ex["process_record"]) != "" && !util.Launched(r.processRecordPath()) {
-		if r.State["came_back"] == true {
-			return r.workerStopped(false, "its launch record went with the reports, and its other copy names no worker that still runs; no signal sent")
-		}
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {

@@ -582,8 +582,7 @@ It performs these steps, in order:
    (resuming never repeats a finished task, so a reused folder does not test a
    new product revision; when ajx sees that the product is another one now, or
    cannot tell, it [refuses that too](#what-ajx-ci-does-not-cover)). When an earlier ajx was killed there and
-   the folder was emptied since, ajx puts back what it still has first and then refuses. Empty the folder again, or pass a fresh `--output`.
-   When a cleanup is still owed there, the message names its command: until that is done the attempt comes back each time. It also refuses, with or without `--allow-reuse`, when
+   the folder was emptied since, plain `ajx ci` goes on, for you ordered new attempts: the result names where ajx keeps the old reports and which cleanup is still owed (`earlier_attempt`, a warning; it does not change the decision). With `--allow-reuse` it [asks first](../skills/ajx/references/artifacts.md#reports-that-a-later-attempt-deletes), exit code 2. It also refuses, with or without `--allow-reuse`, when
    a file it would replace was not written by AJX: another tool's `junit.xml` or
    `index.html` in a shared `reports/` folder, or a link. The message names each
    file; nothing is started and no file changes. Other files in the folder stay
@@ -987,8 +986,9 @@ What tells the two cases apart is the run folder. A run makes the folder of
 every run it is about to do before the first one starts, so an empty `runs/<run_id>/` is a run that has not started: `status`
 shows it as a row of `-` (`started: false` in `--json`) and `results` as
 `not_started` (so does `compare`), with the exit code of the runs that did start. A folder that holds
-anything but no readable `state.json` with its `stages` is a damaged attempt: keep
-it as evidence and use a new output folder.
+a file (other than a `.gitignore` or a desktop's own) but no readable `state.json` with its `stages` is an attempt whose state is gone. When it
+never ran, or you do not need it, delete that folder with the printed `rm -r`: the other attempts stay. Or keep
+it as evidence and use a new output folder, where all attempts are paid again.
 
 Changed verification, setup, preflight, teardown or
 task inputs (fixture, materials, `human`, `identity_cmd`) also require a new output

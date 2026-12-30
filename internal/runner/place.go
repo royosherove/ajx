@@ -62,6 +62,9 @@ func madeIn(runDir string, state, sp M) string {
 func locate(runDir string, state, sp M) (from string, copied bool) {
 	here := resolvePath(runDir)
 	place := util.Map(state["place"])
+	if ajxsCopy(runDir) {
+		return "", false
+	}
 	if from = util.S(place["run_dir"]); from == "" {
 		from = madeIn(runDir, state, sp)
 	}
@@ -200,7 +203,15 @@ func (r *Run) ownFolder() error {
 		if err := os.MkdirAll(r.RunDir, 0o755); err != nil {
 			return err
 		}
-		r.State["place"] = placeOf(r.RunDir)
+		if !ajxsCopy(r.RunDir) { // it can go back to its place
+			r.State["place"] = placeOf(r.RunDir)
+		}
 	}
 	return nil
+}
+
+// ajxsCopy: it lies where ajx keeps its own, so no person made it.
+func ajxsCopy(runDir string) bool {
+	home := spec.KeptHome()
+	return home != "" && strings.HasPrefix(resolvePath(runDir), home+"/")
 }

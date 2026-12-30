@@ -218,6 +218,9 @@ func stoppedSays(sp M, runs []*Run, log func(string)) {
 		ids[i], states[i] = run.RunID, run.State
 	}
 	lines := ProjectLines(sp, ids, states, false)
+	if err := Question(util.S(util.Get(sp, "trial", "output_dir")), true); err != nil {
+		lines = append(lines, err.Error())
+	}
 	for _, line := range lines {
 		log(line)
 	}
@@ -273,12 +276,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	if sp != nil {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		parts = append(parts, GoneReports(out)...)
-		if copies := spec.OtherCopies(out); len(copies) > 0 && LockError(out) == nil {
-			for _, id := range util.SortedKeys(copies) {
-				parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"ajx still has a copy of these reports in `" + copies[id] +
-					"`, not as they are now. It goes when an `ajx run` of this trial has ended and no cleanup is owed. If you took a secret out of a report, delete that folder too."}}, nil, false, false))
-			}
-		}
+		parts = append(parts, ApartParts(out)...)
 	}
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
@@ -312,12 +310,11 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			reports, done := "", spec.Now{Left: []string{one.Store}}
-			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
-				done.Left = nil // nobody may delete these, and that run names what is gone
-				reports = " The reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
+			done := spec.Now{Left: []string{one.Store}}
+			if len(spec.ReportsLeft(one.Out)) > 0 {
+				done.Left = nil // nobody may delete these; `ajx status` of that trial asks
 			}
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
 				done, nil, true, true))
 		}
 	}
@@ -327,14 +324,16 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 // KilledElsewhere are the other output folders of this trial in which an ajx was killed: nobody may go back to them.
 func KilledElsewhere(trial, here string) []string {
 	return slices.DeleteFunc(spec.KilledIn(), func(out string) bool {
-		plan := util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")
-		return out == here || trial == "" || util.S(plan["trial_file"]) != trial || LockError(out) != nil
+		store := filepath.Dir(spec.KeptFor(out).Reports())
+		return out == here || trial == "" || LockError(out) != nil || !slices.ContainsFunc(append(util.GlobIn(store, "apart/*/matrix-plan.json"), store+"/reports/matrix-plan.json"), func(plan string) bool {
+			return util.S(util.ReadMap(plan)["trial_file"]) == trial
+		})
 	})
 }
 
-// AttemptsOf are the attempts in out, also those whose reports are gone and that ajx still has.
+// AttemptsOf are the attempts in out.
 func AttemptsOf(out string) (ids []string) {
-	for _, path := range append(util.GlobIn(out, "runs/*/"), spec.ReportsLeft(out)...) {
+	for _, path := range util.GlobIn(out, "runs/*/") {
 		ids = append(ids, filepath.Base(path))
 	}
 	slices.Sort(ids)
@@ -345,9 +344,6 @@ func AttemptsOf(out string) (ids []string) {
 func CleanupLeftIn(out, id string) (why, again string) {
 	path := StateOf(out, id)
 	state := util.ReadMap(path)
-	if filepath.Dir(path) != filepath.Join(out, "runs", id) {
-		delete(state, "place") // it is no copy that a person made
-	}
 	return LeftCleanup(state, filepath.Dir(path))
 }
 
@@ -365,47 +361,38 @@ func cleanupOwed(trial, out, id string) string {
 
 // owes: the cleanup of this attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then
 // it is no longer to come.
-func owes(out, id string) bool {
-	why, _ := CleanupLeftIn(out, id)
-	path := StateOf(out, id)
-	dir, state := filepath.Dir(path), util.ReadMap(path)
-	return why != "" || (dir != filepath.Join(out, "runs", id) || CopiedAttempt(dir, state) == "") && notCleaned(dir, state, nil) != ""
+func owes(out, id string) bool { return owesIn(filepath.Dir(StateOf(out, id))) }
+
+func owesIn(dir string) bool {
+	state := util.ReadMap(filepath.Join(dir, "state.json"))
+	why, _ := LeftCleanup(util.ReadMap(filepath.Join(dir, "state.json")), dir) // it notes in what it gets
+	return why != "" || CopiedAttempt(dir, state) == "" && notCleaned(dir, state, nil) != ""
 }
 
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
-		for _, id := range AttemptsOf(out) {
-			if owed := cleanupOwed(trial, out, id); owed != "" {
+		tell := func(id, folder string) {
+			if owed := cleanupOwed(trial, folder, id); owed != "" {
 				parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true))
 			}
 		}
+		for _, id := range AttemptsOf(out) {
+			tell(id, out)
+		}
+		for _, id := range spec.ReportsLeft(out) { // in question there
+			tell(id, spec.KeptFor(out).Reports())
+		}
+		parts = append(parts, slices.DeleteFunc(ApartParts(out), func(part M) bool { return part["owed"] == false })...)
 	}
 	return parts
 }
 
-// keptReports: attempts without reports of which ajx still has them, and where. all: also what no run wrote down at its end.
-func keptReports(out string, all bool) map[string]string {
-	kept := map[string]string{}
-	for _, id := range spec.ReportsLeft(out) {
-		if !all {
-			break
-		}
-		kept[id] = filepath.Join(spec.KeptFor(out).Reports(), "runs", id)
-	}
-	for id, at := range util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"]) {
-		if place := util.S(at); place != "" && isDir(place) {
-			kept[id] = place
-		}
-	}
-	return kept
-}
-
-// StateOf is the state file of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what
-// ajx wrote last holds, and it puts that back.
+// StateOf is the state file of an attempt, or the one that ajx still has while others stand in the place of what it wrote last: at work it
+// puts that back, and after a kill it asks. Of an attempt that is not there nothing counts.
 func StateOf(out, id string) string {
 	path := filepath.Join(out, "runs", id, "state.json")
-	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && (!lexists(path) || spec.OtherReports(filepath.Dir(path), filepath.Dir(kept))) {
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); isFile(kept) && lexists(path) && spec.OtherReports(filepath.Dir(path), filepath.Dir(kept)) {
 		return kept
 	}
 	return path
@@ -417,16 +404,6 @@ func GoneReports(out string) (parts []M) {
 		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{text}}, nil, false, false))
 		parts[len(parts)-1]["reports"] = true
 	}
-	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
-	for _, id := range util.SortedKeys(gone) {
-		if owed, lost := gone[id].(bool); lost && !lexists(filepath.Join(out, "runs", id, "state.json")) {
-			text := "its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
-			if owed {
-				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
-			}
-			tell(id, text)
-		}
-	}
 	order := util.List(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["order"])
 	for _, path := range util.GlobIn(out, "runs/*/state.json") {
 		state, dir := util.ReadMap(path), filepath.Dir(path)
@@ -437,59 +414,127 @@ func GoneReports(out string) (parts []M) {
 		if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder
 			way += ", or delete `" + dir + "` and run again"
 		}
-		if state["came_back"] == true {
-			tell(filepath.Base(dir), "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. "+way+".")
-		}
 		if state["output_gone"] == true {
 			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+way+".")
 		}
 	}
-	kept := keptReports(out, LockError(out) == nil)
-	for _, id := range util.SortedKeys(kept) {
-		how, end := "reports of it are gone from `"+out+"`", " you deleted them yourself, delete that folder too."
-		if at := filepath.Join(out, "runs", id); spec.OtherReports(at, kept[id]) {
-			how, end = "other reports stand in the place of its own in `"+at+"`", " the others are right, delete that folder."
+	if LockError(out) != nil { // it is at work, and looks itself
+		return parts
+	}
+	return append(parts, asks(out)...)
+}
+
+// asks are the questions after a kill, or when ajx could not put back: something of what it wrote last is gone, or something else stands
+// there. Nobody knows who did that, so nothing starts, counts or is handed out until a person chose.
+func asks(out string) (parts []M) {
+	store := spec.KeptFor(out).Reports()
+	ask := func(who, how, owed string) {
+		copied := util.ShellQuote(filepath.Join(store, who))
+		part := partOf(filepath.Base(who), "", spec.Now{Lines: []string{how + " An ajx was killed, or could not put it back, and still has its own. If you do not need that: " + util.OrStr(owed, "`rm -r "+copied+"`.") +
+			" This puts back all that you did not remove, and moves what stands in the place to `replaced/`: `ajx put-back " + util.ShellQuote(store) + "`. Until then nothing is started, counted or handed out."}}, nil, false, false)
+		part["reports"] = true
+		parts = append(parts, part)
+	}
+	for _, id := range spec.ReportsLeft(out) {
+		at, copied := filepath.Join(out, "runs", id), filepath.Join(store, "runs", id)
+		how := "reports of it are gone from `" + out + "`: " + spec.InputList(spec.Missing(copied, at)) + "."
+		if spec.OtherReports(at, copied) {
+			how = fmt.Sprintf("another attempt stands in its place in `%s`, of %s; the one of ajx is of %s.", at, madeAt(at), madeAt(copied))
 		}
-		text := how + ". ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
-		if owed := cleanupOwed(util.S(util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")["trial_file"]), out, id); owed != "" {
-			text += "I" + owed[1:] + " After that: if"
-		} else {
-			text += "If"
+		owed := cleanupOwed(util.S(util.ReadMap(store + "/matrix-plan.json")["trial_file"]), store, id)
+		if lexists(at+"/state.json") && !spec.OtherReports(at, copied) {
+			owed = "" // the folder holds that attempt, and names its cleanup itself
+		} else if owed != "" { // who deletes the copy now would lose that
+			owed += " Until then the cleanup waits, and after it this question says how to delete the copy."
 		}
-		tell(id, text+end)
+		ask("runs/"+id, how, owed)
+	}
+	for _, name := range spec.OlderBeside(out) {
+		ask(name, "it is gone from `"+out+"`, or an older one stands there.", "")
 	}
 	return parts
 }
 
-// SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
-func SeesReports(out string) {
-	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil || // the lock would make a folder in the place of one that was moved
-		len(allLeftWorkers(out, true, false)) > 0 || slices.ContainsFunc(AttemptsOf(out), func(id string) bool { return owes(out, id) }) { // it can still delete them
-		return
-	}
-	if lock, err := AcquireMatrixLock(out); err == nil {
-		defer lock.Close()
-		spec.DropReports(out)
-	}
+// madeAt is when the attempt in this folder was begun.
+func madeAt(dir string) string {
+	return util.OrStr(spec.PreparedAt(util.ReadMap(filepath.Join(dir, "state.json"))), "an unknown time")
 }
 
-// noteGone writes down which attempts have no reports any more, for GoneReports: where ajx has them, or true when no finished
-// cleanup is known.
-func noteGone(meta, sp M, out string, runs []*Run, lost map[string]string) {
-	gone := util.Copy(util.MapOr(meta["reports_gone"]))
-	maps.DeleteFunc(gone, func(id string, how any) bool { // or the trial does not plan it any more
-		return util.S(how) != "" || lexists(filepath.Join(out, "runs", id, "state.json")) || !slices.Contains(util.List(meta["order"]), any(id))
-	})
-	for id, place := range lost {
-		if place != "" {
-			gone[id] = place
-			continue
-		}
-		at := slices.IndexFunc(runs, func(run *Run) bool { return run.RunID == id })
-		gone[id] = at < 0 || len(util.List(util.Get(sp, "task", "teardown"))) > 0 && util.Get(runs[at].State, "teardown", "status") != "ok"
+// Question is that for a command that would start, count or hand out something; nil for none. mine: this process has the lock.
+func Question(out string, mine bool) error {
+	if !mine && LockError(out) != nil {
+		return nil
 	}
-	if delete(meta, "reports_gone"); len(gone) > 0 {
-		meta["reports_gone"] = gone
+	var lines []string
+	for _, part := range asks(out) {
+		lines = append(lines, ProjectLine(part))
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return spec.Errorf("%s", strings.Join(lines, "\n"))
+}
+
+// InQuestion names the attempts that Question asks about. They have no verdict until a person chose.
+func InQuestion(out string) []string {
+	if LockError(out) != nil {
+		return nil
+	}
+	return spec.ReportsLeft(out)
+}
+
+// ApartParts are parts of NotBack for the attempts of out that have a copy apart. owed: their cleanup is.
+func ApartParts(out string) (parts []M) {
+	for _, dir := range spec.ApartOf(out) {
+		id, place := filepath.Base(dir), filepath.Dir(filepath.Dir(dir))
+		owed := cleanupOwed(util.S(util.ReadMap(filepath.Join(place, "matrix-plan.json"))["trial_file"]), place, id)
+		part := partOf(fmt.Sprintf("The attempt %s of %s, which is not in `%s` any more", id, madeAt(dir), out),
+			util.OrStr(owed, "ajx keeps its reports in `"+place+"` for 90 days. They count nowhere."), spec.Now{}, nil, false, false)
+		part["owed"] = owed != ""
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+// Unsettled: something of that waits for a person.
+func Unsettled(out string) bool {
+	return len(GoneReports(out)) > 0 || slices.ContainsFunc(ApartParts(out), func(part M) bool { return part["owed"] == true })
+}
+
+// PutBackReports is `ajx put-back` for what asks names. said: "" when folder is not that.
+func PutBackReports(folder string) (said string, err error) {
+	folder = resolvePath(folder)
+	out := spec.ApartFrom(folder)
+	if out == "" || folder != spec.KeptFor(out).Reports() {
+		return "", nil
+	} else if spec.AnotherTrials(out) {
+		return "", spec.Errorf("the reports in `%s` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command", folder)
+	}
+	lock, err := AcquireMatrixLock(out)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	back, gone := spec.ReportsOf(out, func(line string) { said += line + "\n" }).PutBack()
+	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
+		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {
+			if data, err := os.ReadFile(left.Path); err == nil {
+				_ = util.WriteFileAtomic(path, data, 0o600)
+			}
+		}
+	}
+	if len(gone) > 0 {
+		return said + "Not all is back.", spec.Errorf("%s cannot be put back: something else stands in the place, the disk is full, or the trial was moved. ajx still has it in `%s`", spec.InputList(util.SortedKeys(gone)), folder)
+	}
+	return said + "All that ajx had is back in `" + out + "`, as it was then. If you took a secret out of it since, do it again.", nil
+}
+
+// SeesReports is for a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done.
+func SeesReports(out string) {
+	for _, id := range AttemptsOf(out) {
+		if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) && !MadeElsewhere(filepath.Join(out, "runs", id), util.ReadMap(StateOf(out, id))) { // a copy that a person made says nothing of that
+			spec.DropApart(token)
+		}
 	}
 }
 
@@ -589,7 +634,7 @@ func attemptParts(ids []string, states []M, live bool, asked *spec.Asked) (parts
 // stages would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds
 // the lock of out.
 func looksAgain(sp M, out string, log func(string)) {
-	locked := map[string]bool{spec.Resolve(out): true}
+	locked := map[string]bool{spec.Resolve(out): true, spec.ApartFrom(out): true} // of a copy: RunMatrix has both
 	owed := spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir")))
 	for _, path := range util.SortedKeys(owed) {
 		dir, of := filepath.Dir(path), owed[path]
@@ -612,8 +657,9 @@ func looksAgain(sp M, out string, log func(string)) {
 			delete(state, "place") // it is no copy that a person made
 		}
 		record := util.Map(state["project_folder"])
-		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" {
-			continue // its worker may be at work
+		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" ||
+			!stored && slices.Contains(spec.ReportsLeft(of), filepath.Base(dir)) {
+			continue // its worker may be at work, or a person is still to say whose reports these are
 		}
 		if state["place"] = place; record["not_looked"] == stoppedBefore {
 			record["paused"] = true

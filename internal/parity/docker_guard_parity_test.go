@@ -138,8 +138,10 @@ func TestParityYoursStaysYours(t *testing.T) {
 			}
 			said := typed(t, which, dir, "export XDG_STATE_HOME="+dir+"state PATH="+dir+"bin:$PATH; "+strings.ReplaceAll(c.Run, "HERE", strings.TrimSuffix(dir, "/")))
 			last := said[max(0, strings.LastIndex(said, "matrix report:")):]
-			_, held, _ := strings.Cut(last, "did not make: ")
-			held, _, _ = strings.Cut(held, ";")
+			var held string // of the attempt that is there now: an earlier one, whose reports are gone, is named before it
+			if parts := strings.Split(last, "did not make: "); len(parts) > 1 {
+				held, _, _ = strings.Cut(parts[len(parts)-1], ";")
+			}
 			if left := inDocker(dir); !slices.Equal(left, c.Left) || held != strings.ReplaceAll(c.Held, "HERE/", dir) || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
 				t.Errorf("%s: %s: left %v, held %q\n%s", which, c.Name, left, held, said)
 			}
