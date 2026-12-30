@@ -373,7 +373,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
             prompt_bytes = own if sha256_bytes(own) == saved_plan.get("task_prompt_sha256") else prompt_bytes
     if saved_profiles is not None:
         _need(sha256_bytes(prompt_bytes) == saved_plan.get("task_prompt_sha256"),
-              "saved task prompt does not match the original matrix plan")
+              f"saved task prompt does not match the original matrix plan. Put the old prompt back in {(base / str(task['prompt_file'])).resolve()}, and repeat this command")
     task.update(prompt_path=str(prompt_path), prompt_sha256=sha256_bytes(prompt_bytes),
                 prompt_text=_text(prompt_bytes, prompt_path, "task prompt"))
     task.setdefault("materials", [])

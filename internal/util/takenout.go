@@ -34,6 +34,7 @@ func newStreamNote(path string) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
 		n.path, n.sum = path, sha256.New()
 		n.file, _ = os.Create(StreamNote(path))
+		Wrote(StreamNote(path), true)
 		n.add(nil)
 	}
 	return n

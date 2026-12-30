@@ -331,6 +331,30 @@ func KilledElsewhere(trial, here string) []string {
 	})
 }
 
+// renamed refuses a run in a folder that had another name when something of it waits for a person: ajx knows its copies by the old name. It cannot take
+// them over, for a copy (`cp -r`) whose original is away looks the same.
+func renamed(sp M, out string) error {
+	was := util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["output_dir"])
+	if was == "" || was == spec.Resolve(out) || lexists(was) {
+		return nil
+	}
+	waits, apart := spec.WaitsAt(was, out)
+	var ids []string
+	for _, copied := range append(waits, slices.DeleteFunc(apart, func(copied string) bool { return !owesIn(copied) })...) {
+		ids = append(ids, filepath.Base(copied))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	left, _ := LeftTexts(was, "", util.S(sp["path"]), false)
+	if left != "" {
+		left = "Also " + left
+	}
+	return spec.Errorf("%s", strings.TrimSpace(fmt.Sprintf("the attempts in this folder were made in `%s`, which is not there now. ajx still has reports or an owed cleanup of %s from there, "+
+		"and not all of that is in this folder. Nothing was started. If you renamed or moved this folder, move it back (and what stands there now aside), type `ajx status` and `ajx run` "+
+		"there, do what they say, and rename it then. If it is a copy, use a new output_dir, where all attempts are paid again. %s", was, spec.InputList(util.Uniq(ids)), left)))
+}
+
 // AttemptsOf are the attempts in out.
 func AttemptsOf(out string) (ids []string) {
 	for _, path := range util.GlobIn(out, "runs/*/") {
@@ -494,7 +518,7 @@ func ApartParts(out string) (parts []M) {
 		part := partOf(fmt.Sprintf("The attempt %s of %s, which is not in `%s` any more", id, madeAt(dir), out),
 			"ajx keeps its reports in `"+place+"` for 90 days. They count nowhere.", spec.Now{}, nil, false, false)
 		if part["owed"] = owed != ""; owed != "" {
-			part["note"] = owed
+			part["note"] = owed + " When that is confirmed, this copy goes, and its reports with it."
 			alsoInConsole(part)
 		}
 		parts = append(parts, part)

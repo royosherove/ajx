@@ -161,6 +161,22 @@ func AllApart() (copies []string) {
 	return copies
 }
 
+// WaitsAt are the copies of the output folder was that out, the same folder under another name, does not have: what a question is about, and what is apart.
+func WaitsAt(was, out string) (asked, apart []string) {
+	old, now := KeptFor(was), KeptFor(out)
+	for _, copied := range util.GlobIn(old.Reports(), "runs/*") {
+		if reportsMiss(copied, now.at(filepath.Base(copied))) {
+			asked = append(asked, copied)
+		}
+	}
+	for _, copied := range util.GlobIn(old.dir, "apart/*/runs/*") {
+		if TokenOf(copied) != TokenOf(now.at(filepath.Base(copied))) {
+			apart = append(apart, copied)
+		}
+	}
+	return asked, apart
+}
+
 // ApartFrom is the output folder of a copy that has the shape of one, "" for any other folder.
 func ApartFrom(place string) (of string) {
 	for _, store := range []string{filepath.Dir(place), filepath.Dir(filepath.Dir(place))} {
@@ -316,7 +332,7 @@ func archived(folder string) bool {
 var ownFiles = strings.Fields(`.gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
 	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
 	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
-	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+	runner.printed.execute.json runner.printed.narrate.json execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
 	state.json`)
 
 // KeepOutput is for an attempt that is not finished, at each stage and each time that its state is saved: what is gone of its ownFiles
@@ -446,7 +462,7 @@ func (r *Reports) own(id string) {
 		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
 			util.Wrote(path, false)
 			continue
-		case none == nil && is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size()): // or what had been printed until then
+		case none == nil && (isPrintedNote(name) || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
 			err = os.Remove(path)
 		default:
 			err = r.moves(path, aside+"/"+name)
@@ -462,9 +478,14 @@ func (r *Reports) own(id string) {
 	}
 }
 
-// grows: a command prints into it.
+// isPrintedNote: util.StreamNote, which no person writes.
+func isPrintedNote(name string) bool {
+	return strings.HasPrefix(filepath.Base(name), "runner.printed.")
+}
+
+// grows: a command prints into it, or ajx notes there how much it printed.
 func grows(name string) bool {
-	return strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
+	return isPrintedNote(name) || strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
 }
 
 // give: a second name, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
@@ -502,7 +523,7 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 			if from != r.kept.out && name != ".gitignore" && !util.WroteIt(is) {
 				continue // it came just now: the next look sees to it
 			}
-			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
+			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(strings.TrimPrefix(name, "runner.printed."), "execute.")))
 			if copied {
 				r.room -= is.Size()
 			}
@@ -918,7 +939,7 @@ func (r *Reports) second(from, to string) (int, error) {
 			return nil
 		}
 		made = append(made, path)
-		if filepath.Dir(path) == from && st.Mode().IsRegular() && st.Size() <= 10<<20 && !grows(path) { // bytes of its own: `cp` writes into each name of a file
+		if filepath.Dir(path) == from && st.Mode().IsRegular() && st.Size() <= 10<<20 && (!grows(path) || isPrintedNote(path)) { // bytes of its own: `cp` writes into each name of a file
 			if copyKept(path, at) == nil {
 				return nil // it costs no room
 			}

@@ -33,7 +33,7 @@ OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.js
 OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
     telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
     journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
-    execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+    runner.printed.execute.json runner.printed.narrate.json execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
     state.json""".split())
 
 
@@ -104,6 +104,13 @@ def drop_apart(token):
 def all_apart():
     """The attempts in the copies apart of all output folders: [(store, folder)]."""
     return [(store, copy) for store, _ in kept._outputs() for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*")]
+
+
+def waits_at(was, out):
+    """The copies of the output folder was that out, the same folder under another name, does not have: (what a question is about, what is apart)."""
+    old, now = glob.escape(kept.store(was).dir), kept.store(out)
+    return ([copy for copy in sorted(glob.glob(f"{old}/reports/runs/*")) if _miss(copy, now.at(os.path.basename(copy)))],
+            [copy for copy in sorted(glob.glob(f"{old}/apart/*/runs/*")) if token_of(copy) != token_of(now.at(os.path.basename(copy)))])
 
 
 def apart_from(folder):
@@ -433,7 +440,7 @@ class Reports:
                 wrote(path)
                 continue
             try:
-                if copy and there.st_size < copy.st_size and _grows(file) and _starts_as(second, path):   # or what had been printed until then
+                if copy and (_printed_note(file) or there.st_size < copy.st_size and _grows(file) and _starts_as(second, path)):   # or what had been printed until then
                     os.unlink(path)
                 else:
                     self._moves(path, f"{aside}/{file}")
@@ -462,7 +469,7 @@ class Reports:
                     os.unlink(new)
                 if folder != self.kept.out and file != ".gitignore" and not wrote_it(there):
                     continue   # it came just now: the next look sees to it
-                how = _gives(path, new, file in ("state.json", ".gitignore") or self.room >= there.st_size and not (begins and file.startswith("execute.")))
+                how = _gives(path, new, file in ("state.json", ".gitignore") or self.room >= there.st_size and not (begins and file.removeprefix("runner.printed.").startswith("execute.")))
                 self.room -= there.st_size if how == "copied" else 0
                 if how:
                     os.replace(new, at)   # a kill leaves the old one or the new one
@@ -611,7 +618,7 @@ class Reports:
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
             for name in sorted(os.listdir(path), key=lambda name: (name != ".gitignore", os.fsencode(name))):
                 if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
-                    self._give(f"{path}/{name}", f"{at}/{name}", made, own=bool(but) and not _grows(name))
+                    self._give(f"{path}/{name}", f"{at}/{name}", made, own=bool(but) and (not _grows(name) or _printed_note(name)))
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
             return
         elif stat.S_ISLNK(info.st_mode):
@@ -752,9 +759,14 @@ def _starts_as(longer, path):
         return False
 
 
+def _printed_note(file):
+    """util.stream_note, which no person writes."""
+    return os.path.basename(file).startswith("runner.printed.")
+
+
 def _grows(file):
-    """A command prints into it."""
-    return file.endswith((".raw.jsonl", ".stderr.txt"))
+    """A command prints into it, or ajx notes there how much it printed."""
+    return _printed_note(file) or file.endswith((".raw.jsonl", ".stderr.txt"))
 
 
 def _gives(path, at, copies=True):
