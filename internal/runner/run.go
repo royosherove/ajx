@@ -2770,7 +2770,7 @@ func (r *Run) stageNormalize() error {
 	still := r.canHaveIt("This stage did not make %s anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
 	if util.Truthy(tel["left_out"]) {
 		still = fmt.Sprintf(", and %s texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "+
-			"`rm %s`. Keep these report files then: without that log ajx cannot make them again%s", pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still)
+			"`rm %s`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again%s", pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still)
 	}
 	if still != "" && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
 		r.Log(fmt.Sprintf("[%s] NOTE %s. So the events and the digest have only what stands there now%s", r.RunID, util.StreamWasChanged, still))

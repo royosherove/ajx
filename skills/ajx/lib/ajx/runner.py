@@ -4330,7 +4330,7 @@ class Run(held_sign_in.Holder):
         still = self._can_have_it("This stage did not make {} anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
         if tel.get("left_out"):
             still = (f", and {tel['left_out']} texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
-                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again{still}")
+                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again{still}")
         if still and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
             self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
         ex = self.state.get("execute") or {}
