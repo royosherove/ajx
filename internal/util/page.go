@@ -60,8 +60,11 @@ func EditedPage(path string) (bool, []byte) {
 // PageMarked: the page has a mark of ajx, right or not.
 func PageMarked(path string) bool {
 	data, _ := os.ReadFile(path)
-	return pageMark.Match(data)
+	return Marked(data)
 }
+
+// Marked: so has this text.
+func Marked(data []byte) bool { return pageMark.Match(data) }
 
 // PageNote tells the person about a page that was kept; tests replace it.
 // Standard output is a path or a JSON document, so it goes to standard error.
@@ -76,6 +79,8 @@ func madeFrom(page string) string {
 		return "digest.md, digest.narrator.md and journey.md"
 	case "matrix.md", "index.html", "ci-summary.md", "ci-doctor.txt":
 		return "the files in runs/"
+	case "README.md", "task-prompt.md": // of the example: built in
+		return ""
 	}
 	return "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
 }
@@ -91,8 +96,11 @@ func KeepPage(path, why string) error {
 	if err := os.Rename(path, kept); err != nil {
 		return fmt.Errorf("%s %s. It was not replaced, because that version could not be kept: %w", path, why, err)
 	}
-	PageNote(fmt.Sprintf("%s %s. That version is kept as %s. The new page is made from %s: what you took out of the old one can be in it again. "+
-		"Clean those first, then type this again", path, why, filepath.Base(kept), madeFrom(filepath.Base(path))))
+	again := ""
+	if from := madeFrom(filepath.Base(path)); from != "" {
+		again = ". The new page is made from " + from + ": what you took out of the old one can be in it again. Clean those first, then type this again"
+	}
+	PageNote(fmt.Sprintf("%s %s. That version is kept as %s%s", path, why, filepath.Base(kept), again))
 	return nil
 }
 

@@ -5,7 +5,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import __version__, evidence, render
+from . import __version__, evidence, kept_reports, render
 from .base import empty_telemetry, finish_tool, text_event, tool_event
 from .util import read_json, sha256_bytes, write_json
 
@@ -174,11 +174,11 @@ def _run(out, variant, spec):
     for name, value in (("run.json", run), ("state.json", state), ("asks.json", data), ("verify.json", verify),
                         ("telemetry.execute.json", tel), ("measurements.json", {"schema_version": 1, "task_summary": summary})):
         write_json(rd / name, value)
-    (rd / "journey.md").write_text(journey, encoding="utf-8")
+    kept_reports.write_plain(rd / "journey.md", journey, None)
     (rd / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in tel["events"]), encoding="utf-8")
     digest = evidence.build_digest(spec, {"harness": harness, "model": "example-model", "config": "clean"},
                                    state, tel, verify, {})
-    (rd / "digest.md").write_text("> Fictional example; every event below is synthetic.\n\n" + digest, encoding="utf-8")
+    kept_reports.write_plain(rd / "digest.md", "> Fictional example; every event below is synthetic.\n\n" + digest, None)
     render.run_report(rd)
 
 
@@ -190,7 +190,7 @@ def generate(output):
         raise ValueError("Choose an empty directory; the example generator will not overwrite existing work.")
     out.mkdir(parents=True, exist_ok=True)
     write_json(marker, {"generator": "ajx-fictional-example", "synthetic": True})
-    (out / "task-prompt.md").write_text(TASK + "\n", encoding="utf-8")
+    kept_reports.write_plain(out / "task-prompt.md", TASK + "\n", None)
     spec = {"trial": {"id": "csv-export-example", "product": "Demo Export CLI", "example": True,
                        "output_dir": str(out), "repetitions": 1, "parallel": 1, "order_seed": 0},
             "task": {"prompt_sha256": sha256_bytes((TASK + "\n").encode())}}
@@ -198,12 +198,11 @@ def generate(output):
     for variant in ("baseline", "revised", "headless"):
         _run(out, variant, spec)
     render.matrix_report(spec, synthesize=False)
-    (out / "README.md").write_text(
-        "# Fictional AJX example\n\nOpen `index.html` in a browser for the comparison. "
+    kept_reports.write_plain(
+        out / "README.md", "# Fictional AJX example\n\nOpen `index.html` in a browser for the comparison. "
         "Each run includes `report.html` and `pretty-journey.html`.\n\n"
         "Every event, command, version, model name, and cost is invented. No agent or product "
-        "was executed. These pages demonstrate the renderer, not benchmark results.\n",
-        encoding="utf-8")
+        "was executed. These pages demonstrate the renderer, not benchmark results.\n", None)
     return out
 
 

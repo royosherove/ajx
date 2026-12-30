@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/spec"
@@ -47,15 +48,25 @@ func (e *ForeignError) Error() string {
 		strings.Join(e.Paths, ", "), it, it)
 }
 
+// A person can have changed these two anywhere, and an editor or a formatter their line ends and blanks. ajx's mark tells (util.MarkPage);
+// a page of an older ajx has none, and is known by its own words.
 func ownIndex(data []byte) bool {
-	s := string(data)
-	return strings.HasPrefix(s, "<!doctype html>\n<html lang=\"en\">") &&
-		strings.Contains(s, `<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>`)
+	return util.Marked(data) || strings.Contains(strings.Join(strings.Fields(string(data)), ""), `<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>`)
 }
 
+var matrixLine = regexp.MustCompile("Taskpromptsha256`[0-9a-f]{16}…`;[0-9]+run\\(s\\)across")
+
 func ownMatrixMD(data []byte) bool {
-	s := string(data)
-	return strings.HasPrefix(s, "# AJX matrix: ") && strings.Contains(s, "\n\nTask prompt sha256 `")
+	text := strings.Join(strings.Fields(string(data)), "")
+	return util.Marked(data) || matrixLine.MatchString(text) && strings.Contains(text, "|Run|Harness|")
+}
+
+// foreignPage: as Foreign, but a link to such a page is not foreign. WritePage moves the link itself aside, and writes nothing through it.
+func foreignPage(path string, own func([]byte) bool) bool {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		path = spec.Resolve(path)
+	}
+	return Foreign(path, own)
 }
 
 func jsonMap(data []byte) M {
@@ -130,17 +141,20 @@ func foreignPages(out string) []string {
 	for _, f := range []struct {
 		name string
 		own  func([]byte) bool
-	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}, {"matrix.json", ownMatrixJSON}} {
-		if path := filepath.Join(out, f.name); Foreign(path, f.own) {
+	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}} {
+		if path := filepath.Join(out, f.name); foreignPage(path, f.own) {
 			found = append(found, path)
 		}
+	}
+	if path := filepath.Join(out, "matrix.json"); Foreign(path, ownMatrixJSON) {
+		found = append(found, path)
 	}
 	return found
 }
 
 // ForeignFiles are the files in out that a run would replace and ajx did not
 // write. The saved copy of the task prompt has no mark of its own: it is
-// ajx's when the plan beside it records its hash; a file equal to the prompt
+// ajx's when the plan beside it records one, also when it was changed since: the run keeps that version; a file equal to the prompt
 // loses nothing either. A folder under that name has its own refusal.
 func ForeignFiles(out, promptSHA string) []string {
 	found := foreignReports(out)
@@ -159,8 +173,7 @@ func ForeignFiles(out, promptSHA string) []string {
 		return found
 	}
 	if Foreign(prompt, func(data []byte) bool {
-		sha := util.Sha256Bytes(data)
-		return sha == saved || sha == promptSHA
+		return saved != "" || util.Sha256Bytes(data) == promptSHA
 	}) {
 		found = append(found, prompt)
 	}
