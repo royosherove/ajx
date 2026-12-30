@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The copies that ajx keeps of reports (docs: "Reports that a later attempt deletes"): one rule, and each test here is a part of it.
@@ -825,6 +827,43 @@ func TestParityACopyGoesAfterItsCleanupAlsoLater(t *testing.T) {
 		}
 		if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(r.stdout, "not confirmed") {
 			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityCompareTellsOneAttemptFromOnePlace: while a healthy run works, git brings an older attempt in the place of a finished one. And a deleted attempt is named.
+func TestParityCompareTellsOneAttemptFromOnePlace(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, _ string) {
+		dir := copiesTrial(t)
+		if r := runCLI(t, first, dir, runTrial...); !passed(r) {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		if err := errors.Join(os.Rename(dir+"own", dir+"older"), os.Remove(notes(dir)+"starts")); err != nil {
+			t.Fatal(err)
+		}
+		copyTree(t, dir+"older", dir+"side")
+		older := dir + "older/runs/a-r1/run.json"
+		put(t, older, regexp.MustCompile(`"version": ("[^"]*"|null)`).ReplaceAllString(readFile(older), `"version": "of-old"`))
+		put(t, notes(dir)+"slow", "")
+		cmd := startCLI(t, first, dir, runTrial...)
+		for i := 0; !here(dir+"worker.pid") && i < 600; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = os.RemoveAll(dir + "own/runs/a-r1")
+		copyTree(t, dir+"older/runs/a-r1", dir+"own/runs/a-r1")
+		r := runCLI(t, "go", dir, "compare", "side", "own", "--json")
+		if !here(dir+"worker.pid") || !strings.Contains(readFile(dir+"own/runs/a-r1/run.json"), "of-old") || !strings.Contains(r.stdout, `"command": "compare"`) || strings.Contains(r.stdout, "of-old") {
+			t.Error(r.code, r.stdout, r.stderr)
+		}
+		worker, _ := strconv.Atoi(strings.TrimSpace(readFile(dir + "worker.pid")))
+		_ = os.Remove(notes(dir) + "slow")
+		if worker > 1 {
+			_ = syscall.Kill(worker, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+		_ = os.RemoveAll(dir + "own/runs/a-r1")
+		if r := runCLI(t, "go", dir, "compare", "side", "own"); !strings.Contains(r.stdout, "after: planned, but not in this folder: a-r1.") || strings.Contains(r.stdout, "before: planned") {
+			t.Error(r.code, r.stdout, r.stderr)
 		}
 	})
 }

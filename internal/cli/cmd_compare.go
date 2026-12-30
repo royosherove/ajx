@@ -36,10 +36,10 @@ type compareRun struct {
 
 // compareSide reads the runs of one input: a run folder
 // (<output>/runs/<run_id>) is one attempt; a trial.toml, its folder or a
-// trial output folder is every attempt in it.
-func compareSide(name, path string) ([]compareRun, error) {
+// trial output folder is every attempt in it. gone: those that it plans and does not hold.
+func compareSide(name, path string) (runs []compareRun, gone []string, err error) {
 	if _, err := os.Stat(path); err != nil {
-		return nil, spec.Errorf("the %s input does not exist or is not readable: %s; pass a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder", name, cut(path, 4096))
+		return nil, nil, spec.Errorf("the %s input does not exist or is not readable: %s; pass a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder", name, cut(path, 4096))
 	}
 	var dirs []string
 	folder, _ := filepath.Abs(filepath.Join(path, "../.."))
@@ -49,19 +49,22 @@ func compareSide(name, path string) ([]compareRun, error) {
 	} else {
 		out, sp, err := outputOf(path)
 		if err != nil {
-			return nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s (%s)", name, cut(path, 4096), cut(err.Error(), 2*compareBehaviorMax))
+			return nil, nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s (%s)", name, cut(path, 4096), cut(err.Error(), 2*compareBehaviorMax))
 		}
 		folder = out
 		if dirs, err = statusRunDirs(out, sp); err != nil {
-			return nil, spec.Errorf("cannot read the runs of the %s input: %s", name, cut(path, 4096))
+			return nil, nil, spec.Errorf("cannot read the runs of the %s input: %s", name, cut(path, 4096))
 		}
+		gone = slices.DeleteFunc(util.Strings(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["order"]), func(id string) bool {
+			return slices.ContainsFunc(dirs, func(dir string) bool { return filepath.Base(dir) == id })
+		})
 	}
 	if err := runner.Question(folder, false); err != nil { // else an attempt is told from ajx's copy and from another one in the folder
-		return nil, err
+		return nil, nil, err
 	}
-	var runs []compareRun
 	for _, dir := range dirs {
-		r := compareRun{Run: compare.ReadRun(dir), state: "unknown"}
+		r := compareRun{Run: compare.ReadRun(lastWord(dir)), state: "unknown"} // from where readRun has the verdict
+		r.Dir = dir
 		if len(dirs) == 1 && r.RecordedID != "" { // one run: the name it recorded says more than a copied folder's name
 			r.ID = r.RecordedID
 			for i := range r.Asks {
@@ -74,7 +77,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 		}
 		runs = append(runs, r)
 	}
-	return runs, nil
+	return runs, gone, nil
 }
 
 // compareCondition is a recorded condition for the document; nil when not recorded.
@@ -165,13 +168,13 @@ func comparePair(p compare.Pair, doubtful bool) util.M {
 // a side cannot say what its asks were, so no ask is called gone or new.
 func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	paths := map[string]string{"before": beforePath, "after": afterPath}
-	sides := map[string][]compareRun{}
+	sides, gone := map[string][]compareRun{}, map[string][]string{}
 	for _, name := range []string{"before", "after"} {
-		runs, err := compareSide(name, paths[name])
+		runs, away, err := compareSide(name, paths[name])
 		if err != nil {
 			return 2, nil, err
 		}
-		sides[name] = runs
+		sides[name], gone[name] = runs, away
 	}
 	inBefore := map[string]bool{}
 	for _, r := range sides["before"] {
@@ -238,6 +241,9 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 				warnings = append(warnings, fmt.Sprintf("%s: %s passed its checks, but %s.", name, id, r.doubt))
 			}
 			runs = append(runs, row)
+		}
+		if len(gone[name]) > 0 && len(runs) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s: planned, but not in this folder: %s. It did not begin, or was deleted, and counts nowhere here.", name, cut(spec.InputList(gone[name]), resultsTitleMax)))
 		}
 		switch {
 		case len(sides[name]) == 0:
