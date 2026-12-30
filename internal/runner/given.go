@@ -159,6 +159,9 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
 		if givenElsewhere.runs[at].stamp != stamp {
 			state, found := util.ReadMap(path), givenThere{} // a damaged one is told elsewhere
+			if at != path { // with settings.key gone, nobody can tell whether it is another key, and nothing would ever end that
+				state, _ = readable(state, givenElsewhere.keys)
+			}
 			if at != path || !spec.OfPerson(filepath.Dir(runs), r.Spec, id) {
 				found = lookGiven(state, known, filepath.Join(runs, id))
 				found.tokens = tokensOf(state)

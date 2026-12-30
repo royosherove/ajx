@@ -122,6 +122,8 @@ def _gone_elsewhere(run):
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if path.parent != run.run_dir and _elsewhere.get(at, ("",))[0] != stamp:
                 state = {} if path.is_relative_to(runs) and specmod._of_person(runs.parent, run.spec, name) else _state(path)   # a damaged one is told elsewhere
+                if at != path:   # with settings.key gone, nobody can tell whether it is another key, and nothing would ever end that
+                    state = {**state, "given": {}, "given_before": None, **(_readable(state)[0] or {})}
                 _elsewhere[at] = stamp, _look(state, known, runs / name), _tokens(state)
     _look_plan(run, known)
     found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]

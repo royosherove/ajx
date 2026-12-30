@@ -4348,7 +4348,7 @@ class Run(held_sign_in.Holder):
         if not (names := [name for name in names if os.path.lexists(self.run_dir / name)]):
             return ""
         render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
-        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` names each file "
+        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` (a part of it in the place of `part-of-it`) names each file "
                 f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
 
     def _write_plain(self, name, text):
