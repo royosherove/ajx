@@ -785,11 +785,15 @@ func status(path string, tail int, skills bool) (int, error) {
 	trial := trialOf(out, sp)
 	since := inputsSince(out, trial, skills)
 	image, refuses := runRefuses(trial, since)
+	asked := runner.InQuestion(out)
 	for _, d := range dirs {
 		refused := refuses(d)
 		row, c, err := readRun(d)
 		if err != nil {
 			return 1, err
+		}
+		if slices.Contains(asked, filepath.Base(d)) {
+			row.verified = "in question"
 		}
 		rows = append(rows, row)
 		for _, line := range c {
@@ -909,11 +913,15 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	trial := trialOf(out, sp)
 	since := inputsSince(out, trial, skills)
 	image, refuses := runRefuses(trial, since)
+	asked := runner.InQuestion(out)
 	for _, d := range dirs {
 		refused := refuses(d)
 		row, c, err := readRun(d)
 		if err != nil {
 			return 1, nil, err
+		}
+		if slices.Contains(asked, filepath.Base(d)) {
+			row.outcome = nil
 		}
 		rows = append(rows, row)
 		for _, line := range c {

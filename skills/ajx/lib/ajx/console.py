@@ -1666,7 +1666,8 @@ def _runs(spec, out, feed_limit):
     for rid in list(meta.get("order") or []) + existing + planned:
         if rid not in ids:
             ids.append(rid)
-    return [_run_view(spec, out, rid, rid in planned, feed_limit) for rid in ids]
+    asked = project_files.in_question(out)
+    return [_run_view(spec, out, rid, rid in planned, feed_limit) | ({"verify": None} if rid in asked else {}) for rid in ids]
 
 
 _INPUTS = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last comparison only
@@ -1767,6 +1768,10 @@ def _output(spec, out, runs):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
                        "comparable conditions) or use a fresh output folder.")
+    try:
+        project_files.question(out)
+    except specmod.SpecError as exc:
+        kind, blocker = "question", str(exc)
     left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
     if left and kind in (None, "complete"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
@@ -2286,6 +2291,8 @@ def since(trial, cursor=0, touch=True):
                       + (f". Tell them this of `--same-folder` too: {more}" if more else ""))
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+    elif kind == "question":
+        do_not.append("start in this output folder, or answer for the user: which reports stay is theirs to say. Show them the blocker")
     elif kind in ("worker", "left_worker"):
         do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":

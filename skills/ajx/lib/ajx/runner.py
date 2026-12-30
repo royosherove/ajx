@@ -1831,12 +1831,17 @@ def _made_in(run_dir, state, spec=None):
     return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
 
 
+def _ajxs_copy(run_dir):
+    """It lies where ajx keeps its own, so no person made it."""
+    return bool(kept.home()) and os.path.realpath(run_dir).startswith(f"{kept.home()}/")
+
+
 def _locate(run_dir, state, spec=None):
     """Compare a run folder with the one its state was made in: (that folder, "" when it is this one; whether
     this is a copy of it and not the folder itself, renamed or moved)."""
     place = state.get("place") if isinstance(state.get("place"), dict) else {}
-    if kept.home() and os.path.realpath(run_dir).startswith(f"{kept.home()}/"):
-        return "", False   # ajx's own copy, not one that a person made
+    if _ajxs_copy(run_dir):
+        return "", False
     made = place.get("run_dir") or _made_in(run_dir, state, spec)
     same = not made or os.path.realpath(made) == os.path.realpath(run_dir)
     copied = not same and state.get("place") != "here"  # a person says so: see refuse_place
@@ -2229,7 +2234,8 @@ class Run(held_sign_in.Holder):
         self._ours_back()
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            self.state["place"] = _place_of(self.run_dir)
+            if not _ajxs_copy(self.run_dir):   # it can go back to its place
+                self.state["place"] = _place_of(self.run_dir)
         if self.reports:
             self.reports.own(self.run_id)   # before it is written over
         write_record(self.state_path, self.state)

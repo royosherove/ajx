@@ -603,6 +603,12 @@ def question(out, mine=False):
         raise specmod.SpecError("\n".join(map(line, said)))
 
 
+def in_question(out):
+    """The attempts that question asks about. They have no verdict until a person chose."""
+    from . import runner   # it imports this module
+    return [] if runner.at_work(out) else kept_reports.left(out)
+
+
 def apart_parts(out):
     """Parts of not_back for the attempts of out that have a copy apart. owed: their cleanup is."""
     said = []
@@ -732,7 +738,7 @@ def _owed_elsewhere(spec):
         said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
         store = kept_reports.place(out)   # those in question there
         said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
-        said += apart_parts(out)
+        said += [part for part in apart_parts(out) if part["owed"]]
     return said
 
 

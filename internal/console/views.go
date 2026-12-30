@@ -826,6 +826,12 @@ func runViews(sp M, out string, feedLimit int) []M {
 	for _, id := range ids {
 		views = append(views, runView(sp, out, id, util.Contains(planned, id), feedLimit))
 	}
+	asked := runner.InQuestion(out)
+	for _, view := range views {
+		if slices.Contains(asked, pstr(view["id"])) {
+			view["verify"] = nil
+		}
+	}
 	return views
 }
 
@@ -1041,6 +1047,9 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +
 				"comparable conditions) or use a fresh output folder."
 		}
+	}
+	if err := runner.Question(out, false); err != nil {
+		kind, blocker = "question", err.Error()
 	}
 	leftWorker, leftCall := "", ""
 	if sp != nil {

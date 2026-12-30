@@ -94,10 +94,6 @@ func chosen(t *testing.T, which, dir string, needed bool) {
 
 func bothWays(t *testing.T, test func(t *testing.T, first, other string)) {
 	for _, first := range []string{"py", "go"} {
-		if only := os.Getenv("AJX_ONLY"); only != "" { // while one CLI is not written yet
-			t.Run(only, func(t *testing.T) { test(t, only, only) })
-			return
-		}
 		t.Run(first, func(t *testing.T) { test(t, first, map[string]string{"py": "go", "go": "py"}[first]) })
 	}
 }
@@ -204,8 +200,21 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					asked(t, "go", dir, "ci", "trial.toml", "--allow-reuse", "--no-synthesis", "--skip-doctor")
 					asked(t, "go", dir, "results", "trial.toml")
 					asked(t, first, dir, "report", "trial.toml")
-					if r := runCLI(t, first, dir, "status", "trial.toml"); r.code != 1 || !aCopy.MatchString(r.stdout) || how == "older" && strings.Contains(r.stdout, "succeeded") {
+					if r := runCLI(t, first, dir, "status", "trial.toml"); r.code != 1 || !aCopy.MatchString(r.stdout) || how != "all" && !strings.Contains(r.stdout, "in question") || how == "older" && strings.Contains(r.stdout, "succeeded") {
 						t.Fatal(r.code, r.stdout, r.stderr)
+					}
+					for _, which := range []string{first, other} { // the console starts nothing either, and has no verdict for it
+						r := runCLI(t, which, dir, "console", "since", "trial.toml")
+						var doc struct {
+							Output struct{ Blocker string }
+							Runs   []struct {
+								ID       string
+								Verified any
+							}
+						}
+						if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || !aCopy.MatchString(doc.Output.Blocker) || len(doc.Runs) > 0 && doc.Runs[0].Verified != nil {
+							t.Fatal(which, err, doc, r.stdout, r.stderr)
+						}
 					}
 					if chosen(t, other, dir, then == "put back"); then == "put back" {
 						if !here(file) {
@@ -440,7 +449,19 @@ func TestParityNoAnswerLosesACleanup(t *testing.T) {
 			if done = n == len(answers)-1; len(answers) < 3 || !strings.Contains(r.stdout+r.stderr, "Until then the cleanup waits") || things(dir) != 1 {
 				t.Fatal(answers, things(dir), r.stdout, r.stderr)
 			}
-			typed(t, other, dir, answers[n][1])
+			if n == 0 { // it does not end well there at first, and the person takes the other answer then
+				put(t, notes(dir)+"bad", "")
+				typed(t, other, dir, answers[n][1])
+				if err := os.Remove(notes(dir) + "bad"); err != nil {
+					t.Fatal(err)
+				}
+				typed(t, other, dir, answers[len(answers)-1][1])
+				if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(r.stdout, "is a copy") {
+					t.Fatal(r.stdout)
+				}
+			} else {
+				typed(t, other, dir, answers[n][1])
+			}
 			for range 4 {
 				if things(dir) == 0 {
 					break

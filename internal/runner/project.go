@@ -383,7 +383,7 @@ func owedElsewhere(trial, here string) (parts []M) {
 		for _, id := range spec.ReportsLeft(out) { // in question there
 			tell(id, spec.KeptFor(out).Reports())
 		}
-		parts = append(parts, ApartParts(out)...)
+		parts = append(parts, slices.DeleteFunc(ApartParts(out), func(part M) bool { return part["owed"] == false })...)
 	}
 	return parts
 }
@@ -471,6 +471,14 @@ func Question(out string, mine bool) error {
 		return nil
 	}
 	return spec.Errorf("%s", strings.Join(lines, "\n"))
+}
+
+// InQuestion names the attempts that Question asks about. They have no verdict until a person chose.
+func InQuestion(out string) []string {
+	if LockError(out) != nil {
+		return nil
+	}
+	return spec.ReportsLeft(out)
 }
 
 // ApartParts are parts of NotBack for the attempts of out that have a copy apart. owed: their cleanup is.

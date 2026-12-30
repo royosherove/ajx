@@ -158,6 +158,8 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder"))))+later)
 		case "changed":
 			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+		case "question":
+			doNot = append(doNot, "start in this output folder, or answer for the user: which reports stay is theirs to say. Show them the blocker")
 		case "worker", "left_worker":
 			doNot = append(doNot, "start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
 		}
