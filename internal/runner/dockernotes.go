@@ -78,16 +78,14 @@ func (r *Run) noteDocker(over bool) {
 }
 
 // dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very
-// trial.
+// trial. The plan does not tell: a second trial file and a copy of the project write their own into it.
 func (r *Run) dockerNotes(first bool) map[string]M {
 	notes, home := map[string]M{}, dockerHome(false)
-	if trial := util.MapOr(r.Spec["trial"]); first || home == "" {
-		for _, folder := range util.GlobIn(filepath.Dir(util.S(trial["output_dir"])), "*") {
-			plan := util.ReadMap(filepath.Join(folder, "matrix-plan.json"))
-			same := plan["trial_file"] == r.Spec["path"] && plan["trial_id"] == trial["id"] && PyEqual(plan["product"], trial["product"])
+	if first || home == "" {
+		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
 			for _, a := range spec.AllAttempts(folder) {
 				if seen := util.Map(a.State["docker_seen"]); seen != nil {
-					notes[util.OrStr(util.S(a.State["compose_project"]), a.Dir)] = M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"], "over": true, "same": same}
+					notes[util.OrStr(util.S(a.State["compose_project"]), a.Dir)] = M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"], "over": true, "same": seen["trial"] == r.trialKey()}
 				}
 			}
 		}
@@ -104,6 +102,10 @@ func (r *Run) dockerNotes(first bool) map[string]M {
 		}
 	}
 	return notes
+}
+
+func (r *Run) trialKey() string {
+	return guardKey("trial", util.S(r.Spec["path"]), util.S(util.Get(r.Spec, "trial", "id")), util.S(util.Get(r.Spec, "trial", "product")))
 }
 
 // atWork: the attempt of this note can have made what came after its first list.

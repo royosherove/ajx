@@ -266,7 +266,7 @@ def _look(run, first=False):
             return None
     brought = docker_notes.did(run, "brought")
     first = first and "docker_seen" not in run.state
-    seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
+    seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
 

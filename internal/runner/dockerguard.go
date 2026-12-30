@@ -630,6 +630,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	r.dockerKnown = now
 	record := util.Copy(seen)
+	if seen == nil {
+		record = M{"trial": r.trialKey()}
+	}
 	if late {
 		record["late"] = true
 	}

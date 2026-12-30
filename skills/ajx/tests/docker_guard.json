@@ -706,6 +706,16 @@
    "held": "volume shop_data"
   },
   {
+   "name": "the same, and both trial files have one output folder",
+   "run": "{ echo '[trial]'; echo 'repetitions = 2'; sed -e 1d -e 's#docker compose -p shop down -v#if mkdir HERE/ws/once; then docker compose -p shop down; else docker compose -p shop down -v; fi#' trial.toml; } >t0.toml; cp t0.toml trial.toml; ajx run t0.toml --runs a-r1 --no-synthesis; ajx run trial.toml --no-synthesis",
+   "volume": false,
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "volume shop_data"
+  },
+  {
    "name": "a leftover of the same trial, which has a new output folder",
    "run": "sed -i.bak 's/down -v/down/' trial.toml; ajx run trial.toml --no-synthesis; sed -i.bak -e 's/compose -p shop down/& -v/' -e 's/^output_dir = .*/output_dir = \"own2\"/' trial.toml; ajx run trial.toml --no-synthesis",
    "volume": false,
