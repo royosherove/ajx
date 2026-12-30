@@ -151,6 +151,20 @@ func DropApart(token string) {
 	}
 }
 
+// Settle drops one that its folder has under a new name. When its first look at the project is owed, that stays: with it the copies of the person's own files are found.
+func Settle(copied string) {
+	_ = os.Remove(copied + "/state.json") // first: a stop half way leaves nothing that counts
+	entries, _ := os.ReadDir(copied)
+	for _, e := range entries {
+		if dropKept(copied + "/" + e.Name()); e.Name() != "project-files" {
+			_ = os.Remove(copied + "/" + e.Name())
+		}
+	}
+	if !lexistsThere(copied + "/project-files") {
+		DropCopy(copied)
+	}
+}
+
 // DropCopy drops one, and what lies beside the last one.
 func DropCopy(copied string) {
 	dropKept(copied)
@@ -185,6 +199,9 @@ func Elsewhere(out string) map[string]string {
 	})
 	return copies
 }
+
+// OlderAttempt: what stands there was made before the copied one, so git or a person put it there.
+func OlderAttempt(there, copied string) bool { return lastTime(there) < lastTime(copied) }
 
 // AttemptAt is the folder of an attempt in out.
 func AttemptAt(out, id string) string { return KeptFor(out).at(id) }

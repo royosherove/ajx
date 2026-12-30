@@ -6385,11 +6385,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 meta.setdefault(inputfiles.OLDER_TRIAL, meta_before[0])
                 meta.setdefault(inputfiles.OLDER_PLAN, meta_before[1])
             if not dry_run:   # of all attempts made here, for project_files._asks_elsewhere: a rename or a copy takes them along
-                made = kept_reports.run_tokens(out / "matrix-plan.json") + [kept_reports.token_of(folder) for _, folder in project_files.attempts_of(out)]
+                settled = {*kept_reports.run_tokens(meta)}   # but for what an owed cleanup holds
+                made = [kept_reports.token_of(copy) for _, copy in kept_reports.all_apart() if kept_reports.token_of(copy) in settled and project_files.owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))] + [kept_reports.token_of(folder) for _, folder in project_files.attempts_of(out)]
                 for run in runs:
                     if run._can_start(stages) and not run.done("prepare"):
                         run.token = _rand()
                         made.append(run.token)
+                meta["place"] = _place_of(out)
                 meta["run_tokens"] = [token for token in dict.fromkeys(made) if token]
             meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", {**meta, **made_in})
@@ -6427,7 +6429,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             back, lost = reports.end() if last else reports.look()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
-                    "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.")
+                    "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes. If you took a secret out of them meanwhile, do it again.")
             for run in runs:
                 run.output_there()
             for name in sorted(lost, key=os.fsencode) if last else ():

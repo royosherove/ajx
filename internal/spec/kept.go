@@ -188,7 +188,7 @@ func (k *Kept) begin(say func(string)) error {
 		}
 	}
 	k.begun = true
-	sweepKept(place, k.dir)
+	sweepKept(place, k.dir, say)
 	return nil
 }
 
@@ -244,7 +244,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if isDir(k.dir) {
-		if err := k.begin(func(string) {}); err != nil { // an ajx that was stopped made it
+		if err := k.begin(func(text string) { fmt.Fprintln(os.Stderr, text) }); err != nil { // an ajx that was stopped made it
 			return "", nil, err
 		}
 	} else {
@@ -404,7 +404,7 @@ func dropEmptyKept(folder string) {
 }
 
 // sweepKept: what no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now.
-func sweepKept(place, mine string) {
+func sweepKept(place, mine string, say func(string)) {
 	stores, _ := os.ReadDir(place)
 	for _, e := range stores {
 		folder := filepath.Join(place, e.Name())
@@ -419,7 +419,13 @@ func sweepKept(place, mine string) {
 				_ = os.Remove(path + "/gone")
 			} else if st, err := os.Stat(path + "/gone"); err != nil {
 				_ = os.WriteFile(path+"/gone", nil, 0o600) // the days are counted from now on
-			} else if time.Since(st.ModTime()) > keptForgotten {
+			} else if time.Since(st.ModTime()) <= keptForgotten {
+				return
+			} else if strings.HasPrefix(filepath.Base(path), "all-") && !lexistsThere(path+"/held") { // nobody was told of them
+				if os.WriteFile(path+"/held", nil, 0o600) == nil && os.Chtimes(path+"/gone", time.Now(), time.Now()) == nil {
+					say(fmt.Sprintf("NOTE an ajx was killed in `%s`, and nobody looked since. The files of the project as they were then lie in `%s/f`. Take what you need: ajx deletes them in 90 days.", out, path))
+				}
+			} else {
 				dropKept(path)
 			}
 		}

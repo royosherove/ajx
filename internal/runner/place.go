@@ -186,10 +186,7 @@ func PlaceProblem(sp M) string {
 // its recorded path leads nowhere, or into a copy that took the old name.
 func (r *Run) workspaceMoved() bool {
 	workspace := util.S(r.paths()["workspace"])
-	was, is := r.madeIn, resolvePath(r.RunDir)
-	for filepath.Base(was) == filepath.Base(is) && filepath.Dir(was) != was && filepath.Dir(is) != is {
-		was, is = filepath.Dir(was), filepath.Dir(is)
-	}
+	was, is := apartAt(r.madeIn, resolvePath(r.RunDir))
 	if rel, err := filepath.Rel(was, workspace); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") &&
 		lexists(filepath.Join(is, rel)) {
 		return true

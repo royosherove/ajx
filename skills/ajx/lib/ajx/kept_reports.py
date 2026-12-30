@@ -97,6 +97,18 @@ def drop_apart(token):
             drop_copy(copy)
 
 
+def settle(copy):
+    """Drops one that its folder has under a new name. When its first look at the project is owed, that stays: with it the copies of the person's own
+    files are found."""
+    for name in sorted(os.listdir(copy), key="state.json".__ne__):   # first: a stop half way leaves nothing that counts
+        if os.path.isdir(path := f"{copy}/{name}") and not os.path.islink(path):
+            kept._drop(path)
+        elif name != "project-files":
+            os.unlink(path)
+    if not os.path.lexists(f"{copy}/project-files"):
+        drop_copy(copy)
+
+
 def drop_copy(copy):
     """Drops one, and what lies beside the last one."""
     kept._drop(copy)
@@ -122,8 +134,8 @@ def elsewhere(out):
 
 
 def run_tokens(plan):
-    """Those of all attempts that were made in this folder, as its matrix-plan.json says."""
-    made = _record(plan).get("run_tokens")
+    """Those of all attempts that were made in a folder, as its matrix-plan.json says."""
+    made = plan.get("run_tokens")
     return [token for token in made if isinstance(token, str)] if isinstance(made, list) else []
 
 

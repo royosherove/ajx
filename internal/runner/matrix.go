@@ -761,7 +761,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
-		if another = o.Anew || spec.AnotherTrials(out); !o.Anew {
+		if another = o.Anew || spec.AnotherTrials(out); o.Anew {
+			if err := questionOf(askElsewhere(out)); err != nil {
+				return nil, err
+			}
+		} else {
 			if err := Question(out, true); err != nil {
 				endLeft(slices.DeleteFunc(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), func(l LeftWorker) bool { // it has no time limit, whatever the answer is
 					return l.comparison() || l.OnRecord == "" || o.OnlyRuns != nil && !slices.Contains(o.OnlyRuns, l.Run) ||
@@ -984,7 +988,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			util.Map(update["met"])["given"] = util.List(util.Get(meta, "met", "given"))
 		}
 		if !o.DryRun { // of all attempts made here, for askElsewhere: a rename or a copy takes them along
-			made := util.Strings(meta["run_tokens"])
+			var made []string
+			for _, copied := range spec.AllApart() { // what no folder and no owed cleanup holds is settled
+				if token := spec.TokenOf(copied); slices.Contains(util.Strings(meta["run_tokens"]), token) && owesIn(copied) {
+					made = append(made, token)
+				}
+			}
 			for _, id := range AttemptsOf(out) {
 				made = append(made, spec.TokenOf(spec.AttemptAt(out, id)))
 			}
@@ -994,6 +1003,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 					made = append(made, run.token)
 				}
 			}
+			update["place"] = placeOf(out)
 			update["run_tokens"] = anyList(slices.DeleteFunc(util.Uniq(made), func(token string) bool { return token == "" }))
 		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
@@ -1070,7 +1080,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			back, lost = reports.Look()
 		}
 		if len(back) > 0 {
-			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
+			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes. If you took a secret out of them meanwhile, do it again.", spec.InputList(back)))
 		}
 		for _, run := range runs {
 			run.outputThere()
