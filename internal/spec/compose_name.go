@@ -359,7 +359,7 @@ func CleanupDeletes(sp M, workspace string) string {
 // dockerSilent stands before the files that give the names when docker gave no answer about them in time.
 const dockerSilent = "?"
 
-// Found is a compose project, a container or a volume that docker has, the file that names it, and the command that removes it.
+// Found is a compose project, a container, a volume or a network that docker has, the file that names it, and the command that removes it.
 type Found struct{ What, File, Remove string }
 
 // NotTheAttempts is what the [[teardown]] of an attempt can delete and no attempt made for sure. since: when the attempt began.
@@ -417,7 +417,7 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 	for _, line := range ask("ps", "-a", "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`+"\t{{.CreatedAt}}\t{{.Names}}") {
 		part := append(strings.Split(line, "\t"), "", "")
 		name, folder, _ := strings.Cut(part[0], " ")
-		made, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(part[1]), "", "", "")[:3], " "))
+		made, err := DockerTime(part[1])
 		// a compose file of the trial gives its own folder, not the workspace, and `docker run` none
 		beside := folder == "" || util.S(util.Get(sp, "task", "fixture_dir")) == "" || !inside(Resolve(folder), fixture) || inside(Resolve(folder), trial) && inside(trial, fixture) && trial != fixture
 		if inAttempt.MatchString(folder) || beside && err == nil && ran(made, false) {
@@ -440,7 +440,22 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 			}
 		}
 	}
+	if words != nil { // a proxy before docker can keep the networks away, and then nobody removes one
+		lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), "network", "ls", "--filter", "type=custom", "--format", "{{.ID}}\t{{.Name}}\t"+`{{.Label "`+project+`"}}`+"\t{{.CreatedAt}}")
+		silent = silent || !whole && !time.Now().Before(end)
+		for _, line := range lines {
+			part := append(strings.Split(line, "\t"), "", "", "")
+			if made, err := DockerTime(part[3]); err != nil || !ran(made, ours[part[2]]) {
+				tell(part[2], "network ", part[1], "docker network rm ", err != nil || made.Add(time.Second).After(since))
+			}
+		}
+	}
 	return found[:min(3, len(found))], silent && len(found) == 0
+}
+
+// DockerTime reads the time that docker tells of a container or a network.
+func DockerTime(text string) (time.Time, error) {
+	return time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(text), "", "", "")[:3], " "))
 }
 
 // attemptTimes tells whether a command or the worker of an attempt of the trial ran at a time, not only a report on it. A fresh start has an

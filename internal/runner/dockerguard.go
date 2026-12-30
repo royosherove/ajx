@@ -460,11 +460,6 @@ func dockersOwn(name string) bool {
 	return slices.Contains([]string{"bridge", "host", "none", "docker_gwbridge", "ingress"}, name)
 }
 
-// dockerTime reads the time that docker tells of a container or a network.
-func dockerTime(text string) (time.Time, error) {
-	return time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(text), "", "", "")[:3], " "))
-}
-
 // lookAtDocker lists what docker has and gives what of it is not of the attempt: "container NAME", "volume NAME", "network NAME". first: before the first command
 // of the attempt, also when it is prepared again: what came since the try before is not its own. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
 func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []string, answered bool) {
@@ -591,7 +586,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			}
 		}
 		used = used || inAttempt
-		made, bad := dockerTime(row[4])
+		made, bad := spec.DockerTime(row[4])
 		grown = grown || !known[id]
 		if fresh(id, made, bad) && !theirs[key] && !inAttempt {
 			ours[id] = true
@@ -650,7 +645,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	for _, row := range networks {
 		if !dockersOwn(row[1]) {
-			made, err := dockerTime(row[3])
+			made, err := spec.DockerTime(row[3])
 			look("network", row[1], row[2], guardKey("network", row[1], row[0]), made, err)
 		}
 	}

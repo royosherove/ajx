@@ -2653,7 +2653,7 @@ class Run(held_sign_in.Holder):
             self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
-                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
+                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx), docker_guard.after(self))[2])   # after: on record before the next one
             for rec in preflight:
                 kept, rec["auth_errors"] = given.keep_back(self, rec, rec["auth_errors"])
                 rec.update(stdout=kept["stdout"], stderr=kept["stderr"])
