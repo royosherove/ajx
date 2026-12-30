@@ -73,6 +73,7 @@ type Run struct {
 	guardTold       bool
 	guardMissing    M
 	dockerKnown     map[string]bool
+	dockerFrom      string // the first command of this ajx
 	dockerHangs     bool
 	dockerIs        string // the server at the last look
 	afterDocker     func()

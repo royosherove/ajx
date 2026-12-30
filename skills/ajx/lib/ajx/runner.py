@@ -1895,7 +1895,7 @@ class Run(held_sign_in.Holder):
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
+    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = docker_from = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing, guard_alone, docker_noted, note_lost, notes_off = False, False, None, "", False, False, ""
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2303,6 +2303,8 @@ class Run(held_sign_in.Holder):
             raise
         if stage != "execute":
             self.keep_output()
+        elif self.docker_known is None:   # the ajx before this one prepared the attempt
+            docker_guard.see(self)
         try:
             self._has_room()
         except RuntimeError:

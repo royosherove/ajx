@@ -822,6 +822,8 @@ func (r *Run) begin(stage string) error {
 	}
 	if stage != "execute" {
 		r.keepOutput(false)
+	} else if r.dockerKnown == nil { // the ajx before this one prepared the attempt
+		r.seeDocker()
 	}
 	if err := r.hasRoom(); err != nil && util.Contains(needRoom, stage) {
 		return err
