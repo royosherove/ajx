@@ -281,6 +281,10 @@ func TestWordsInAPageWithoutAMarkStayWhenAjxWritesItAgain(t *testing.T) {
 		}
 		var got []string
 		for _, line := range said {
+			line, said, _ := strings.Cut(line, ". The new page is made from ")
+			if !strings.HasSuffix(said, " what you took out of the old one can be in it again. Clean those first, then type this again") {
+				t.Fatal(line, said)
+			}
 			got = append(got, line[strings.LastIndex(line, " ")+1:])
 		}
 		if strings.Join(got, " ") != want {

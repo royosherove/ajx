@@ -67,6 +67,19 @@ func PageMarked(path string) bool {
 // Standard output is a path or a JSON document, so it goes to standard error.
 var PageNote = func(line string) { fmt.Fprintln(Stderr, line) }
 
+// madeFrom names what a page is made from.
+func madeFrom(page string) string {
+	switch page {
+	case "digest.md", "digest.narrator.md":
+		return "execute.raw.jsonl and verify.json"
+	case "journey.md", "narrate.prompt.md", "extract.prompt.md":
+		return "digest.md, digest.narrator.md and journey.md"
+	case "matrix.md", "index.html", "ci-summary.md", "ci-doctor.txt":
+		return "the files in runs/"
+	}
+	return "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
+}
+
 // KeepPage moves a page to <name>.earlier<ext> beside it, never over one that is there, and says so.
 func KeepPage(path, why string) error {
 	ext := filepath.Ext(path)
@@ -78,7 +91,8 @@ func KeepPage(path, why string) error {
 	if err := os.Rename(path, kept); err != nil {
 		return fmt.Errorf("%s %s. It was not replaced, because that version could not be kept: %w", path, why, err)
 	}
-	PageNote(fmt.Sprintf("%s %s. That version is kept as %s", path, why, filepath.Base(kept)))
+	PageNote(fmt.Sprintf("%s %s. That version is kept as %s. The new page is made from %s: what you took out of the old one can be in it again. "+
+		"Clean those first, then type this again", path, why, filepath.Base(kept), madeFrom(filepath.Base(path))))
 	return nil
 }
 
