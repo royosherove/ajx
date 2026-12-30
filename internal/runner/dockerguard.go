@@ -55,6 +55,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	r.dockerIs = ""
 	r.dockerIsRight(docker, env)
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
+	if seen := util.Map(r.State["docker_seen"]); at == "prepare" && !answered && seen != nil { // the list of a try before does not know what came since: the age tells
+		seen["late"] = true
+	}
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
 			if at == "prepare" && r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown") {
@@ -463,7 +466,7 @@ func dockerTime(text string) (time.Time, error) {
 }
 
 // lookAtDocker lists what docker has and gives what of it is not of the attempt: "container NAME", "volume NAME", "network NAME". first: before the first command
-// of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
+// of the attempt, also when it is prepared again: what came since the try before is not its own. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
 func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []string, answered bool) {
 	if r.dockerHangs {
 		return nil, false
@@ -511,7 +514,6 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 	}
 	brought, grown := r.guardDid("brought"), false
-	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
 	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))

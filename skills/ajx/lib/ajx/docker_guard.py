@@ -90,6 +90,8 @@ def stands(run, ctx, at):
     run.docker_is = ""
     _is_right(run)
     theirs = _look(run, first=at == "prepare")
+    if at == "prepare" and theirs is None and run.state.get("docker_seen"):   # the list of a try before does not know what came since: the age tells
+        run.state["docker_seen"]["late"] = True
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(docker, None, "--version", most=2)[0]):   # it does not know these questions
         if at == "prepare" and compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"):
             run.log(f"[{run.run_id}] NOTE docker is podman here, and ajx does not stand before podman: a command that removes your own container or volume is not stopped")
@@ -239,7 +241,7 @@ def after(run):
 
 def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME", "network NAME"]; None when docker gives no answer.
-    first: before the first command of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's."""
+    first: before the first command of the attempt, also when it is prepared again: what came since the try before is not its own. When a command since the last look has made something ("brought"), what is new is the attempt's."""
     ctx = run.docker_ctx
     docker, env, _ = _here(run, ctx)
     if not docker or run.docker_hangs:
@@ -267,7 +269,6 @@ def _look(run, first=False):
         if run.docker_is != was:   # the lists of the first one say nothing here
             return None
     brought = docker_notes.did(run, "brought")
-    first = first and "docker_seen" not in run.state
     seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
