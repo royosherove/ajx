@@ -861,6 +861,13 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(earlier("normalize"), [])
         self.sh(f"sed -i.b '/^## Reporter/s/$/ my words/' {at}/digest.md; rm {at}/*.b")   # on the line that ajx looks for
         self.assertEqual((earlier(), earlier("normalize")), ([], ["digest.earlier-4.md"]))
+        # fault H1016: with the line ends of Windows, or a lone CR, the words in the checks part were lost
+        digest, was = at / "digest.md", (at / "digest.md").read_bytes()
+        for end in b"\r\n", b"\r":
+            digest.write_bytes(was.replace(b"\nResult: ", b"\nmy words\nResult: ").replace(b"\n", end))
+            kept_as = digest.read_bytes()
+            self.assertEqual((earlier(), digest.read_bytes()), ([], kept_as))
+        digest.write_bytes(was)
         telemetry = json.loads((at / "telemetry.execute.json").read_text())
         (at / "telemetry.execute.json").write_text(json.dumps({**telemetry, "final_text": "done"}))
         self.assertEqual(earlier(), [])

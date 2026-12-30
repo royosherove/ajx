@@ -1641,6 +1641,9 @@ func (r *Run) stageExecute() error {
 		}
 		r.keepOutput(true)
 		proc, executeErr = r.Harness.Execute(ctx)
+		pages := util.MapOr(r.State["pages"])
+		pages["execute.raw.jsonl"] = spec.PageSums(filepath.Join(r.RunDir, "execute.raw.jsonl"))
+		r.State["pages"] = pages
 	}
 	if proc == nil {
 		proc = M{}
@@ -2758,6 +2761,10 @@ func (r *Run) stageNormalize() error {
 		return err
 	}
 	r.noteWorkerError(tel)
+	if util.Truthy(tel["left_out"]) {
+		r.Log(fmt.Sprintf("[%s] NOTE %s. So the report has only what stands there now, and %s texts of the agent's own log were left out. That log still has them, "+
+			"and ajx does not clean it. To delete it: `rm %s`. Keep these report files then: without that log ajx cannot make them again", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"]))))
+	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
 		row := M{}
@@ -2877,7 +2884,19 @@ func (r *Run) stageNarrate() error {
 	if r.Harness.Base().CanResume {
 		failure = M{"category": "session_unavailable", "message": "the execution has no resumable session identifier"}
 	}
-	if r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id")) {
+	resumes := r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id"))
+	taken, pages := "", util.MapOr(r.State["pages"])
+	if resumes && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
+		taken = util.StreamWasChanged
+	} else if pages["digest.narrator.md"] != nil && spec.WhyKept(filepath.Join(r.RunDir, "digest.narrator.md"), pages) != "" {
+		taken = "digest.narrator.md was changed after ajx wrote it"
+	}
+	if resumes && taken != "" {
+		resumes = false
+		failure["message"] = taken + ", and the agent's own session can still have what was taken out"
+		r.Log(fmt.Sprintf("[%s] the worker is not asked for its journey: %s", r.RunID, failure["message"]))
+	}
+	if resumes {
 		failure = M{"category": "resume_no_result", "message": "the resumed harness returned no narration result"}
 		r.addGiven()
 		p, err := r.Harness.Narrate(ctx, prompt)

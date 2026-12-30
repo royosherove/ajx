@@ -59,20 +59,26 @@ def write(run, over=False):
 
 
 def of_all(run, first):
-    """Those of all attempts, by the name of the workspace. The reports beside this one's ("beside") count where no note is."""
-    notes, folder = {}, home(False)
+    """Those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very trial.
+    The plan does not tell: a second trial file and a copy of the project write their own into it."""
+    notes, folder, trial = {}, home(False), trial_key(run)
     out = os.path.dirname(run.spec["trial"].get("output_dir") or "")
     if (first or not folder) and out and os.path.isdir(out):   # a fresh start has an output folder of its own
         for each in os.scandir(out):
             for i, (*_, state) in enumerate(inputfiles._attempts(each.path, every=True)):
                 if seen := inputfiles._dict(state.get("docker_seen")):
-                    notes[state.get("compose_project") or f"{each.path} {i}"] = {**seen, "over": True, "beside": True}
+                    notes[state.get("compose_project") or f"{each.path} {i}"] = {**seen, "over": True, "same": seen.get("trial") == trial}
     with contextlib.suppress(OSError):
         for name in filter(_WORKSPACE.fullmatch, os.listdir(folder) if folder else ()):
             with contextlib.suppress(OSError, ValueError):
                 if note := inputfiles._dict(util.read_json(folder / name, {})):
-                    notes[name] = {**note, "beside": name in notes, **{of: [key for key in (note.get(of) if isinstance(note.get(of), list) else ()) if isinstance(key, str)] for of in ("theirs", "ours")}}
+                    notes[name] = {**note, "same": notes.get(name, {}).get("same"), **{of: [key for key in (note.get(of) if isinstance(note.get(of), list) else ()) if isinstance(key, str)] for of in ("theirs", "ours")}}
     return notes
+
+
+def trial_key(run):
+    from .docker_guard import _key   # it imports this module
+    return _key("trial", *map(str, (run.spec["path"], run.spec["trial"]["id"], run.spec["trial"]["product"])))
 
 
 def at_work(note):

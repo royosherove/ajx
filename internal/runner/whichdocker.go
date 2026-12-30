@@ -45,11 +45,15 @@ func (r *Run) dockerNow() (docker string, env []string) {
 	return docker, env
 }
 
+// pathOfHost: what follows the host in an address can be a secret. A socket has no host.
+var pathOfHost = regexp.MustCompile(`^(\w+://[^/?#]+)[/?#].+`)
+
 // whereDocker names it for the person: context (address, server).
 func (r *Run) whereDocker(docker string, env []string, id string) string {
 	name, address := "default", "address unknown"
 	if lines, _ := util.AskDocker(dockerWaits, docker, env, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}"); len(lines) == 1 {
 		name, address, _ = strings.Cut(lines[0], "\t")
+		address = pathOfHost.ReplaceAllString(address, "$1/...")
 	}
 	return fmt.Sprintf("%s (%s, server %.8s)", name, address, id)
 }
@@ -142,5 +146,5 @@ func (r *Run) setupSwitched(docker string, env []string) {
 }
 
 func (r *Run) takeDocker(docker string, env []string, id string) {
-	r.State["docker_seen"], r.dockerKnown = M{"late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
+	r.State["docker_seen"], r.dockerKnown = M{"trial": r.trialKey(), "late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
 }
