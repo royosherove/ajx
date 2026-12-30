@@ -2303,7 +2303,7 @@ class Run(held_sign_in.Holder):
             raise
         if stage != "execute":
             self.keep_output()
-        elif self.docker_known is None:   # the ajx before this one prepared the attempt
+        else:   # what a setup made by `sudo docker` or a full path is on no list yet
             docker_guard.see(self)
         try:
             self._has_room()
@@ -3944,7 +3944,7 @@ class Run(held_sign_in.Holder):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
         and that this attempt may not have made. The person can have started it since. The script before docker holds that
         too (docker_guard), but it does not see `sudo docker` or a full path: there only these words tell."""
-        if self.began_here and not self.docker_gap or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
+        if self.began_here and not self.docker_gap and (self.prepared_here or self.docker_known is not None or not docker_guard.uses(self)) or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
             return ""
         cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
         began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut

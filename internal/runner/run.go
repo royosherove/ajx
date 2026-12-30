@@ -2384,7 +2384,7 @@ func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
 // that they name and that this attempt may not have made. The person can have started it since. The script before docker
 // holds that too (lookAtDocker), but it does not see `sudo docker` or a full path: there only these words tell.
 func (r *Run) othersStack(ctx *plugin.Ctx) string {
-	if r.beganHere && !r.dockerGap || !spec.StartsHere(r.Spec, r.Cell) {
+	if r.beganHere && !r.dockerGap && (r.preparedHere || r.dockerKnown != nil || !r.usesDocker()) || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""
 	}
 	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))

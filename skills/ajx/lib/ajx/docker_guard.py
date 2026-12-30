@@ -109,7 +109,7 @@ def stands(run, ctx, at):
     stands_as = "teardown" if moved else at
     if moved:   # the age of each thing tells there, and a check removes nothing older either
         since = _begins(run)
-        if at != "teardown" and _uses(run):
+        if at != "teardown" and uses(run):
             run.log(f"[{run.run_id}] WARNING {_moved(run, run.docker_is)}. The commands of this stage reach that one")
     if at != "teardown" and (moved or run.docker_hangs):   # there the script holds each command that names no docker itself
         server = ""
@@ -477,9 +477,9 @@ def held_elsewhere(run):
             "or": f"If it is right as it is today, first type `touch {shlex.quote(str(_right(run, ident)))}`: the cleanup works here then, and what this attempt made there stays"}
 
 
-def _uses(run):
+def uses(run):
     """Something of the attempt was in docker, or a command of the trial names it. Else no question."""
-    seen = run.state["docker_seen"]
+    seen = run.state.get("docker_seen") or {}
     return not seen.get("named") and (seen.get("used") or compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"))
 
 
@@ -488,7 +488,7 @@ def asks(run):
     global _hung
     _setup_switched(run)   # and was killed
     was = (run.state.get("docker_seen") or {}).get("server")
-    if not was or not _uses(run) or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
+    if not was or not uses(run) or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
         return ""
     now = _which(run)
     _hung = run.docker_hangs
