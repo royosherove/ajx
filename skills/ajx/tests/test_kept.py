@@ -1064,7 +1064,7 @@ class KeptTests(unittest.TestCase):
         with self.assertRaisesRegex(specmod.SpecError, "trial file not found"):
             specmod.load(self.root / "trial/trial.toml")
         self.sh("mv aside trial/trial.toml")
-        with self.assertRaisesRegex(specmod.SpecError, "of its reports are gone"):
+        with self.assertRaisesRegex(specmod.SpecError, "reports of it are gone"):
             runner.run_matrix(self.spec, log=self.said.append)
         self.puts_back()
         self.run_all(["render"])
@@ -1091,7 +1091,7 @@ class KeptTests(unittest.TestCase):
                 self.assertTrue(self.gone().startswith(says), self.gone())
                 self.assertEqual(says in "\n".join(self.said), stopped)
                 self.assertEqual(self.sh(f"cat {self.out}/runs/a-r1").stdout, "mine\n")
-                with self.assertRaisesRegex(specmod.SpecError, "of its reports are gone"):
+                with self.assertRaisesRegex(specmod.SpecError, "reports of it are gone"):
                     runner.run_matrix(self.spec, log=self.said.append)
                 self.assertTrue(project_files.put_back_reports(kept_reports.place(self.out))[1])   # something stands in its place
                 self.sh(f"rm {self.out}/runs/a-r1")
