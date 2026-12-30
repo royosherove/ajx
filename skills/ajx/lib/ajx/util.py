@@ -710,7 +710,7 @@ class _SaidWords:
                         self.of, (start, end) = of, self.shown.get(of, (0, 0))
                         self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
                         self.shown[of] = self.end(), 0
-                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000)).replace(b"\0", b"")   # the report has 1500 signs of it
+                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000))   # the report has 1500 signs of it
                     self.waits += text.encode("utf-8", "surrogatepass")
                     self.shown[of] = self.shown[of][0], self.end()
             self.flush()   # each: the next one can need what stands there

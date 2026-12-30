@@ -36,8 +36,8 @@ def stream_changed(path, state):
 def _words(path, state):
     """The words that stand in the stream_note now, and whether a person changed or deleted them. Only an agent that speaks in pieces has some."""
     note, has = util.stream_note(path), ((state or {}).get("execute") or {}).get("output_note") is True
-    if len(lines := util.note_lines(note)) == 4:   # NUL: a hole, where a shorter text took the place while the agent went on
-        return lines[3].decode("utf-8", "replace").replace("\0", ""), has and util.words_cut(note)
+    if len(lines := util.note_lines(note)) == 4:
+        return lines[3].decode("utf-8", "replace"), has and util.words_cut(note)
     return "", has and Path(path).name == "execute.raw.jsonl"
 
 
@@ -55,7 +55,7 @@ def output_changed(run_dir, state):
 def said_now(path, state):
     """stream_records of an agent that speaks in pieces. When a person changed the joined words in the stream_note, these stand in it."""
     words, changed = _words(path, state)
-    now, marks = {}, _SAID_MARK.split(words)[1:]
+    now, marks = {}, _SAID_MARK.split(re.sub("\\S{0,200}\0+\\S{0,200}", " ", words) if changed else "")[1:]   # a hole, where a shorter text took the place while the agent went on: the words at its two sides go too
     for of, text in zip(marks[::2], marks[1::2]):
         now[of] = text if of.startswith("shown") else now.get(of, "") + text
     for at, ev, line in base.stream_records(path):

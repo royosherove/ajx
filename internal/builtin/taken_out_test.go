@@ -146,6 +146,10 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 			}, only("other", "done", "fine"), note},
 			{"the marks", func(text string) string { return strings.ReplaceAll(text, "[ajx: ", "[") }, only("fine"), note},
 			{"all", func(string) string { return "" }, only("fine"), note},
+			{"a hole in a word", func(text string) string {
+				return strings.ReplaceAll(text, "q7blueotter", "q7b"+strings.Repeat("\x00", 40)+"lueotter")
+			},
+				strings.Split(strings.NewReplacer(" q7blueotter.", "", "q7blueotter", " ").Replace(strings.Join(agent.whole, "|")), "|"), note},
 			{"errors", nil, agent.whole, "execute.stderr.txt"},
 		} {
 			t.Run(agent.name+" "+tc.name, func(t *testing.T) {

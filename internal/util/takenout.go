@@ -16,7 +16,7 @@ import (
 )
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
-var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`)
+var saidMark, hole = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`), regexp.MustCompile(`\S{0,200}\x00+\S{0,200}`)
 
 // Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
 var Streams sync.Map // path -> string
@@ -68,8 +68,7 @@ func (n *streamNote) add(data []byte) {
 	}
 }
 
-// saidWords writes the words, each before its piece is in the raw file.
-type saidWords struct {
+type saidWords struct { // it writes the words, each before its piece is in the raw file
 	note  streamNote
 	waits []byte              // for a full disk
 	of    string              // whose text grows at the end
@@ -95,7 +94,7 @@ func (w *saidWords) add(record []byte) {
 			_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
 			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
 			w.shown[of] = [2]int64{w.end()}
-			w.waits = append(w.waits, bytes.ReplaceAll(far, []byte{0}, nil)...)
+			w.waits = append(w.waits, far...)
 		}
 		w.waits = append(w.waits, text...)
 		w.shown[of] = [2]int64{w.shown[of][0], w.end()}
@@ -135,6 +134,10 @@ func piecesIn(ev M) (of, key string, parts []M) {
 // SaidNow is for each event of the raw file: when a person changed or deleted the words in the StreamNote, its text becomes what stands there now.
 func SaidNow(path string, state M) func(at any, ev M) {
 	words, changed := saidWordsNow(path, state)
+	if !changed {
+		return func(any, M) {}
+	}
+	words = hole.ReplaceAllString(words, " ") // where a shorter text took the place while the agent went on: the words at its two sides go too
 	now, texts := map[string]string{}, saidMark.Split(words, -1)
 	for i, mark := range saidMark.FindAllStringSubmatch(words, -1) {
 		if strings.HasPrefix(mark[1], "shown") {
@@ -143,9 +146,6 @@ func SaidNow(path string, state M) func(at any, ev M) {
 		now[mark[1]] += texts[i+1]
 	}
 	return func(at any, ev M) {
-		if !changed {
-			return
-		}
 		if ev["type"] == "runFinished" && ev["data"] != nil { // Kiro CLI repeats all that was said, also after a cut
 			MapOr(ev["data"])["finalText"] = ""
 		}
@@ -172,8 +172,8 @@ func noteLines(note string) [][]byte {
 // saidWordsNow: changed is also true when a person deleted the note. Only an agent that speaks in pieces has words.
 func saidWordsNow(path string, state M) (words string, changed bool) {
 	has := Get(state, "execute", "output_note") == true
-	if note := noteLines(StreamNote(path)); len(note) == 4 { // NUL: a hole, where a shorter text took the place while the agent went on
-		return strings.ReplaceAll(string(note[3]), "\x00", ""), has && lineChanged(note[2], note[3])
+	if note := noteLines(StreamNote(path)); len(note) == 4 {
+		return string(note[3]), has && lineChanged(note[2], note[3])
 	}
 	return "", has && filepath.Base(path) == "execute.raw.jsonl"
 }

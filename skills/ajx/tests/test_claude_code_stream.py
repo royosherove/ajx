@@ -289,6 +289,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     (lambda note: b"\n".join(line for line in note.split(b"\n") if b"q7blueotter" not in line), [text if text in ("other", "done", "fine") else "" for text in as_was], "runner.printed.execute.json"),
                     (lambda note: note.replace(b"[ajx: ", b"["), gone, "runner.printed.execute.json"),
                     (lambda note: b"", gone, "runner.printed.execute.json"),
+                    (lambda note: note.replace(b"q7blueotter", b"q7b" + b"\0" * 40 + b"lueotter"), [" ".join(" " if "q7blue" in word else word for word in text.split(" ")).strip() for text in as_was], "runner.printed.execute.json"),
                     ("stderr", as_was, "execute.stderr.txt")):
                 with self.subTest(name=name, want=want), tempfile.TemporaryDirectory() as tmp:
                     ctx = _ctx(tmp, {"execute": {"session_id": "s", "output_note": True}})
