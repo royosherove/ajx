@@ -591,12 +591,15 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if there && !others && mine[project] && !first && !theirs[key] && !notIts[key] && !old(made, err) { // the worker can have made it
 			ours[key] = true
 		}
+		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
+		if byWorker && !theirs[key] && !others && slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) {
+			return // its worker named it after its workspace: another attempt that began meanwhile can have met it
+		}
 		// An attempt made it. A volume that was there without a container the person can have used since.
 		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {
 			delete(theirs, key)
 			return
 		}
-		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
 			isTheirs = others || !busy[project]

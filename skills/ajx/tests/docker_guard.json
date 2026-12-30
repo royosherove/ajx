@@ -722,6 +722,13 @@
    "held": "volume w1"
   },
   {
+   "name": "the same, and its name has that of the attempt's workspace",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1-$(basename $PWD)#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create w1-$(basename $PWD); touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
+  },
+  {
    "name": "another trial takes up the person's name while this one begins",
    "volume": false,
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#touch HERE/in; while [ ! -e HERE/go ]; do sleep .1; done; docker compose -p shop up -d; touch HERE/up#' -e 's#docker compose -p shop down -v#true#' -e 's#^run = '\\'''\\'''\\''true'\\'''\\'''\\''#run = '\\'''\\'''\\''while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; sed -e 's#docker compose -p shop up -d#touch HERE/bin2; while [ ! -e HERE/up ]; do sleep .1; done; sleep 1#' trial.toml >t1.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'shop_data\\tshop\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; ajx run t1.toml --no-synthesis >b.log 2>&1 & while [ ! -e HERE/bin2 ]; do sleep .1; done; touch HERE/go; while ! grep -q 'matrix report' b.log; do sleep .1; done; touch HERE/end; wait; cat b.log",
@@ -740,6 +747,13 @@
     "volume w1_data"
    ],
    "held": "volume w1_data"
+  },
+  {
+   "name": "the same, and the stack's name has that of the attempt's workspace",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1-$(basename $PWD) down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1-$(basename $PWD) up -d; docker compose -p w1-$(basename $PWD) down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1-$(basename $PWD) up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
   }
  ]
 }
