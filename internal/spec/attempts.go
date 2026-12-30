@@ -15,10 +15,10 @@ import (
 var archives = regexp.MustCompile(`^(?:workspace(?:\..*)?|harness-config|agent-home|\.process-.*)$`) // what the archive stage moves in, and a process record in the making
 
 // NothingBegan: the folder of an attempt holds nothing that only a started one has. ajx makes the folders of all attempts first, and its .gitignore can
-// stand in one before the first stage, or alone after `rm -rf runs/a-r1/*`. A branch switch leaves empty folders.
+// stand in one before the first stage, or alone after `rm -rf runs/a-r1/*`. A branch switch leaves empty folders, and a desktop its own files.
 func NothingBegan(folder string) bool {
 	return filepath.WalkDir(folder, func(path string, e fs.DirEntry, err error) error {
-		if err != nil && !os.IsNotExist(err) || err == nil && !e.IsDir() && path != folder+"/.gitignore" {
+		if err != nil && !os.IsNotExist(err) || err == nil && !e.IsDir() && (!e.Type().IsRegular() || e.Name() != ".gitignore" && !quietFiles.MatchString(path[len(folder)+1:])) {
 			return fs.ErrExist
 		}
 		return nil

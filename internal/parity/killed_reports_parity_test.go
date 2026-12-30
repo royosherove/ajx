@@ -42,6 +42,9 @@ func TestParityTheNextRunHasAllItNeeds(t *testing.T) {
 					put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"fresh"`, 1))
 					want, back = 2, "a-r1 in "+dir+"own: "
 				}
+				if then == "looked and deleted" { // nobody knows who did it: ajx asks
+					chosen(t, other, dir, true)
+				}
 				r := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis")
 				command := regexp.MustCompile(regexp.QuoteMeta(back) + ".*ajx kept what is gone now: a.txt.*over nothing: `(ajx put-back [^`]+)`").FindStringSubmatch(r.stdout)
 				if n := strings.Count(readFile(dir+"starts"), "x"); n != want || command == nil || strings.Contains(r.stdout, "could not see") {
@@ -66,9 +69,9 @@ func TestParityTheNextRunHasAllItNeeds(t *testing.T) {
 	}
 }
 
-// TestParityCIAfterAKillAsksAboutWhatCameBack: ci is killed, the folder is emptied and a file changes. What comes back counts as a used
-// folder: no verdict about the old files. Until its cleanup is done it comes back each time. Only the Go CLI has ci.
-func TestParityCIAfterAKillAsksAboutWhatCameBack(t *testing.T) {
+// TestParityPlainCIAfterAKillNamesTheCleanup: ci is killed and the folder is emptied. New attempts are ordered; what the killed one owes is named until its
+// printed command did it. Only the Go CLI has ci.
+func TestParityPlainCIAfterAKillNamesTheCleanup(t *testing.T) {
 	dir := printedTrial(t, `echo x >> HERE/starts; echo $$ > HERE/worker.pid; [ -e HERE/quick ] || exec sleep 300`, "true", "echo x >> HERE/cleaned", "")
 	ci := []string{"ci", "trial.toml", "--output", "own", "--no-synthesis", "--skip-doctor"}
 	worker := killedCommand(t, dir, append(ajxArgv("go"), ci...)...)
@@ -77,25 +80,21 @@ func TestParityCIAfterAKillAsksAboutWhatCameBack(t *testing.T) {
 		t.Fatal("the worker runs on")
 	}
 	put(t, dir+"quick", "")
-	put(t, dir+"fixture/a.txt", "another commit\n")
-	said := ""
-	for i, want := range []struct {
-		code, starts int
-		says         string
-	}{{2, 1, "ajx put them back; nothing was started. First: a-r1: its cleanup is not confirmed"}, {2, 1, "First: a-r1"}, {0, 2, "decision passed"}} {
-		if i == 2 {
-			typed(t, "go", dir, regexp.MustCompile("`(ajx run [^`]+)`").FindStringSubmatch(said)[1])
-			if readFile(dir+"cleaned") != "x\n" {
-				t.Fatal("the printed command did not clean up:", said)
-			}
-		}
+	for i := range 3 {
 		if err := os.RemoveAll(dir + "own"); err != nil {
 			t.Fatal(err)
 		}
 		r := runCLI(t, "go", dir, ci...)
-		said = r.stdout + r.stderr
-		if n := strings.Count(readFile(dir+"starts"), "x"); r.code != want.code || n != want.starts || !strings.Contains(said, want.says) {
+		said := r.stdout + r.stderr
+		owed := regexp.MustCompile("its cleanup is not confirmed: .*`(ajx run [^`]+)`").FindStringSubmatch(said)
+		if n := strings.Count(readFile(dir+"starts"), "x"); r.code != 0 || n != i+2 || (owed != nil) != (i < 2) {
 			t.Fatalf("%d: exit %d, %d workers\n%s", i, r.code, n, said)
+		}
+		if i == 1 {
+			before := readFile(dir + "cleaned")
+			if out := typed(t, "go", dir, owed[1]); readFile(dir+"cleaned") != before+"x\n" {
+				t.Fatal("the printed command did not clean up:", out)
+			}
 		}
 	}
 }
@@ -111,7 +110,12 @@ func TestParityACleanupAloneEndsTheWorkerThatWasLeft(t *testing.T) {
 			t.Fatal(err)
 		}
 		other := map[string]string{"py": "go", "go": "py"}[first]
-		r := runCLI(t, other, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,release,archive")
+		asks := runCLI(t, other, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,release,archive")
+		command := regexp.MustCompile("If you do not need that: its cleanup is not confirmed: .*`(ajx run [^`]+)`. Until then").FindStringSubmatch(asks.stdout + asks.stderr)
+		if asks.code != 2 || command == nil {
+			t.Fatal(asks.stdout, asks.stderr)
+		}
+		r := runCLI(t, other, dir, strings.Fields(command[1])[1:]...)
 		if !ended(worker) || readFile(dir+"cleaned") != "x\n" || strings.Contains(r.stdout, "no launch record") {
 			t.Fatalf("%s: exit %d\n%s%s", other, r.code, r.stdout, r.stderr)
 		}
@@ -134,7 +138,7 @@ func TestParityACleanupThatFailsIsNotForgotten(t *testing.T) {
 				put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"fresh"`, 1))
 				owed := func(which string) string {
 					t.Helper()
-					found := regexp.MustCompile("a-r1 in " + regexp.QuoteMeta(dir) + "own: its cleanup is not confirmed: .*`(ajx run [^`]+)`").FindStringSubmatch(runCLI(t, which, dir, "status", "trial.toml").stdout)
+					found := regexp.MustCompile("a-r1 (?:in " + regexp.QuoteMeta(dir) + "own|of [^,]+, which is not in `" + regexp.QuoteMeta(dir) + "own` any more): its cleanup is not confirmed: .*`(ajx run [^`]+)`").FindStringSubmatch(runCLI(t, which, dir, "status", "trial.toml").stdout)
 					if found == nil {
 						return ""
 					}
@@ -212,34 +216,33 @@ func TestParityARefusalForgetsNothing(t *testing.T) {
 					if readFile(dir+"cleaned") != "" {
 						t.Fatal("it was cleaned up, so nothing is owed")
 					}
-					plans, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/reports/matrix-plan.json")
+					plans, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/apart/*/matrix-plan.json")
 					at := slices.IndexFunc(plans, func(plan string) bool { return strings.Contains(readFile(plan), dir) })
 					if at < 0 || strings.Contains(readFile(filepath.Dir(plans[at])+"/runs/a-r1/state.json"), `"running"`) {
 						t.Fatal("the copy is gone, or says that the worker still runs: then the copies of finished attempts would stay too")
 					}
-					workers := 1
+					workers := 2 // ajx has ended, so the folder is the person's
 					if then == "deleted" {
 						if err := os.RemoveAll(dir + "own"); err != nil {
 							t.Fatal(err)
 						}
 					} else {
-						workers = 2
 						put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"fresh"`, 1))
 					}
 					r := runCLIEnv(t, other, dir, []string{db}, run...)
 					said := r.stdout + r.stderr
-					owed := strings.Contains(said, "a-r1 in "+dir+"own: its cleanup is not confirmed") || strings.Contains(said, "a-r1: its checks and its cleanup were not run")
-					if n := strings.Count(readFile(dir+"starts"), "x"); n != workers || !owed && !(how == "stopped" && then == "deleted" && readFile(dir+"cleaned") == "x\n") {
+					owed := strings.Contains(said, "a-r1 in "+dir+"own: its cleanup is not confirmed") || strings.Contains(said, "The attempt a-r1 of ") && strings.Contains(said, "its cleanup is not confirmed")
+					if n := strings.Count(readFile(dir+"starts"), "x"); n != workers || !owed {
 						t.Fatalf("exit %d, %d workers\n%s", r.code, n, said)
 					}
-					if how == "asks" && then == "deleted" {
-						typed(t, other, dir, "export "+db+"; ajx run "+dir+"trial.toml --runs a-r1 --stages teardown,release,archive --cleaned-by-hand")
-						if err := os.RemoveAll(dir + "own"); err != nil {
-							t.Fatal(err)
-						}
-						if r := runCLIEnv(t, other, dir, []string{db}, run...); strings.Count(readFile(dir+"starts"), "x") != 2 || strings.Contains(r.stdout, "not confirmed") {
-							t.Fatalf("closed: exit %d\n%s%s", r.code, r.stdout, r.stderr)
-						}
+					command := regexp.MustCompile("its cleanup is not confirmed: .*`(ajx run [^`]+)`").FindStringSubmatch(said)
+					if command == nil {
+						t.Fatal(said)
+					}
+					before := readFile(dir + "cleaned")
+					typed(t, other, dir, "export SHOP_DB=test; "+command[1])
+					if r := runCLIEnv(t, first, dir, []string{db}, "status", "trial.toml"); readFile(dir+"cleaned") != before+"x\n" || strings.Contains(r.stdout, "not confirmed") {
+						t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 					}
 				})
 			}

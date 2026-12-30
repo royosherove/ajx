@@ -1479,6 +1479,8 @@ def _run(args):
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
+        if dead := specmod.dead_link(args.output):
+            raise specmod.SpecError(dead)
         project_files.question(args.output)
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "

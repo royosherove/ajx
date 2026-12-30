@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -55,11 +54,12 @@ var aCopy = regexp.MustCompile("`(ajx put-back [^`]+/reports[^`]*)`")
 // asked: a command starts nothing, ends with 2 and prints the way back.
 func asked(t *testing.T, which, dir string, args ...string) (putBack string) {
 	t.Helper()
-	before := starts(dir)
+	before := strings.Count(readFile(dir+"starts")+readFile(notes(dir)+"starts"), "x")
 	r := runCLI(t, which, dir, args...)
+	after := strings.Count(readFile(dir+"starts")+readFile(notes(dir)+"starts"), "x")
 	found := aCopy.FindStringSubmatch(r.stdout + r.stderr)
-	if r.code != 2 || starts(dir) != before || found == nil {
-		t.Fatalf("%s %v: exit %d, %d workers\n%s%s", which, args, r.code, starts(dir)-before, r.stdout, r.stderr)
+	if r.code != 2 || after != before || found == nil {
+		t.Fatalf("%s %v: exit %d, %d workers\n%s%s", which, args, r.code, after-before, r.stdout, r.stderr)
 	}
 	return found[1]
 }
@@ -291,24 +291,33 @@ func TestParityOldAttemptsAreNeverOfTodaysFiles(t *testing.T) {
 	})
 }
 
-// TestParityEmptyFoldersAreNoAttempt: a branch switch takes the files of an attempt and leaves its folders.
+// TestParityEmptyFoldersAreNoAttempt: a branch switch takes the files of an attempt and leaves its folders, or `rm -rf runs/NAME-r2/*` leaves a file
+// of the desktop. A link is no such thing.
 func TestParityEmptyFoldersAreNoAttempt(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
-		dir := copiesTrial(t)
-		if r := runCLI(t, first, dir, runTrial...); !passed(r) {
-			t.Fatal(r.stdout, r.stderr)
-		}
-		if out, err := exec.Command("find", filepath.Join(dir, "own/runs/a-r2"), "-not", "-type", "d", "-delete").CombinedOutput(); err != nil {
-			t.Fatal(string(out))
-		}
-		if err := os.MkdirAll(dir+"own/runs/a-r2/workspace/src", 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if r := runCLI(t, other, dir, "status", "trial.toml"); r.code == 2 {
-			t.Fatal(r.stdout, r.stderr)
-		}
-		if r := runCLI(t, first, dir, runTrial...); !passed(r) || starts(dir) != 3 {
-			t.Fatal(r.code, starts(dir), r.stdout, r.stderr)
+		for how, does := range map[string]string{"branch": "find own/runs/a-r2 ! -type d -delete; mkdir -p own/runs/a-r2/extract.reporter/config",
+			"desktop": "rm -rf own/runs/a-r2/*; touch own/runs/a-r2/.DS_Store", "link": "rm -rf own/runs/a-r2/*; ln -s ../../../fixture own/runs/a-r2/.DS_Store"} {
+			t.Run(how, func(t *testing.T) {
+				dir := copiesTrial(t)
+				if r := runCLI(t, first, dir, runTrial...); !passed(r) {
+					t.Fatal(r.stdout, r.stderr)
+				}
+				typed(t, first, dir, does)
+				if how == "link" {
+					if r := runCLI(t, other, dir, runTrial...); r.code != 2 || starts(dir) != 2 {
+						t.Fatal(r.code, starts(dir), r.stdout, r.stderr)
+					}
+					return
+				}
+				for _, args := range [][]string{{"status", "trial.toml"}, {"doctor", "trial.toml"}} {
+					if r := runCLI(t, other, dir, args...); r.code == 2 || strings.Contains(r.stdout+r.stderr, "a-r2/state.json") {
+						t.Fatal(args, r.stdout, r.stderr)
+					}
+				}
+				if r := runCLI(t, first, dir, runTrial...); !passed(r) || starts(dir) != 3 {
+					t.Fatal(r.code, starts(dir), r.stdout, r.stderr)
+				}
+			})
 		}
 	})
 }

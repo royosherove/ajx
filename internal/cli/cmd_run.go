@@ -158,7 +158,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if len(splitList(ns.Str("runs"))) == 0 {
 			return 2, spec.Errorf("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
 		}
-		if err := runner.Question(output, false); err != nil {
+		if dead := spec.DeadLink(output); dead != "" {
+			return 2, spec.Errorf("%s", dead)
+		} else if err := runner.Question(output, false); err != nil {
 			return 2, err
 		}
 		if output == "" || len(util.GlobIn(output, "runs/*/state.json")) == 0 {

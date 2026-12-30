@@ -730,6 +730,8 @@ def _owed_elsewhere(spec):
     trial, said = str(spec.get("path") or ""), []
     for out in killed_elsewhere(trial, spec["trial"]["output_dir"]):
         said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
+        store = kept_reports.place(out)   # those in question there
+        said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
         said += apart_parts(out)
     return said
 
@@ -843,9 +845,9 @@ def stopped_says(spec, runs, log):
     """The summary that would tell what changed does not come."""
     from . import runner   # it imports this module
     said = lines(spec, ((run.run_id, run.state, False) for run in runs))
-    said += [line(part) for part in _asks(spec["trial"]["output_dir"])] if runner.at_work(spec["trial"]["output_dir"]) else []
-    for line in said:
-        log(line)
+    said += [line(one) for one in _asks(spec["trial"]["output_dir"])] if runner.at_work(spec["trial"]["output_dir"]) else []
+    for text in said:
+        log(text)
     if said:
         gone = "" if os.path.exists(spec["path"]) else f" {spec['path']} is gone too: `ajx run` goes on only when it is back."
         log(f"`ajx status {shlex.quote(str(spec['trial']['output_dir']))}` says this again.{gone}")

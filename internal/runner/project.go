@@ -324,8 +324,10 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 // KilledElsewhere are the other output folders of this trial in which an ajx was killed: nobody may go back to them.
 func KilledElsewhere(trial, here string) []string {
 	return slices.DeleteFunc(spec.KilledIn(), func(out string) bool {
-		plan := util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")
-		return out == here || trial == "" || util.S(plan["trial_file"]) != trial || LockError(out) != nil
+		store := filepath.Dir(spec.KeptFor(out).Reports())
+		return out == here || trial == "" || LockError(out) != nil || !slices.ContainsFunc(append(util.GlobIn(store, "apart/*/matrix-plan.json"), store+"/reports/matrix-plan.json"), func(plan string) bool {
+			return util.S(util.ReadMap(plan)["trial_file"]) == trial
+		})
 	})
 }
 
@@ -370,10 +372,16 @@ func owesIn(dir string) bool {
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
-		for _, id := range AttemptsOf(out) {
-			if owed := cleanupOwed(trial, out, id); owed != "" {
+		tell := func(id, folder string) {
+			if owed := cleanupOwed(trial, folder, id); owed != "" {
 				parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true))
 			}
+		}
+		for _, id := range AttemptsOf(out) {
+			tell(id, out)
+		}
+		for _, id := range spec.ReportsLeft(out) { // in question there
+			tell(id, spec.KeptFor(out).Reports())
 		}
 		parts = append(parts, ApartParts(out)...)
 	}

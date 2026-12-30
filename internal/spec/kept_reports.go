@@ -180,8 +180,8 @@ func reportsMiss(copied, there string) bool {
 // Missing are the names in the copy that are not there.
 func Missing(copied, there string) (names []string) {
 	_ = filepath.WalkDir(copied, func(path string, _ fs.DirEntry, err error) error {
-		if err == nil && !lexistsThere(there+path[len(copied):]) {
-			names = append(names, strings.TrimPrefix(path[len(copied):], "/"))
+		if err == nil && path != copied && !lexistsThere(there+path[len(copied):]) {
+			names = append(names, path[len(copied)+1:])
 		}
 		return nil
 	})

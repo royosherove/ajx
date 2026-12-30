@@ -129,12 +129,15 @@ STAGES = "prepare execute verify teardown normalize narrate release extract meas
 
 def nothing_began(folder):
     """The folder of an attempt holds nothing that only a started one has. ajx makes the folders of all attempts first, and its .gitignore can stand in
-    one before the first stage, or alone after `rm -rf runs/a-r1/*`. A branch switch leaves empty folders."""
+    one before the first stage, or alone after `rm -rf runs/a-r1/*`. A branch switch leaves empty folders, and a desktop its own files."""
+    from .project_files import QUIET   # it imports this module
+
     def unread(exc):
         if not isinstance(exc, FileNotFoundError):
             raise exc
-    return not any(file != ".gitignore" or at != str(folder) for at, folders, files in os.walk(folder, onerror=unread)
-                   for file in files + [one for one in folders if os.path.islink(f"{at}/{one}")])
+    folder = str(folder)
+    return not any(os.path.islink(path) or not os.path.isdir(path) and (file != ".gitignore" and not QUIET.search(path[len(folder) + 1:]) or not os.path.isfile(path))
+                   for at, folders, files in os.walk(folder, onerror=unread) for file in folders + files for path in (f"{at}/{file}",))
 
 
 def attempt_in(folder):
