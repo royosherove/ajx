@@ -329,20 +329,44 @@ func TestParityBrandedHelp(t *testing.T) {
 	}
 }
 
+// withoutCI takes `ajx ci` out of init's next-step line: only the native CLI has it.
+func withoutCI(text string) string {
+	return regexp.MustCompile(` \(ajx ci '[^']*' for acceptance checks\)`).ReplaceAllString(text, "")
+}
+
+// A check that a template wrote is still to be made stricter: both say so of a trial that is kept.
+func TestParityInitKeptTemplate(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "trial")
+	if r := runCLI(t, "go", base, "init", dir, "--product", "example", "--template", "cli-quickstart"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	for _, step := range []string{"describe", "stricter"} {
+		rp, rg := runCLI(t, "py", base, "init", dir, "--product", "example"), runCLI(t, "go", base, "init", dir, "--product", "example")
+		if !strings.Contains(rg.stdout, step) {
+			t.Fatalf("no %q: %s", step, rg.stdout)
+		}
+		rg.stdout = withoutCI(rg.stdout)
+		same(t, "init of a kept template", rp, rg, marks("DIR", dir))
+		if err := os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("Install example.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestParityInit(t *testing.T) {
 	for _, harness := range []string{"claude-code", "codex", "kiro-cli", "copilot-cli"} {
 		base := t.TempDir()
 		py, gov := filepath.Join(base, "py", "My Trial"), filepath.Join(base, "go", "My Trial")
 		rp := runCLI(t, "py", base, "init", py, "--product", "example", "--harness", harness)
 		rg := runCLI(t, "go", base, "init", gov, "--product", "example", "--harness", harness)
-		// Only the native CLI has `ajx ci`: take it out of its next-step line.
-		// The written scaffold and all other output must match.
+		// The written scaffold and all output but the part about `ajx ci` must match.
 		for _, command := range []string{"ajx validate '", "ajx doctor '", "ajx run '", "ajx ci '"} {
 			if !strings.Contains(rg.stdout, command) {
 				t.Fatalf("native headless guidance lacks %q: %s", command, rg.stdout)
 			}
 		}
-		rg.stdout = regexp.MustCompile(` \(ajx ci '[^']*' for acceptance checks\)`).ReplaceAllString(rg.stdout, "")
+		rg.stdout = withoutCI(rg.stdout)
 		same(t, "init "+harness, rp, rg, marks("DIR", py, gov))
 		for _, f := range []string{"trial.toml", "task-prompt.md"} {
 			a, _ := os.ReadFile(filepath.Join(py, f))

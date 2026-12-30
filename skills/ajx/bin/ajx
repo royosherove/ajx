@@ -203,21 +203,28 @@ def cmd_init(args):
     return 0
 
 
+# The mark of a check that is still to be made stricter: `ajx init --template` of the native CLI writes it.
+CHECK_BLANK = ("# <Make this check stricter: it must pass only when the outcome is real, "
+               "for example grep for text the result must hold.>")
+
+
 def _missing(raw, trial, prompt):
     """What the person still has to write before the trial can run, in the words of the native CLI. The files
     can be older ones that were kept."""
     missing = []
     named = raw.get("task", {}).get("prompt_file")
     if isinstance(named, str) and named:
-        prompt = trial.parent / named
+        prompt = trial.resolve().parent / named
     try:
-        text = prompt.read_text(encoding="utf-8") if prompt.is_file() else ""   # reading a pipe never ends
+        text = prompt.read_bytes().decode("utf-8") if prompt.is_file() else ""   # reading a pipe never ends
     except (OSError, ValueError):
         text = ""
     if not text.strip() or _holds_placeholder(text):
         missing.append(f"describe the task in {prompt}")
     if not raw.get("verify"):
         missing.append(f"add a [[verify]] check of the requested outcome to {trial}")
+    elif CHECK_BLANK in (line.strip() for line in trial.read_text(encoding="utf-8").split("\n")):
+        missing.append(f"make the marked [[verify]] check in {trial} stricter")
     return missing
 
 

@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import tempfile
@@ -60,6 +61,34 @@ class OnboardingTest(unittest.TestCase):
             with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
                 fh.write('\n[[verify]]\nname = "there"\nrun = "test -f done"\n')
             self.assertIn("Next: Validate with ", next_line())   # both files are kept
+            with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
+                fh.write(f"  {cli.CHECK_BLANK}\n")   # as a template of the native CLI
+            self.assertIn(f"Next: make the marked [[verify]] check in {trial / 'trial.toml'} stricter. ", next_line())
+
+    def test_init_next_line_reads_the_prompt_that_a_kept_trial_names(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial, shared = Path(tmp).resolve() / "trial", Path(tmp).resolve() / "shared"
+            trial.mkdir()
+            shared.mkdir()
+            (trial / "trial.toml").symlink_to(shared / "trial.toml")
+            own = shared / "own.md"
+
+            def told(name='"own.md"'):
+                (shared / "trial.toml").write_text(f'[task]\nprompt_file = {name}\n[[verify]]\nrun = "test -f done"\n', encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["init", str(trial), "--product", "demo", "--task", "Install demo."]), 0)
+                return next(line for line in output.getvalue().splitlines() if line.startswith("Next: ")).split(" Validate ")[0]
+            self.assertEqual(told(), f"Next: describe the task in {own}.")   # it is not there
+            for text, missing in ((b" \n", True), (b"\xff", True), (cli.PROMPT_TEMPLATE.encode(), True), (b"Do it.", False)):
+                with self.subTest(text=text):
+                    own.write_bytes(text)
+                    self.assertEqual(told(), f"Next: describe the task in {own}." if missing else "Next:")
+            own.unlink()
+            os.mkfifo(own)
+            self.assertEqual(told(), f"Next: describe the task in {own}.")
+            self.assertEqual(told("5"), "Next:")   # no name: the file that init wrote
 
     def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
         import shlex
