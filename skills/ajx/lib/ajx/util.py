@@ -310,6 +310,12 @@ def page_marked(path):
         return False
 
 
+_DATA = "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
+_MADE_FROM = {**dict.fromkeys(("digest.md", "digest.narrator.md"), "execute.raw.jsonl and verify.json"),
+              **dict.fromkeys(("journey.md", "narrate.prompt.md", "extract.prompt.md"), "digest.md, digest.narrator.md and journey.md"),
+              **dict.fromkeys(("matrix.md", "index.html"), "the files in runs/")}
+
+
 def keep_page(path, why):
     """Moves a page to <name>.earlier<ext> beside it, never over one that is there, and says so."""
     path = Path(path)
@@ -322,7 +328,8 @@ def keep_page(path, why):
     except OSError as exc:
         raise OSError(f"{path} {why}. It was not replaced, because that version could not be kept: {exc}") from exc
     try:
-        print(f"{path} {why}. That version is kept as {kept.name}", file=sys.stderr or io.StringIO())
+        print(f"{path} {why}. That version is kept as {kept.name}. The new page is made from {_MADE_FROM.get(path.name, _DATA)}: what you took "
+              "out of the old one can be in it again. Clean those first, then type this again", file=sys.stderr or io.StringIO())
     except OSError:
         pass  # nobody reads the notes; the kept file is there all the same
 

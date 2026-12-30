@@ -13,6 +13,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
+from ..taken_out import STREAM_WAS_CHANGED, InStream, stream_changed
 from .own_address import key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
@@ -277,9 +278,12 @@ class ClaudeCode(Harness):
         sid = self.stage_state(ctx, stage).get("session_id")
         out = empty_telemetry(session_id=sid, timestamp_source="transcript event timestamps (harness clock)")
         stream_tool_ids, results = set(), []
+        printed = InStream() if stream_changed(raw, (ctx.get("state") or {}).get("pages")) else None
         for _, ev, _ in stream_records(raw):
             if not ev:
                 continue
+            if printed:
+                printed.add(ev)
             if ev.get("type") == "system" and ev.get("subtype") == "init":
                 skills = ev.get("skills")
                 commands = ev.get("slash_commands")
@@ -356,7 +360,7 @@ class ClaudeCode(Harness):
                     order.append(mid)
                 messages[mid]["output_tokens"] = int((msg.get("usage") or {}).get("output_tokens") or 0)
                 for block in msg.get("content") or []:
-                    if not isinstance(block, dict):
+                    if not isinstance(block, dict) or printed and not (block := printed.now(mid, block)):
                         continue
                     if block.get("type") == "tool_use":
                         call = {"kind": "tool", "tool_use_id": block.get("id"), "name": block.get("name"),
@@ -371,12 +375,17 @@ class ClaudeCode(Harness):
                 for block in msg["content"]:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         call = pending.get(block.get("tool_use_id"))
-                        if call:
+                        if printed:
+                            block = printed.now(None, block)
+                        if call and block:
                             content = block.get("content")
                             if isinstance(content, list):
                                 content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
                             call.update(end=ts, is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
                                         output=excerpt(content, 1500))
+        if printed and printed.left_out:
+            out["left_out"] = printed.left_out
+            out["limitations"].append(f"{stage}: {STREAM_WAS_CHANGED}; {printed.left_out} texts that only the agent's own log has were left out")
         out["events"], out["message_ids"] = events, order
         out["usage"] = [{"id": m, "at": messages[m]["at"], "output_tokens": messages[m]["output_tokens"]}
                         for m in order]

@@ -1454,6 +1454,29 @@ func RefreshOutcome(runDir string) (err error) {
 	return nil
 }
 
+// AsOnDisk names the pages of a run that are not as ajx wrote them, and what they do not say for that reason: an export copies them all as
+// they are. "": none.
+func AsOnDisk(runDir, changed string) string {
+	var names []string
+	for _, name := range []string{"report.html", "pretty-journey.html", "asks.md"} {
+		if edited, _ := util.EditedPage(filepath.Join(runDir, name)); edited || !util.PageMarked(filepath.Join(runDir, name)) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	said := strings.Join(names, ", ") + ": changed after ajx wrote it, or written by an older ajx. So the pages were copied as they are in " + runDir + ", and not made anew"
+	run := util.ReadMap(filepath.Join(runDir, "run.json"))
+	if util.S(run["changed_since_this_run"]) != changed {
+		said += ". They do not say what changed in the trial since"
+	}
+	if refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
+		said += ". They can show an older verdict: it is " + pyfmt.Str(run["task_outcome_verified"]) + " now"
+	}
+	return said
+}
+
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
 // changedSince names files that changed after the run (spec.InputList).

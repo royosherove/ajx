@@ -21,7 +21,7 @@ from . import __version__, envcheck, evidence, given, inputfiles, kept_reports, 
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, keep_page, write_json,
+from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, edited_page, keep_page, page_marked, write_json,
                    write_page, write_text)
 
 page = report_ui.page
@@ -782,6 +782,29 @@ def refresh_outcome(run_dir):
                            f"rendered again: {exc}") from exc
 
 
+def as_on_disk(run_dir, changed):
+    """Which pages of a run are not as ajx wrote them, and what they do not say for that reason: an export copies them all as they are. "": none."""
+    names = [name for name in ("report.html", "pretty-journey.html", "asks.md")
+             if edited_page(run_dir / name)[0] or not page_marked(run_dir / name)]
+    if not names:
+        return ""
+    said = (f"{', '.join(names)}: changed after ajx wrote it, or written by an older ajx. So the pages were copied as they are in {run_dir}, "
+            "and not made anew")
+    records = []
+    for name in ("run.json", "verify.json", "state.json"):
+        try:
+            found = read_json(run_dir / name, {})
+        except (OSError, ValueError):
+            found = {}   # a file that cannot be read is named by its own reader
+        records.append(found if isinstance(found, dict) else {})
+    run = records[0]
+    if (run.get("changed_since_this_run") or "") != changed:
+        said += ". They do not say what changed in the trial since"
+    if _refresh_verdict(*records):
+        said += f". They can show an older verdict: it is {run.get('task_outcome_verified')} now"
+    return said
+
+
 class RefreshError(Exception):
     """The pages of a run still show another verdict than its checks."""
 
@@ -828,7 +851,7 @@ def run_report(run_dir, changed_since=""):
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
-    digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
+    digest = digest_path.read_bytes().decode("utf-8") if digest_path.exists() else ""   # with the line ends that an editor gave it
     fresh, pages = evidence.with_verification(digest, verify, state), state.get("pages") or {}
     if fresh != digest and not run.get("example"):
         digest = fresh

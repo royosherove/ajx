@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/reporter"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -79,6 +81,32 @@ func (h *narrationFailureHarness) Normalize(*plugin.Ctx, string, []string) (M, e
 	return h.tel, nil
 }
 
+// The session of the agent still has what a person took out of the recorded output: it is not asked, and the reporter gets the digest.
+func TestTheWorkerTellsNothingWhenItsOutputWasChanged(t *testing.T) {
+	saved := reporter.Call
+	var sent string
+	reporter.Call = func(_ context.Context, _ M, _, _, prompt string, _ M) (M, error) {
+		sent = prompt
+		return M{"text": "# Journey: synthetic reconstruction", "proc": M{"exit_code": 0}}, nil
+	}
+	defer func() { reporter.Call = saved }()
+	r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+	r.Harness = &narrationFailureHarness{fakeHarness: fakeHarness{BaseHarness: plugin.BaseHarness{CanResume: true}}, failure: runtimeErr("it was asked")}
+	r.State["execute"], r.State["pages"] = M{"session_id": "synthetic-session"}, M{"execute.raw.jsonl": spec.PageSums("")}
+	for name, text := range map[string]string{"telemetry.execute.json": "{}", "digest.md": "Synthetic evidence.", "execute.raw.jsonl": "changed"} {
+		if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(r.mark("execute", "done", nil), r.stageNarrate()); err != nil {
+		t.Fatal(err)
+	}
+	failure := util.MapOr(r.State["narration_failure"])
+	if failure["category"] != "session_unavailable" || !strings.Contains(util.S(failure["message"]), util.StreamWasChanged) || !strings.Contains(sent, "Synthetic evidence.") {
+		t.Fatal(failure, sent)
+	}
+}
+
 func TestNarrationFailureSurvivesReconstruction(t *testing.T) {
 	saved := reporter.Call
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
@@ -110,6 +138,7 @@ func TestNarrationFailureSurvivesReconstruction(t *testing.T) {
 				failure:     tc.failure, tel: tc.tel,
 			}
 			r.State["execute"] = M{}
+			r.State["pages"] = M{"execute.raw.jsonl": spec.PageSums("")} // nothing was recorded, and nobody changed that
 			if tc.session {
 				r.State["execute"] = M{"session_id": "synthetic-session"}
 			}

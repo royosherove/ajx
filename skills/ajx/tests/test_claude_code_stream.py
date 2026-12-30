@@ -3,6 +3,7 @@
 Every stream and transcript here is synthetic; nothing launches a real `claude`."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,8 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 from ajx import plugins  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
+from ajx.taken_out import stream_changed  # noqa: E402
+from ajx.util import parse_ts, sha256_bytes  # noqa: E402
 
 FIX = HERE / "fixtures"
 SID = "00000000-0000-4000-8000-000000000011"
@@ -43,6 +46,8 @@ def _write_raw(path, events, trailing=None):
     lines = [json.dumps({"at": f"2026-01-01T00:00:{i:02d}.000Z", "line": json.dumps(ev)})
              for i, ev in enumerate(events)]
     Path(path).write_text("\n".join(lines) + "\n" + (trailing or ""), encoding="utf-8")
+    at = parse_ts(f"2026-01-01T00:00:{max(len(events) - 1, 0):02d}.000Z").timestamp()
+    os.utime(path, (at, at))   # as ajx leaves it
 
 
 def _write_transcript(tmp, rows, sid=SID):
@@ -184,6 +189,41 @@ class MultiResultNormalizeTest(unittest.TestCase):
         self.assertIn("summed from non-cumulative segments", notes[0])
         self.assertIn("total_cost_usd and modelUsage costUSD decreased between segments", notes[0])
         self.assertNotIn("cumulative session total", notes[0])
+
+    def test_the_agents_own_log_gives_only_what_the_recorded_output_still_has(self):
+        # fault H1009: a secret that a person took out of the recorded output came back from the agent's own log
+        secret = "blue-otter-made-up"
+        rows = [_init(), _assistant("m1", _text(f"I look for {secret}"), "2026-01-01T00:00:01Z", 1),
+                _assistant("m2", _tool_use("t1", f"echo {secret}"), "2026-01-01T00:00:02Z", 1),
+                _tool_result("t1", "2026-01-01T00:00:03Z", secret), _assistant("m3", _text("done"), "2026-01-01T00:00:04Z", 1)]
+        for change, left, want in (
+                (None, 0, ["I look for S", "Bash echo S S", "done"]),
+                (lambda text: text.replace(secret, "gone"), 3, ["I look for gone", "Bash echo gone gone", "done"]),
+                (lambda text: "".join(text.splitlines(True)[::2]), 2, ["Bash echo S ", "done"]),
+                (lambda text: "", 4, [])):
+            with self.subTest(left=left), tempfile.TemporaryDirectory() as tmp:
+                ctx = _execute_ctx(tmp)
+                raw = ctx["run_dir"] / "execute.raw.jsonl"
+                _write_raw(raw, rows)
+                _write_transcript(tmp, rows[1:])
+                if change:
+                    raw.write_text(change(raw.read_text()))
+                tel = plugins.get("harness", "claude-code")().normalize(ctx, "execute")
+                got = [ev["text"] if ev["kind"] == "text" else f"{ev['name']} {ev['input_raw']['command']} {ev['output']}" for ev in tel["events"]]
+                self.assertEqual(([text.replace(secret, "S") for text in got], tel.get("left_out", 0)), (want, left))
+
+    def test_a_recorded_output_is_known_as_ajx_left_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "execute.raw.jsonl"
+
+            def noted(data):
+                return {raw.name: [sha256_bytes(data)]}
+            self.assertEqual((stream_changed(raw, None), stream_changed(raw, noted(b""))), (True, False))   # a plugin recorded nothing
+            _write_raw(raw, [_init()], trailing='{"at": "2026-')   # a kill cut the last line
+            data = raw.read_bytes()
+            self.assertEqual((stream_changed(raw, None), stream_changed(raw, noted(data))), (False, False))
+            raw.write_bytes(data)   # later than its last line
+            self.assertEqual([stream_changed(raw, pages) for pages in (None, noted(data), noted(b"another"))], [True, False, True])
 
     def test_single_result_session_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
