@@ -43,6 +43,24 @@ class OnboardingTest(unittest.TestCase):
         for command in ("ajx validate ", "ajx doctor ", "ajx console ", "ajx run "):
             self.assertEqual(lines[0].count(command), 1, lines[0])
 
+    def test_init_next_line_names_only_what_is_missing_by_full_path(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "trial"
+
+            def next_line(*args):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["init", str(trial), "--product", "demo", *args]), 0)
+                return next(line for line in output.getvalue().splitlines() if line.startswith("Next: "))
+            task = f"describe the task in {trial / 'task-prompt.md'}"
+            check = f"add a [[verify]] check of the requested outcome to {trial / 'trial.toml'}"
+            self.assertIn(f"Next: {task} and {check}. Validate with ", next_line())
+            self.assertIn(f"Next: {check}. Validate with ", next_line("--force", "--task", "Install demo."))
+            with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[[verify]]\nname = "there"\nrun = "test -f done"\n')
+            self.assertIn("Next: Validate with ", next_line())   # both files are kept
+
     def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
         import shlex
         import tempfile

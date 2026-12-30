@@ -335,30 +335,14 @@ func TestParityInit(t *testing.T) {
 		py, gov := filepath.Join(base, "py", "My Trial"), filepath.Join(base, "go", "My Trial")
 		rp := runCLI(t, "py", base, "init", py, "--product", "example", "--harness", harness)
 		rg := runCLI(t, "go", base, "init", gov, "--product", "example", "--harness", harness)
-		// Native init adds headless guidance. Check that contract explicitly;
-		// the written scaffold and all remaining output must still match.
+		// Only the native CLI has `ajx ci`: take it out of its next-step line.
+		// The written scaffold and all other output must match.
 		for _, command := range []string{"ajx validate '", "ajx doctor '", "ajx run '", "ajx ci '"} {
 			if !strings.Contains(rg.stdout, command) {
 				t.Fatalf("native headless guidance lacks %q: %s", command, rg.stdout)
 			}
 		}
-		withoutNext := func(text string) string {
-			lines := strings.Split(text, "\n")
-			out := []string{}
-			found := 0
-			for _, line := range lines {
-				if strings.HasPrefix(line, "Next: ") {
-					found++
-				} else {
-					out = append(out, line)
-				}
-			}
-			if found != 1 {
-				t.Fatalf("expected one next-step explanation, got %d", found)
-			}
-			return strings.Join(out, "\n")
-		}
-		rp.stdout, rg.stdout = withoutNext(rp.stdout), withoutNext(rg.stdout)
+		rg.stdout = regexp.MustCompile(` \(ajx ci '[^']*' for acceptance checks\)`).ReplaceAllString(rg.stdout, "")
 		same(t, "init "+harness, rp, rg, marks("DIR", py, gov))
 		for _, f := range []string{"trial.toml", "task-prompt.md"} {
 			a, _ := os.ReadFile(filepath.Join(py, f))
