@@ -3,6 +3,7 @@ package parity
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -462,6 +463,81 @@ func TestParityARefusedRunAgainLeavesTheTrial(t *testing.T) {
 		r = runCLI(t, other, away, "console", "again", "trial.toml", "--same-folder", "--plan", plan[1], "--quote", "again", "--accept-warnings")
 		if r.code == 0 || !strings.Contains(r.stdout+r.stderr, "do what it says of a-r1") || readFile(away+"trial.toml") != trial {
 			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityOwnFilesComeBackIntoARenamedProject: a worker deleted them in the project itself, and ajx was killed before it looked.
+func TestParityOwnFilesComeBackIntoARenamedProject(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		put(t, dir+"trial.toml", strings.NewReplacer(dir+"ws", notes(dir)+"ws", "cp "+notes(dir)+"good good", "[ $(wc -l < "+notes(dir)+"starts) -lt 2 ] || rm -rf "+dir+"fixture/.env "+dir+"fixture/sub; cp "+notes(dir)+"good good").Replace(readFile(dir+"trial.toml")))
+		put(t, dir+"fixture/.env", "K=1\n")
+		put(t, dir+"fixture/sub/b", "b\n")
+		killedAtTheSecond(t, first, dir, runTrial...)
+		if here(dir+"fixture/.env") || here(dir+"fixture/sub") {
+			t.Fatal("nothing was deleted")
+		}
+		moved(t, dir, away)
+		r := runCLI(t, other, away, runTrial...)
+		said := r.stdout + r.stderr
+		if way := regexp.MustCompile("`(ajx status [^`]+)` says how to bring them back").FindStringSubmatch(said); way != nil {
+			said += typed(t, first, away, way[1])
+		}
+		way := regexp.MustCompile("`(ajx put-back [^`]+/runs/[^`]+)`").FindStringSubmatch(said)
+		if way == nil || strings.Contains(said, "has no copy") || strings.Contains(said, "no earlier copy") {
+			t.Fatal(said)
+		}
+		typed(t, first, away, way[1])
+		if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" || here(dir) {
+			t.Fatal(way[1], here(dir))
+		}
+	})
+}
+
+// TestParityAnOlderAttemptFromGitHidesNoNewerOne: the reports are in git, new ones are made, and git brings the older ones back before the rename.
+func TestParityAnOlderAttemptFromGitHidesNoNewerOne(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)
+			cmd.Dir, cmd.Env = dir, env()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatal(args, err, string(out))
+			}
+		}
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), dir+"ws", notes(dir)+"ws", 1))
+		runCLI(t, first, dir, runTrial...)
+		git("init", "-q")
+		git("add", "-f", "-A")
+		git("commit", "-qm", "reports")
+		if err := errors.Join(os.RemoveAll(dir+"own"), os.Remove(notes(dir)+"starts")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1100 * time.Millisecond) // the times in a state have milliseconds, those of git seconds
+		killedAtTheSecond(t, first, dir, runTrial...)
+		git("checkout", "-q", ".")
+		moved(t, dir, away)
+		settleThere(t, other, dir, away)
+	})
+}
+
+// TestParityACopyIsNotAskedWhileTheFirstFolderHasAll: nor is a folder asked about attempts that ajx said count nowhere.
+func TestParityACopyIsNotAskedWhileTheFirstFolderHasAll(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), dir+"ws", notes(dir)+"ws", 1))
+		killedAtTheSecond(t, first, dir, runTrial...)
+		copyTree(t, dir, away)
+		if err := os.RemoveAll(away + "own/runs"); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCLI(t, other, away, runTrial...); r.code == 2 || starts(dir) != 4 {
+			t.Fatal(r.code, starts(dir), r.stdout, r.stderr)
 		}
 	})
 }
