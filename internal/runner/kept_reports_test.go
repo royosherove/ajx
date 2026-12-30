@@ -535,8 +535,7 @@ func TestReportsWithoutACopyAreToldAsLost(t *testing.T) {
 	if _, err := RunMatrix(t.Context(), sp, MatrixOpts{Stages: withArchive, Log: func(string) {}}); err != nil {
 		t.Fatal(err)
 	}
-	says := "a-r1: its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy."
-	if said := k.gone(out); !strings.HasPrefix(said, says) || strings.Contains(said, "No finished cleanup") {
+	if said := k.gone(out); said != "" { // the run said it, once
 		t.Fatal(said)
 	}
 	if _, err := RunMatrix(t.Context(), sp, MatrixOpts{Stages: withArchive, OnlyRuns: []string{"a-r1"}, Log: func(string) {}}); err != nil { // it is made again, and then the person removes it
@@ -669,29 +668,6 @@ func TestAReportFileThatCannotComeBackIsTold(t *testing.T) {
 	k.run(path, false, "render")
 	if k.sh("test -s " + out + "/runs/a-r1/verify.json && test -e " + out + "/runs/a-r1/workspace/s/a"); k.gone(out) != "" {
 		t.Fatal(k.gone(out))
-	}
-}
-
-func TestAnAttemptThatIsNotPlannedAnyMoreIsNoLoss(t *testing.T) {
-	k := newKeptTrial(t)
-	out := k.root + "/trial/ajx-reports/p/t"
-	path := k.trial("[ -e n ] && rm -rf "+out+"/runs/a-r1 state; touch n", 2)
-	k.sh("mkdir -p " + out)
-	k.run2(path)
-	if !strings.HasPrefix(k.gone(out), "a-r1: its reports are gone") {
-		t.Fatal(k.gone(out))
-	}
-	k.sh("sed -i.b 's/^id = \"a\"/id = \"b\"/; s/repetitions = 2/repetitions = 1/' trial/trial.toml")
-	k.run2(path)
-	if k.gone(out) != "" {
-		t.Fatal(k.gone(out))
-	}
-}
-
-// run2 runs a trial of which attempt 1 may be gone then.
-func (k *keptTrial) run2(path string) {
-	if _, err := RunMatrix(k.t.Context(), loadSpec(k.t, path), MatrixOpts{Stages: withArchive, Log: func(string) {}}); err != nil {
-		k.t.Fatal(err)
 	}
 }
 

@@ -68,13 +68,16 @@ func ReportsLeft(out string) (ids []string) {
 	return ids
 }
 
-// OlderBeside are the files beside the attempts in whose place an older one stands since then, or none though the attempts are there.
+// OlderBeside are the files beside the attempts in whose place an older one stands since then, or none.
+// Asked when no attempt is in question any more: what a cleanup needs of them stays until then.
 func OlderBeside(out string) (names []string) {
 	k := KeptFor(out)
-	alone := len(ReportsLeft(out)) == 0
+	if len(ReportsLeft(out)) > 0 {
+		return nil
+	}
 	for _, name := range outFiles[1:] {
 		path, copied := k.out+"/"+name, k.Reports()+"/"+name
-		if lexistsThere(copied) && len(util.GlobIn(k.Reports(), "runs/*")) > 0 && (!lexistsThere(path) && alone || lexistsThere(path) && otherThan(name, path, copied)) && !AnotherTrials(out) {
+		if lexistsThere(copied) && len(util.GlobIn(k.Reports(), "runs/*")) > 0 && (!lexistsThere(path) || otherThan(name, path, copied)) && !AnotherTrials(out) {
 			names = append(names, name)
 		}
 	}

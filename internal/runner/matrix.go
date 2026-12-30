@@ -87,7 +87,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		defer of.Close()
 		for _, id := range AttemptsOf(out) {
-			if owes(from, id) {
+			if owesIn(filepath.Join(from, "runs", id)) {
 				return nil, spec.Errorf("a newer %s stands in `%s`, and its own cleanup is not confirmed. Finish that first: `ajx status %s`", id, from, util.ShellQuote(from))
 			}
 		}
@@ -1033,8 +1033,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		for _, run := range runs {
 			run.outputThere()
 		}
-		if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
-			_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+		for _, id := range util.SortedKeys(lost) {
+			if last && lost[id] == "" {
+				log(fmt.Sprintf("NOTE the reports of %s are gone: something removed them while ajx was at work, and ajx has no copy. The next `ajx run` makes the attempt anew, and that is paid again. What its [[setup]] or its worker had made can still be there: look for that by hand.", id))
+			}
 		}
 	}
 	look(false)

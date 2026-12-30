@@ -359,10 +359,11 @@ func cleanupOwed(trial, out, id string) string {
 
 // owes: the cleanup of this attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then
 // it is no longer to come.
-func owes(out, id string) bool {
-	why, _ := CleanupLeftIn(out, id)
-	path := StateOf(out, id)
-	dir, state := filepath.Dir(path), util.ReadMap(path)
+func owes(out, id string) bool { return owesIn(filepath.Dir(StateOf(out, id))) }
+
+func owesIn(dir string) bool {
+	state := util.ReadMap(filepath.Join(dir, "state.json"))
+	why, _ := LeftCleanup(util.ReadMap(filepath.Join(dir, "state.json")), dir) // it notes in what it gets
 	return why != "" || CopiedAttempt(dir, state) == "" && notCleaned(dir, state, nil) != ""
 }
 
@@ -395,16 +396,6 @@ func GoneReports(out string) (parts []M) {
 		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{text}}, nil, false, false))
 		parts[len(parts)-1]["reports"] = true
 	}
-	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
-	for _, id := range util.SortedKeys(gone) {
-		if owed, lost := gone[id].(bool); lost && !lexists(filepath.Join(out, "runs", id, "state.json")) {
-			text := "its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
-			if owed {
-				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
-			}
-			tell(id, text)
-		}
-	}
 	order := util.List(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["order"])
 	for _, path := range util.GlobIn(out, "runs/*/state.json") {
 		state, dir := util.ReadMap(path), filepath.Dir(path)
@@ -431,8 +422,8 @@ func asks(out string) (parts []M) {
 	store := spec.KeptFor(out).Reports()
 	ask := func(who, how, owed string) {
 		copied := util.ShellQuote(filepath.Join(store, who))
-		part := partOf(filepath.Base(who), "", spec.Now{Lines: []string{how + " An ajx was killed, or could not put it back, and still has its own. If you do not need that: " + owed + "`rm -r " + copied +
-			"`. This puts back all that you did not remove, and moves what stands in the place to `replaced/`: `ajx put-back " + util.ShellQuote(store) + "`. Until then nothing is started, counted or handed out."}}, nil, false, false)
+		part := partOf(filepath.Base(who), "", spec.Now{Lines: []string{how + " An ajx was killed, or could not put it back, and still has its own. If you do not need that: " + util.OrStr(owed, "`rm -r "+copied+"`.") +
+			" This puts back all that you did not remove, and moves what stands in the place to `replaced/`: `ajx put-back " + util.ShellQuote(store) + "`. Until then nothing is started, counted or handed out."}}, nil, false, false)
 		part["reports"] = true
 		parts = append(parts, part)
 	}
@@ -443,8 +434,8 @@ func asks(out string) (parts []M) {
 			how = fmt.Sprintf("another attempt stands in its place in `%s`, of %s; the one of ajx is of %s.", at, madeAt(at), madeAt(copied))
 		}
 		owed := cleanupOwed(util.S(util.ReadMap(store + "/matrix-plan.json")["trial_file"]), store, id)
-		if owed != "" { // who deletes the copy would forget that
-			owed += " Then "
+		if owed != "" { // who deletes the copy now would lose that
+			owed += " Until then the cleanup waits, and after it this question says how to delete the copy."
 		}
 		ask("runs/"+id, how, owed)
 	}
@@ -524,25 +515,6 @@ func SeesReports(out string) {
 		if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) {
 			spec.DropApart(token)
 		}
-	}
-}
-
-// noteGone writes down which attempts have no reports any more, for GoneReports: true when no finished
-// cleanup is known.
-func noteGone(meta, sp M, out string, runs []*Run, lost map[string]string) {
-	gone := util.Copy(util.MapOr(meta["reports_gone"]))
-	maps.DeleteFunc(gone, func(id string, how any) bool { // or the trial does not plan it any more
-		return lexists(filepath.Join(out, "runs", id, "state.json")) || !slices.Contains(util.List(meta["order"]), any(id))
-	})
-	for id, place := range lost {
-		if place != "" {
-			continue // ajx has it, and asks
-		}
-		at := slices.IndexFunc(runs, func(run *Run) bool { return run.RunID == id })
-		gone[id] = at < 0 || len(util.List(util.Get(sp, "task", "teardown"))) > 0 && util.Get(runs[at].State, "teardown", "status") != "ok"
-	}
-	if delete(meta, "reports_gone"); len(gone) > 0 {
-		meta["reports_gone"] = gone
 	}
 }
 

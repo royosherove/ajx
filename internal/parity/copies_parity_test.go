@@ -27,7 +27,7 @@ func copiesTrial(t *testing.T) string {
 }
 
 // notes lie beside the trial's folder, so none counts as a changed file.
-func notes(dir string) string { return filepath.Dir(filepath.Clean(dir)) + "/notes/" }
+func notes(dir string) string { return filepath.Clean(dir) + "-notes/" }
 
 func starts(dir string) int { return strings.Count(readFile(notes(dir)+"starts"), "x") }
 
@@ -67,7 +67,8 @@ func asked(t *testing.T, which, dir string, args ...string) (putBack string) {
 // chosen does what the question names, word for word and in its order: the first way, or the one for who does not need the copy.
 func chosen(t *testing.T, which, dir string, needed bool) {
 	t.Helper()
-	for range 20 {
+	last := ""
+	for range 6 {
 		r := runCLI(t, which, dir, runTrial...)
 		_, said, _ := strings.Cut(r.stdout+r.stderr, " ajx was killed, or")
 		if r.code != 2 || said == "" {
@@ -79,15 +80,16 @@ func chosen(t *testing.T, which, dir string, needed bool) {
 			rest, _, _ = strings.Cut(back, "Until then")
 		}
 		for _, command := range regexp.MustCompile("`((?:ajx|rm) [^`]+)`").FindAllStringSubmatch(rest, -1) {
-			if out := typed(t, which, dir, command[1]); putBack(t, out) {
-				typed(t, which, dir, command[1])
+			if last = typed(t, which, dir, command[1]); putBack(t, last) {
+				last = typed(t, which, dir, command[1])
 			}
+			last = command[1] + "\n" + last
 		}
 		if r := runCLI(t, which, dir, "status", "trial.toml"); !aCopy.MatchString(r.stdout) {
 			return
 		}
 	}
-	t.Fatal("it asks on")
+	t.Fatal("it asks on", last)
 }
 
 func bothWays(t *testing.T, test func(t *testing.T, first, other string)) {
@@ -411,6 +413,79 @@ func TestParityAnAttemptWithoutItsStateHasACheapWayOut(t *testing.T) {
 		}
 		if r := runCLI(t, first, dir, runTrial...); !passed(r) || starts(dir) != 2 {
 			t.Fatal(starts(dir), r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityNoAnswerLosesACleanup: each command that the question prints is typed alone, on a scene of its own. The cleanup can be done after it.
+func TestParityNoAnswerLosesACleanup(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		for n, done := 0, false; !done; n++ {
+			dir := copiesTrial(t)
+			killedAtTheSecond(t, first, dir, runTrial...)
+			if err := os.RemoveAll(dir + "own"); err != nil {
+				t.Fatal(err)
+			}
+			r := runCLI(t, other, dir, runTrial...)
+			answers := regexp.MustCompile("`((?:ajx|rm) [^`]+)`").FindAllStringSubmatch(r.stdout+r.stderr, -1)
+			if done = n == len(answers)-1; len(answers) < 3 || !strings.Contains(r.stdout+r.stderr, "Until then the cleanup waits") || things(dir) != 1 {
+				t.Fatal(answers, things(dir), r.stdout, r.stderr)
+			}
+			typed(t, other, dir, answers[n][1])
+			for range 4 {
+				if things(dir) == 0 {
+					break
+				}
+				said := runCLI(t, first, dir, "status", "trial.toml").stdout
+				for _, command := range regexp.MustCompile("`(ajx run [^`]*--stages [^`]+)`").FindAllStringSubmatch(regexp.MustCompile("Repair it with: (.*)").ReplaceAllString(said, "`$1 --stages teardown,release,archive`"), -1) {
+					if strings.Contains(command[1], "--cleaned-by-hand") {
+						continue
+					}
+					if out := typed(t, first, dir, strings.ReplaceAll(command[1], "<trial>", "trial.toml")); putBack(t, out) {
+						typed(t, first, dir, strings.ReplaceAll(command[1], "<trial>", "trial.toml"))
+					}
+				}
+				putBack(t, said)
+			}
+			if things(dir) != 0 {
+				t.Fatalf("%s: the cleanup is lost\n%s", answers[n][1], runCLI(t, first, dir, "status", "trial.toml").stdout)
+			}
+		}
+	})
+}
+
+// TestParityReportsLostWithoutACopyAreNotThere: a command of attempt 2 deletes attempt 1 and ajx's copies. It counts as one that never ran.
+func TestParityReportsLostWithoutACopyAreNotThere(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "cp "+notes(dir)+"good good;",
+			"cp "+notes(dir)+"good good; [ ! -e "+notes(dir)+"wipe ] || rm -rf "+dir+"own/runs/a-r1 $(grep -ls "+dir+" $HOME/.local/state/ajx/kept/*/reports/matrix-plan.json | xargs -r dirname);", 1))
+		runCLI(t, first, dir, append(runTrial, "--runs", "a-r1")...)
+		put(t, notes(dir)+"wipe", "")
+		r := runCLI(t, first, dir, append(runTrial, "--runs", "a-r2")...)
+		if strings.Count(r.stdout, "NOTE the reports of a-r1 are gone") != 1 || here(dir+"own/runs/a-r1/state.json") {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		if err := os.Remove(notes(dir) + "wipe"); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCLI(t, other, dir, "status", "trial.toml"); strings.Count(r.stdout, "  succeeded") != 1 {
+			t.Error(r.stdout, r.stderr)
+		}
+		if r := runCLI(t, "go", dir, "results", "trial.toml"); strings.Contains(r.stdout, "2 verified") {
+			t.Error(r.stdout, r.stderr)
+		}
+		runCLI(t, other, dir, "report", "trial.toml")
+		if page := readFile(dir + "own/matrix.md"); strings.Contains(page, "a-r1") || !strings.Contains(page, " 1 run(s)") {
+			t.Error(page)
+		}
+		if ids, said := toStart(t, other, dir); len(ids) != 1 || ids[0] != "a-r1" {
+			t.Error(ids, said)
+		}
+		before := starts(dir)
+		r = runCLI(t, other, dir, runTrial...)
+		if starts(dir)-before != 1 {
+			t.Fatal(starts(dir)-before, r.stdout, r.stderr)
 		}
 	})
 }
