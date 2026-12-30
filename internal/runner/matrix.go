@@ -757,7 +757,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = spec.ReportsOf(out, log)
-		reports.Owed = func(id string) bool { return spec.ApartFrom(out) == "" && owes(out, id) } // a copy apart has none itself
+		reports.Owed = func(id string) bool { return owes(out, id) }
 		looksAgain(sp, out, log)
 		if spec.AnotherTrials(out) {
 			reports.Leaves(func(string) bool { return true })

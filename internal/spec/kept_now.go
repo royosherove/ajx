@@ -191,11 +191,13 @@ func inNewer(brought map[string]bool, unit keptUnit, place string) bool {
 	return false
 }
 
-// looks are the first looks of attempts that have not looked again, by their files: in the reports, or in the store when these are gone.
+// looks are the first looks of attempts that have not looked again, by their files: in the reports, or in the store when these are gone
+// or in question.
 func (k *Kept) looks() []string {
-	paths := util.GlobIn(k.out, "runs/*/project-files")
+	asked := ReportsLeft(k.out)
+	paths := slices.DeleteFunc(util.GlobIn(k.out, "runs/*/project-files"), func(path string) bool { return slices.Contains(asked, filepath.Base(filepath.Dir(path))) })
 	for _, path := range util.GlobIn(k.Reports(), "runs/*/project-files") {
-		if !lexistsThere(k.out + filepath.Dir(path)[len(k.Reports()):] + "/state.json") {
+		if id := filepath.Base(filepath.Dir(path)); slices.Contains(asked, id) || !lexistsThere(k.out+"/runs/"+id+"/state.json") {
 			paths = append(paths, path)
 		}
 	}

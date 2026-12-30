@@ -6218,7 +6218,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
             reports = kept_reports.Reports(out, log)
-            reports.owed = lambda name: not kept_reports.apart_from(out) and project_files.owes(out, name)   # a copy apart has none itself
+            reports.owed = lambda name: project_files.owes(out, name)
             project_files.looks_again(spec, out, log)
             if kept_reports.another_trials(out):
                 reports.leaves(lambda name: True)

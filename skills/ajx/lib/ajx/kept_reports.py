@@ -274,7 +274,7 @@ class Reports:
         self.first = self._filled()
         self.leaves()
         with self.kept.lock, suppress(OSError, ValueError):
-            if kept.home() and runs != f"{self.kept.out}/runs":
+            if self._keeps() and runs != f"{self.kept.out}/runs":
                 self.kept._begin(self.say)
                 os.makedirs(f"{self.kept.dir}/reports", 0o700, exist_ok=True)
                 self.kept.note_runs(runs)
@@ -288,11 +288,15 @@ class Reports:
                 self.keep(name, time.monotonic() - began < 5)
                 self._know(name)
         with self.kept.lock, suppress(OSError, ValueError):
-            if kept.home():
+            if self._keeps():
                 self.kept._begin(self.say)
                 os.makedirs(f"{self.kept.dir}/reports", 0o700, exist_ok=True)
                 self._keep_files(self.kept.out, f"{self.kept.dir}/reports", OUT_FILES)
         self.begun = True
+
+    def _keeps(self):
+        """There is a place for copies, and out is no copy itself."""
+        return bool(kept.home()) and not self.kept.out.startswith(f"{kept.home()}/")
 
     def _filled(self):
         """The folders in runs/ that hold something now."""
@@ -323,7 +327,7 @@ class Reports:
         with self.kept.lock, suppress(OSError, ValueError):
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports/runs/{name}"
-            if not kept.home() or os.path.realpath(folder) != folder:
+            if not self._keeps() or os.path.realpath(folder) != folder:
                 return
             self.kept._begin(self.say)
             os.makedirs(copies, 0o700, exist_ok=True)
@@ -467,7 +471,7 @@ class Reports:
         """For an attempt that this run is done with."""
         with self.kept.lock:
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
-            if not copies or not kept.home():
+            if not copies or not self._keeps():
                 return
             at, whole = f"{self.kept.dir}/reports/{_at(name)}", f"{self.kept.dir}/reports/whole"
             try:

@@ -164,7 +164,7 @@ func TestParityADeletedAttemptNeverCountsAfterAnEnd(t *testing.T) {
 // TestParityAfterAKillAjxAsks: reports are missing, or others stand there. Nothing starts and no verdict is told until the person chose.
 func TestParityAfterAKillAjxAsks(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
-		for _, how := range []string{"nothing", "all", "one file", "older"} {
+		for _, how := range []string{"nothing", "all", "one file", "one file of the killed one", "older"} {
 			for _, then := range []string{"put back", "deleted"} {
 				if how == "nothing" && then == "deleted" {
 					continue
@@ -181,11 +181,16 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					}
 					killedAtTheSecond(t, first, dir, runTrial...)
 					file := dir + "own/runs/a-r1/events.jsonl"
+					if how == "one file of the killed one" { // a run looks at the project for it: it asks before that brings anything back
+						file = dir + "own/runs/a-r2/setup.json"
+					}
 					switch how {
 					case "all":
 						_ = os.RemoveAll(dir + "own")
-					case "one file":
-						_ = os.Remove(file)
+					case "one file", "one file of the killed one":
+						if err := os.Remove(file); err != nil {
+							t.Fatal(err)
+						}
 					case "older":
 						_ = os.RemoveAll(dir + "own/runs/a-r1")
 						copyTree(t, dir+"older/runs/a-r1", dir+"own/runs/a-r1")
@@ -208,13 +213,15 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 						var doc struct {
 							Output struct{ Blocker string }
 							Plan   struct{ Sha string }
-							Runs   []struct {
-								ID       string
-								Verified any
-							}
+							Runs   []map[string]any
 						}
-						if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || !aCopy.MatchString(doc.Output.Blocker) || len(doc.Runs) > 0 && doc.Runs[0].Verified != nil {
+						if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || !aCopy.MatchString(doc.Output.Blocker) {
 							t.Fatal(which, err, doc, r.stdout, r.stderr)
+						}
+						for _, run := range doc.Runs {
+							if run["id"] == filepath.Base(filepath.Dir(file)) && run["verified"] != nil {
+								t.Fatal(which, run)
+							}
 						}
 						asked(t, which, dir, "console", "again", "trial.toml", "--same-folder", "--plan", doc.Plan.Sha, "--quote", "yes", "--accept-warnings")
 					}
@@ -231,7 +238,7 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					if how == "all" && then == "deleted" {
 						want = 4
 					}
-					if starts(dir) != want || strings.Contains(r.stdout+r.stderr, "put-back") || then == "deleted" && here(file) && how == "one file" {
+					if starts(dir) != want || strings.Contains(r.stdout+r.stderr, "put-back") || then == "deleted" && here(file) && strings.HasPrefix(how, "one file") {
 						t.Fatalf("exit %d, %d workers\n%s%s", r.code, starts(dir), r.stdout, r.stderr)
 					}
 				})

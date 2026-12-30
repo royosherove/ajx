@@ -315,7 +315,7 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	defer r.kept.mu.Unlock()
 	from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id)
 	r.ids = util.Uniq(append(r.ids, id))
-	if KeptHome() == "" || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
+	if !r.keeps() || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
 		return
 	}
 	r.kept.noteRuns(filepath.Dir(from))
@@ -554,7 +554,7 @@ func (r *Reports) Begin() {
 	at := r.kept.runs()
 	r.first = r.filled()
 	r.Leaves(nil)
-	if at != r.kept.out+"/runs" && KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
+	if at != r.kept.out+"/runs" && r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.kept.noteRuns(at)
 	}
 	runs, _ := os.ReadDir(at)
@@ -571,9 +571,15 @@ func (r *Reports) Begin() {
 	}
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	if KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
+	if r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
 	}
+}
+
+// keeps: there is a place for copies, and out is no copy itself.
+func (r *Reports) keeps() bool {
+	home := KeptHome()
+	return home != "" && !strings.HasPrefix(r.kept.out, home+"/")
 }
 
 // filled are the folders in runs/ that hold something now.
@@ -623,7 +629,7 @@ func (r *Reports) keep(id string, copies bool) {
 	defer r.kept.mu.Unlock()
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
-	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
+	if copies && r.keeps() && r.kept.begin(r.say) == nil {
 		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
