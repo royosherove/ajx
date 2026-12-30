@@ -374,7 +374,10 @@ func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
 		tell := func(id, folder string) {
 			if owed := cleanupOwed(trial, folder, id); owed != "" {
-				parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true))
+				part := partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true)
+				if parts = append(parts, part); folder != out {
+					alsoInConsole(part)
+				}
 			}
 		}
 		for _, id := range AttemptsOf(out) {
@@ -490,12 +493,18 @@ func ApartParts(out string) (parts []M) {
 		owed := cleanupOwed(util.S(util.ReadMap(filepath.Join(place, "matrix-plan.json"))["trial_file"]), place, id)
 		part := partOf(fmt.Sprintf("The attempt %s of %s, which is not in `%s` any more", id, madeAt(dir), out),
 			"ajx keeps its reports in `"+place+"` for 90 days. They count nowhere.", spec.Now{}, nil, false, false)
-		if part["owed"] = owed != ""; owed != "" { // the console tells it too
-			part["note"], part["kept"], part["things"], part["reports"] = "", owed, []any{owed}, true
+		if part["owed"] = owed != ""; owed != "" {
+			part["note"] = owed
+			alsoInConsole(part)
 		}
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// alsoInConsole: this part names an owed cleanup, and nothing else in the console does.
+func alsoInConsole(part M) {
+	part["note"], part["kept"], part["things"], part["owed"], part["reports"] = "", part["note"], []any{part["note"]}, true, true
 }
 
 // Unsettled: something of that waits for a person.
@@ -531,13 +540,17 @@ func PutBackReports(folder string) (said string, err error) {
 	return said + "All that ajx had is back in `" + out + "`, as it was then. If you took a secret out of it since, do it again.", nil
 }
 
-// CleansUp is for a command that can clean up in out, before it begins. done, when all is said: a cleanup that it confirmed needs no copy apart
-// of that attempt, wherever that lies. No other command deletes a copy apart, whatever it looks at.
+// CleansUp is for a command that can clean up in out, before it begins. done, when all is said: a copy apart that owed a cleanup is not needed when
+// that is confirmed in out now. No other command deletes a copy apart, whatever it looks at, and one that owes nothing stays.
 func CleansUp(out string) (done func()) {
-	owed := slices.DeleteFunc(AttemptsOf(out), func(id string) bool { return !owes(out, id) })
+	owed := map[string]bool{}
+	for _, copied := range spec.AllApart() {
+		owed[spec.TokenOf(copied)] = owed[spec.TokenOf(copied)] || owesIn(copied)
+	}
 	return func() {
-		for _, id := range owed {
-			if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) {
+		for _, id := range AttemptsOf(out) {
+			state := util.ReadMap(StateOf(out, id))
+			if token := util.S(state["run_token"]); owed[token] && !owes(out, id) && !MadeElsewhere(filepath.Join(out, "runs", id), state) { // a copy that a person made says nothing of that
 				spec.DropApart(token)
 			}
 		}

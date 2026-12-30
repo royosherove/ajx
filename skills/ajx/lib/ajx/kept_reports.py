@@ -84,22 +84,26 @@ def apart_of(out):
     """The attempts in copies apart that the output folder does not hold, and that no question names. After a kill the copies of another trial are
     as good as apart: nobody asks about them."""
     store, asked = kept.store(out), left(out)
-    copies = sorted(glob.glob(f"{glob.escape(store.dir)}/apart/*/runs/*")) + (sorted(glob.glob(f"{glob.escape(store.dir)}/reports/runs/*")) if another_trials(out) else [])
-    return [copy for copy in copies if kept.home() and (token := token_of(copy))
+    last = sorted(glob.glob(f"{glob.escape(store.dir)}/reports/runs/*")) if another_trials(out) else []
+    return [copy for copy in sorted(glob.glob(f"{glob.escape(store.dir)}/apart/*/runs/*")) + last if kept.home() and (token := token_of(copy))
             and (not os.path.lexists(f"{(there := store.at(name := os.path.basename(copy)))}/state.json") or other_reports(there, copy))
-            and not (name in asked and token_of(f"{store.dir}/reports/runs/{name}") == token)]
+            and not (copy not in last and (last or name in asked) and token_of(f"{store.dir}/reports/runs/{name}") == token)]   # named there
 
 
 def drop_apart(token):
     """The cleanup of the attempt with this token is confirmed."""
-    for store, _ in kept._outputs():
-        for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*"):
-            if token_of(copy) == token:
-                kept._drop(copy)
-                with suppress(OSError):   # another attempt lies there
-                    os.rmdir(os.path.dirname(copy))
-                    kept._drop(os.path.dirname(os.path.dirname(copy)))
-                    kept._drop_empty(store)
+    for store, copy in all_apart():
+        if token_of(copy) == token:
+            kept._drop(copy)
+            with suppress(OSError):   # another attempt lies there
+                os.rmdir(os.path.dirname(copy))
+                kept._drop(os.path.dirname(os.path.dirname(copy)))
+                kept._drop_empty(store)
+
+
+def all_apart():
+    """The attempts in the copies apart of all output folders: [(store, folder)]."""
+    return [(store, copy) for store, _ in kept._outputs() for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*")]
 
 
 def apart_from(folder):

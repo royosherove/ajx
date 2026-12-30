@@ -399,7 +399,7 @@ when the trial lies in your project. So ajx keeps copies of them, by one rule:
 1. **While `ajx run` or `ajx ci` works**, what it wrote holds: what something else deletes or replaces in the output folder is put back, the other version goes to `replaced/`, and your own words in a page are kept or named.
 2. **When it has ended**, by itself or by a stop, its copies go, but for an owed cleanup, and the folder is yours: every command tells what lies there and nothing else.
 3. **After a kill**, or when something could not be put back, the copies stay until the next run. While something of them is missing in the folder, or another attempt or an older record stands there, ajx asks: no command starts, counts or hands out anything until you chose.
-4. **An attempt that owes its cleanup** leaves a copy apart. When the folder does not hold that attempt any more, every command names the cleanup and the command that does it from that copy.
+4. **An attempt that owes its cleanup** leaves a copy apart. When the folder does not hold that attempt any more, `run`, `ci`, `status`, `results` and the console name the cleanup and the command that does it from that copy.
 5. **A copy apart** gives no verdict, no report and no count, and never comes back into the folder.
 
 A command that only looks (`status`, `results`, `report`, `compare`, `export`, `doctor`, `validate`, the console's page and `since`) deletes and moves nothing in these copies, whatever folder you give it. Only these drop one:

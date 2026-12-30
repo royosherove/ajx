@@ -772,12 +772,58 @@ func TestParityOneCleanupIsNamedOnce(t *testing.T) {
 		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own/runs/a-r1")); err != nil {
 			t.Fatal(err)
 		}
-		if r := runCLI(t, other, dir, "status", "trial.toml"); strings.Count(r.stdout, "--runs a-r1 --stages ") != 1 {
-			t.Fatal(r.stdout, r.stderr)
+		for _, id := range []string{"other", "t"} {
+			put(t, dir+"trial.toml", regexp.MustCompile(`id = "(t|other)"`).ReplaceAllString(readFile(dir+"trial.toml"), `id = "`+id+`"`))
+			for _, which := range []string{first, other} {
+				if r := runCLI(t, which, dir, "status", "own"); strings.Count(r.stdout, "--runs a-r1 --stages ") != 1 {
+					t.Fatal(id, which, r.stdout, r.stderr)
+				}
+			}
 		}
+		trial := readFile(dir + "trial.toml")
+		put(t, dir+"trial.toml", strings.Replace(trial, `"own"`, `"own2"`, 1)) // and from another output folder
+		for _, which := range []string{first, other} {
+			if _, said := toStart(t, which, dir); strings.Count(said, "a-r1 --stages ") != 2 { // in the headline and in the list
+				t.Fatal(which, said)
+			}
+		}
+		put(t, dir+"trial.toml", trial)
 		chosen(t, other, dir, false)
 		if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(r.stdout, "--runs a-r1 --stages ") || things(dir) != 1 {
 			t.Fatal(things(dir), r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityACopyGoesAfterItsCleanupAlsoLater: the run that confirmed the cleanup was killed before it could drop the copy apart. The next run does.
+func TestParityACopyGoesAfterItsCleanupAlsoLater(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, first, dir, append(runTrial, "--keep-workspace")...)
+		if err := os.Rename(dir+"own", notes(dir)+"own"); err != nil { // so that the copies are named
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile("--output (/[^ `]*/ajx/kept/[^ /`]+)/apart/").FindStringSubmatch(runCLI(t, other, dir, "status", "trial.toml").stdout)
+		if found == nil {
+			t.Fatal("no copy apart")
+		}
+		copyTree(t, found[1], notes(dir)+"store")
+		if err := errors.Join(os.Rename(notes(dir)+"own", dir+"own"), os.Remove(notes(dir)+"bad")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, first, dir, append(runTrial, "--runs", "a-r1,a-r2", "--stages", "teardown,render")...)
+		if things(dir) != 0 || here(found[1]+"/apart") {
+			t.Fatal(things(dir), found[1])
+		}
+		_ = os.RemoveAll(found[1])
+		copyTree(t, notes(dir)+"store", found[1])
+		runCLI(t, other, dir, runTrial...)
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(r.stdout, "not confirmed") {
+			t.Fatal(r.stdout, r.stderr)
 		}
 	})
 }

@@ -445,7 +445,7 @@ func howBack(sp M, out string, paths []string) string {
 	for i, path := range paths {
 		states[i] = util.ReadMap(path)
 	}
-	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" }) {
+	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" && part["reports"] != true }) {
 		return ""
 	}
 	return ". ajx kept files of yours that a command of the trial may have changed: `ajx status " + util.ShellQuote(out) + "` says how to bring them back"
@@ -900,7 +900,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				ids[i], states[i] = run.RunID, run.State
 			}
 			for _, part := range NotBack(sp, ids, states, true) {
-				if part["earlier"] == true && len(starts) > 0 { // the worker gets the folder as it is now
+				if (part["earlier"] == true || part["owed"] == true) && len(starts) > 0 { // the worker gets the folder, and what still runs, as it is now
 					log("NOTE " + ProjectLine(part))
 				}
 			}
