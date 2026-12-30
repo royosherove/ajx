@@ -83,10 +83,10 @@ jobs:
           ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/linked"
           TMPDIR="$RUNNER_TEMP/linked/tmp" go test -count=1 -timeout 20m ./...
       - name: Parity with the Python CLI
-        # Four parts side by side: they keep the four cores busy, so a fifth gains nothing
-        # (measured). On a slow machine the longest needs about 42 minutes (2026-12-30; on
-        # others 27), so go test's limit for each is 60. The steps before take up to 31
-        # minutes there, so it stays under the job's 100: a hang prints its stack.
+        # Four parts side by side, for four cores: a fifth would save less than a tenth
+        # and slow each test. On a slow machine the longest needs about 43 minutes
+        # (2026-12-30; on others 27), so go test's limit for each is 60. The steps before
+        # take up to 31 minutes there, so it stays under the job's 100: a hang prints its stack.
         run: |
           python3 -I .github/scripts/test_run_parity.py
           python3 -I .github/scripts/run_parity.py --parts 4 --timeout 60m
