@@ -701,12 +701,12 @@ class _SaidWords:
 
     def add(self, records):
         for record in records.splitlines():
-            with suppress(ValueError, AttributeError, TypeError):
+            with suppress(ValueError, KeyError, TypeError, RecursionError):
                 row = json.loads(record)
                 of, parts = pieces(json.loads(row["line"]))
                 if of and of != self.of:
                     self.of = ""
-                for text in filter(None, (part.get(key) for part, key in parts)):
+                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str)):
                     if not self.of:
                         self.of = of
                         self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n{self.shown.get(of, '')}".encode("utf-8", "surrogatepass")
@@ -723,14 +723,12 @@ class _SaidWords:
 
 
 def note_lines(note):
-    """The three lines of a stream_note, and its words."""
     with suppress(OSError):
         return Path(note).read_bytes().split(b"\n", 3)
     return []
 
 
 def line_changed(line, data):
-    """This line of a stream_note tells of other data."""
     with suppress(ValueError, KeyError, TypeError):
         note = json.loads(line)
         return sha256_bytes(data[:note["bytes"]]) != note["sha256"]
@@ -746,14 +744,15 @@ def words_cut(note):
 def pieces(ev):
     """What the agent says ("said") or a tool shows, as Kiro CLI and Gemini CLI send it and as their adapters join it: whose text, and where it
     stands. Another name than before: what was said before is over. "": nothing of it."""
-    ev = ev if isinstance(ev, dict) else {}
-    update = (ev.get("data") or {}).get("update") or {}
+    def table(value):
+        return value if isinstance(value, dict) else {}
+    ev, update = table(ev), table(table(table(ev).get("data")).get("update"))
     kind = update.get("sessionUpdate")
     if kind == "agent_message_chunk":
-        return "said", [(update.get("content") or {}, "text")]
+        return "said", [(table(update.get("content")), "text")]
     if kind in ("tool_call", "tool_call_update"):
-        return (" ".join(f"shown by {update.get('toolCallId')}".split()),
-                [((one or {}).get("content") or {}, "text") for one in update.get("content") or [] if kind == "tool_call_update"])
+        parts = update.get("content") if kind == "tool_call_update" and isinstance(update.get("content"), list) else ()
+        return " ".join(f"shown by {update.get('toolCallId')}".split()), [(table(table(one).get("content")), "text") for one in parts]
     if ev.get("type") == "message":
         return ("said", [(ev, "content")]) if ev.get("role") == "assistant" else ("", [])
     return "" if ev.get("data") else "other", []
@@ -820,6 +819,7 @@ class _Recording:
             self.error = None
         if self.said:
             self.said.flush()
+        self.note.add(b"")   # a full disk can have refused this line
         try:
             _printed_all(self.file)
             self.file.close()

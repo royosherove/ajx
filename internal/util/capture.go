@@ -88,6 +88,7 @@ func (r *recording) end() (int, error) {
 	if r.note.said != nil {
 		r.note.said.flush()
 	}
+	r.note.add(nil) // a full disk can have refused this line
 	printedAll(r.file)
 	err := r.file.Close()
 	if r.lines > 0 {

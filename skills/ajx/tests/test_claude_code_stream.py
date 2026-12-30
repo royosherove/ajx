@@ -306,6 +306,18 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     self.assertEqual([ev["text"] if ev["kind"] == "text" else ev["output"] for ev in tel["events"]], want)
                     self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1], file))
 
+    def test_an_odd_line_never_stops_the_recording(self):
+        """The words are joined from what an agent prints, whatever that is."""
+        update = '{"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": 7, "content": %s}}}'
+        lines = ["[" * 50000 + "]" * 50000, "null", "7", '{"type": "message", "role": "assistant", "content": ["x"]}', '{"data": "x"}', '{"data": {"update": ["x"]}}',
+                 *(update % content for content in ('"x"', "5", '["x", null, {"content": "s"}, {"content": {"text": "q7blue"}}]')), "the end"]
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, script = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "lines"
+            script.write_text("\n".join(lines) + "\n")
+            done = run_streaming(["/bin/cat", str(script)], tmp, raw, Path(tmp) / "err", 30, record=Path(tmp) / "execute.process.json", pieces=True)
+            self.assertEqual((done["exit_code"], [json.loads(line)["line"] for line in raw.read_text().splitlines()]), (0, lines))
+            self.assertIn("q7blue", stream_note(raw).read_text())
+
     def test_single_result_session_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = _ctx(tmp, {"execute": {"session_id": "00000000-0000-4000-8000-000000000001",

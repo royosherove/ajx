@@ -61,7 +61,7 @@ def said_now(path, state):
         now[of] = text if of.startswith("shown") else now.get(of, "") + text
     for at, ev, line in base.stream_records(path):
         if changed and isinstance(ev, dict):
-            if ev.get("type") == "runFinished" and ev.get("data"):   # Kiro CLI repeats all that was said, also after a cut
+            if ev.get("type") == "runFinished" and isinstance(ev.get("data"), dict):   # Kiro CLI repeats all that was said, also after a cut
                 ev["data"]["finalText"] = ""
             of, parts = util.pieces(ev)
             if of == "said":

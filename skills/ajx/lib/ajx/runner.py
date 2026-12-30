@@ -2867,7 +2867,7 @@ class Run(held_sign_in.Holder):
                                  "stop_reason": "running", "process_record": str(self.process_record),
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
-                                 "runner_stop": None, "output_note": True}   # util.stream_note
+                                 "runner_stop": None, "output_note": self.harness.says_in_pieces}   # its words are in util.stream_note
         self.state["own_compose_worker"] = True   # so its checks have the name too, also when an older ajx prepared the attempt
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())

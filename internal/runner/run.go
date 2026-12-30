@@ -1621,7 +1621,7 @@ func (r *Run) stageExecute() error {
 	if r.crowd != nil {
 		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
 	}
-	exec["output_note"] = true // util.StreamNote
+	exec["output_note"] = r.Harness.Base().SaysInPieces // its words are in util.StreamNote
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	r.State["own_compose_worker"] = true // so its checks have the name too, also when an older ajx prepared the attempt
@@ -1653,8 +1653,6 @@ func (r *Run) stageExecute() error {
 		pages["execute.raw.jsonl"] = spec.PageSums(raw)
 		if printed, ok := util.Streams.Load(raw); ok { // not what lies there: a person can have changed it
 			pages["execute.raw.jsonl"] = []any{printed}
-		} else { // a plugin, or no start
-			delete(exec, "output_note")
 		}
 		r.State["pages"] = pages
 	}
