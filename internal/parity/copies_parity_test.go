@@ -216,7 +216,8 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					asked(t, "go", dir, "results", "trial.toml")
 					asked(t, first, dir, "report", "trial.toml")
 					if how != "all" {
-						asked(t, "go", dir, "compare", "own/runs/a-r1", "own")
+						asked(t, "go", dir, "compare", "own/runs/a-r1", dir+"fixture/..")
+						asked(t, "go", dir, "compare", "trial.toml", "trial.toml", "--json")
 					}
 					for _, which := range []string{first, other} {
 						if r := runCLI(t, which, dir, "doctor", "trial.toml", "--offline"); r.code == 0 || !aCopy.MatchString(r.stdout+r.stderr) {

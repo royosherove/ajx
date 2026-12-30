@@ -42,6 +42,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 		return nil, spec.Errorf("the %s input does not exist or is not readable: %s; pass a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder", name, cut(path, 4096))
 	}
 	var dirs []string
+	folder, _ := filepath.Abs(filepath.Join(path, "../.."))
 	isRun := func(file string) bool { return isFile(filepath.Join(path, file)) }
 	if isDir(path) && !isDir(filepath.Join(path, "runs")) && !isRun("trial.toml") && (isRun("state.json") || isRun("run.json") || isRun("asks.json")) {
 		dirs = []string{path}
@@ -50,9 +51,13 @@ func compareSide(name, path string) ([]compareRun, error) {
 		if err != nil {
 			return nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s (%s)", name, cut(path, 4096), cut(err.Error(), 2*compareBehaviorMax))
 		}
+		folder = out
 		if dirs, err = statusRunDirs(out, sp); err != nil {
 			return nil, spec.Errorf("cannot read the runs of the %s input: %s", name, cut(path, 4096))
 		}
+	}
+	if err := runner.Question(folder, false); err != nil { // else an attempt is told from ajx's copy and from another one in the folder
+		return nil, err
 	}
 	var runs []compareRun
 	for _, dir := range dirs {
@@ -68,9 +73,6 @@ func compareSide(name, path string) ([]compareRun, error) {
 			r.verified, r.problem, r.doubt, r.untrusted, r.noted = row.outcome, row.problem, row.doubt, len(row.authErrs) > 0, len(row.notes) > 0
 		}
 		runs = append(runs, r)
-	}
-	if out := outputFolderOf(runs); out != "" {
-		return runs, runner.Question(out, false)
 	}
 	return runs, nil
 }
@@ -95,9 +97,7 @@ const (
 // outputFolderOf is the output folder of a side: <output>/runs/<run_id>. A
 // run folder that was copied out of it has none, and so no record of its files.
 func outputFolderOf(runs []compareRun) string {
-	if len(runs) == 0 {
-		return ""
-	} else if dir := filepath.Dir(realDir(runs[0].Dir)); filepath.Base(dir) == "runs" {
+	if dir := filepath.Dir(realDir(runs[0].Dir)); filepath.Base(dir) == "runs" {
 		return filepath.Dir(dir)
 	}
 	return ""
