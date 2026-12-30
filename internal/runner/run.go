@@ -73,6 +73,9 @@ type Run struct {
 	guardTold       bool
 	guardMissing    M
 	dockerKnown     map[string]bool
+	dockerFrom      string // the first command of this ajx
+	preparedHere    bool   // by this ajx
+	dockerGap       bool   // something came into docker before this ajx, while none worked on the attempt
 	dockerHangs     bool
 	dockerIs        string // the server at the last look
 	afterDocker     func()
@@ -2378,9 +2381,10 @@ func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
 }
 
 // othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
-// that they name and that this attempt may not have made. The person can have started it since.
+// that they name and that this attempt may not have made. The person can have started it since. The script before docker
+// holds that too (lookAtDocker), but it does not see `sudo docker` or a full path: there only these words tell.
 func (r *Run) othersStack(ctx *plugin.Ctx) string {
-	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
+	if r.beganHere && !r.dockerGap && (r.preparedHere || r.dockerKnown != nil || !r.usesDocker()) || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""
 	}
 	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))

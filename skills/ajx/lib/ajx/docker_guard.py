@@ -50,6 +50,8 @@ def attempt(method):
             return method(run, *args, **words)
         finally:
             after(run)
+            if run.done("prepare") and not run.state["stages"].get("teardown"):   # the next ajx goes on from here. A preparation that failed is done anew, with a list of its own
+                see(run)
             _drop(run)   # also those of an ajx that was killed
             run.guard_folder = run.guard_also = None
             docker_notes.write(run, over=True)
@@ -89,9 +91,8 @@ def stands(run, ctx, at):
         run.docker_hangs = False
     run.docker_is = ""
     _is_right(run)
+    run.docker_from, run.prepared_here = run.docker_from or time.time(), run.prepared_here or at == "prepare"
     theirs = _look(run, first=at == "prepare")
-    if at == "prepare" and theirs is None and run.state.get("docker_seen"):   # the list of a try before does not know what came since: the age tells
-        run.state["docker_seen"]["late"] = True
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(docker, None, "--version", most=2)[0]):   # it does not know these questions
         if at == "prepare" and compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"):
             run.log(f"[{run.run_id}] NOTE docker is podman here, and ajx does not stand before podman: a command that removes your own container or volume is not stopped")
@@ -108,7 +109,7 @@ def stands(run, ctx, at):
     stands_as = "teardown" if moved else at
     if moved:   # the age of each thing tells there, and a check removes nothing older either
         since = _begins(run)
-        if at != "teardown" and _uses(run):
+        if at != "teardown" and uses(run):
             run.log(f"[{run.run_id}] WARNING {_moved(run, run.docker_is)}. The commands of this stage reach that one")
     if at != "teardown" and (moved or run.docker_hangs):   # there the script holds each command that names no docker itself
         server = ""
@@ -239,9 +240,17 @@ def after(run):
         _look(run)
 
 
+def see(run):
+    """Looks where no command of a stage does: before a worker, and at the end. A trial without docker is asked nothing."""
+    seen = run.state.get("docker_seen") or {}
+    if seen.get("server"):
+        run.docker_ctx = run.docker_ctx or run.ctx()
+        _look(run)
+
+
 def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME", "network NAME"]; None when docker gives no answer.
-    first: before the first command of the attempt, also when it is prepared again: what came since the try before is not its own. When a command since the last look has made something ("brought"), what is new is the attempt's."""
+    first: before the first command of the attempt. What came after the last look of the ajx before this one, while none worked on the attempt, is not of it either. When a command since the last look has made something ("brought"), what is new is the attempt's."""
     ctx = run.docker_ctx
     docker, env, _ = _here(run, ctx)
     if not docker or run.docker_hangs:
@@ -269,20 +278,31 @@ def _look(run, first=False):
         if run.docker_is != was:   # the lists of the first one say nothing here
             return None
     brought = docker_notes.did(run, "brought")
-    seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
+    last, known = (run.state.get("docker_seen") or {}).get("last"), run.docker_known
+    again = known is None and (last is not None or not run.prepared_here)   # the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
+    seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command: docker was off then, so only the age of a thing tells
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
 
     def old(made):
         return begins is not None and made is not None and made + 1 < begins
 
+    execute = inputfiles._dict(run.state.get("execute"))
+    start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))   # the end is not known when ajx was killed and the worker did not end by itself: what came then can be the person's
+
+    def by_worker(made):   # docker tells whole seconds
+        return None not in (start, stop, made) and start < made + 1 and made <= stop
+
     def fresh(key, made):
+        if again:   # docker can have been off before the commands of this ajx
+            return brought and made is not None and made + 1 > run.docker_from
         return brought and (key not in known if known is not None else begins is not None and made is not None and not old(made))
     met = set(seen.get("met") or ())   # in the stack of another attempt: not this one's, but its note says nothing against that one
-    theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
+    theirs, ours = set(seen["theirs"]), set(seen["ours"])
+    before = {*(last or ()), *theirs, *ours}
     docker_notes.write(run)   # a disk that is full by now shows only so
     run.notes_off = blind = seen.get("notes") or docker_notes.fail(run)   # then only what is surely the attempt's is not held. What was missed meanwhile stays unknown when it is right again
-    notes = docker_notes.of_all(run, first or bool(blind))   # of all attempts, also of other trials
+    notes = docker_notes.of_all(run, first or again or bool(blind))   # of all attempts, also of other trials
     left = {key for each in notes.values() for key in each.get("ours") or ()}
     earlier = {key for each in notes.values() if each.get("same") for key in each.get("ours") or ()}   # what those of this trial made
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
@@ -294,6 +314,11 @@ def _look(run, first=False):
 
     def named(name):
         return any(each and each in name for each in (*homes, run.state.get("run_token")))
+
+    def gap(name, key, made):   # it came while no ajx worked on the attempt
+        since = again and key not in before and not fresh(key, made) and not by_worker(made) and not named(name)
+        run.docker_gap = run.docker_gap or since
+        return since
 
     def tell(kind, name, key, is_theirs):
         if is_theirs:
@@ -315,7 +340,7 @@ def _look(run, first=False):
         key = _key("container", name, project) if project else ident
         if key not in theirs and fresh(ident, made) and not in_attempt:
             ours.add(ident)
-        is_theirs = first or folder or old(made) or blind and not named(name)
+        is_theirs = gap(name, ident, made) or first or folder or old(made) or blind and not named(name)
         if in_attempt:   # compose makes a container anew: under this name the person had one when that attempt began, or nobody knows
             is_theirs = not its and (note is None or note.get("late") or key in (note.get("theirs") or ()))
         is_theirs = tell("container", name, key, key in theirs or bool(is_theirs) and ident not in ours and ident not in earlier)
@@ -327,8 +352,6 @@ def _look(run, first=False):
                 busy.add(project)
             elif not (note or {}).get("over"):
                 killed.add(project)
-    execute = inputfiles._dict(run.state.get("execute"))
-    start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
 
     def look(kind, name, project, key, made):
         nonlocal used
@@ -342,22 +365,22 @@ def _look(run, first=False):
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
         if key not in theirs and not others and fresh(key, made):
             ours.add(key)
-        if project in mine and not others and key not in theirs | not_its | ours and not first and not blind and not old(made):
+        since = gap(name, key, made)
+        if project in mine and not others and key not in theirs | not_its | ours and not first and not since and not blind and not old(made):
             return   # the worker can have made it, or the person: only this attempt takes it for its own
-        by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if (by_worker or blind and key not in not_its) and key not in theirs and not others and named(name):
+        if (by_worker(made) or blind and key not in not_its) and key not in theirs and not others and named(name):
             return   # its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or not blind and key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
             return
-        is_theirs = first or old(made)
+        is_theirs = first or since or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
             is_theirs = is_theirs or others or project not in busy
-            if first and not others and project not in killed and key not in theirs:
+            if (first or since) and not others and project not in killed and key not in theirs:
                 met.add(key)
         elif project:
-            is_theirs = first or not by_worker
+            is_theirs = first or not by_worker(made)
         tell(kind, name, key, bool(key in theirs or is_theirs or key in not_its or blind))   # more than one attempt met it, and ajx did not see this one make it
     for name, project, at, *_ in volumes:
         look("volume", name, project, _key("volume", name, at), compose_name._seconds(at))   # one that was removed and made again is another one
@@ -367,7 +390,7 @@ def _look(run, first=False):
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not docker_notes.did(run, "later")):   # an `up` in the background can have made no container yet
         docker_notes.forget(run, "brought", "later")
     run.docker_known = new
-    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {}), **({"notes": blind} if blind else {}), "met": sorted(met)}
+    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {}), **({"notes": blind} if blind else {}), "met": sorted(met), "last": sorted(new - theirs - ours)}   # last: what is on record else is not in it
     run.docker_noted = run.docker_noted or used or first and compose_name.speaks_of_docker(run.spec)
     if "server" not in seen and not run.environment_profile and (used or first and run.docker_noted):   # a trial without docker is asked nothing
         began = time.monotonic()
@@ -454,9 +477,9 @@ def held_elsewhere(run):
             "or": f"If it is right as it is today, first type `touch {shlex.quote(str(_right(run, ident)))}`: the cleanup works here then, and what this attempt made there stays"}
 
 
-def _uses(run):
+def uses(run):
     """Something of the attempt was in docker, or a command of the trial names it. Else no question."""
-    seen = run.state["docker_seen"]
+    seen = run.state.get("docker_seen") or {}
     return not seen.get("named") and (seen.get("used") or compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"))
 
 
@@ -465,7 +488,7 @@ def asks(run):
     global _hung
     _setup_switched(run)   # and was killed
     was = (run.state.get("docker_seen") or {}).get("server")
-    if not was or not _uses(run) or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
+    if not was or not uses(run) or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
         return ""
     now = _which(run)
     _hung = run.docker_hangs
