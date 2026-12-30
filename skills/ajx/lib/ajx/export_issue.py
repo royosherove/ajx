@@ -729,38 +729,47 @@ def _mask_here_documents(text, found):
 
 
 # A private key that a tool prints as plain text (openssl pkey -text, certtool -k): a label, then rows of hex pairs.
-_HEX = "[0-9A-Fa-f]{2}(?::[ \\t]*[0-9A-Fa-f]{2})"
-_KEY_LABEL = ("((?:" + "|".join((_ci("priv"), _ci("private") + "[ _-]?" + _ci("key"), _ci("private") + " ?" + _ci("exponent"), _ci("prime") + "[0-9]{1,3}",
-              _ci("exp") + "(?:" + _ci("onent") + ")?[0-9]{1,3}", _ci("coefficient") + "[0-9]{0,3}", _ci("dk"))) + ")[\"' \\t]*:")
-_KEY_START = re.compile("(?:^|[^A-Za-z0-9_]|\\\\t)" + _KEY_LABEL + "[\"'`, \\t]*)$")
-_KEY_INLINE = re.compile("(^|\\n|[^A-Za-z0-9_])" + _KEY_LABEL + ")[\"' \\t]*(" + _HEX + "{7,})")
-_LINE_END = re.compile("(\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)")   # also written out, as in a JSON text
-# A row: behind signs only, or behind a log's prefix when it is indented, goes on or is long. What follows a quote stays.
-_KEY_ROW = re.compile("(?:(?:[^0-9A-Za-z]{0,200}|.{0,200}(?:[ \\t]{2}|\\t|\\\\t))" + _HEX + "*:?|.{0,200}[^0-9A-Za-z:=](?:(?:[0-9A-Fa-f]{2}:)+|" + _HEX + "{7,}:?))"
-                      "[ \\t]*((?:[\"'`,;)\\]}<\\\\].*)?)|[^0-9A-Za-z]{0,200}" + _HEX + "{7,}:?([ \\t].*)")
-# May stand between two rows: an empty line, what `shorten` cut out, the seed of a key whose label came before.
-_KEY_BETWEEN = re.compile("[ \\t]*(?:\\[\\.\\.\\. [0-9]+ characters cut by ajx \\.\\.\\.\\])?|(?:.{0,200}[^A-Za-z0-9_])?seed:[ \\t]*")
+_KEY_GONE = "<private key removed>"
+_KEY_ROW = "[0-9A-Fa-f]{2}(?::[ \\t]*[0-9A-Fa-f]{2}){7,}(?::[0-9A-Fa-f]?)?"   # 8 pairs or more: a MAC address and a time are shorter
+_KEY_LABEL = ("(?:" + _ci("priv") + "(?:" + _ci("ate") + ")?(?:[ _-]?(?:" + _ci("key") + "|" + _ci("exponent") + "))?|(?:" + _ci("prime") + "|" + _ci("exp") + "(?:" + _ci("onent") + ")?)[ _]?[0-9]{1,3}|"
+              + _ci("coefficient") + "[0-9]{0,3}|" + _ci("dk") + ")(?: \\([0-9]{1,5} bits?\\))?[\"' \\t]*:")
+_BEFORE_LABEL = "(^|\\n|[^A-Za-z0-9_]|\\\\t|:[0-9A-Fa-f]{2})"
+_KEY_HERE = _KEY_LABEL + "[^0-9A-Za-z\\n]{0,40}" + _KEY_ROW + "(?:[ \\t]+" + _KEY_ROW + ")*"
+_KEY_IN_LINE = re.compile(_BEFORE_LABEL + _KEY_HERE + "(?:[^0-9A-Za-z\\n]{0,40}" + _KEY_HERE + ")*")
+_KEY_START = re.compile(_BEFORE_LABEL + "(?:" + _KEY_LABEL + "(?:[^0-9A-Za-z]*|[\"'][ ,}].*)|" + _KEY_GONE + "[^0-9A-Za-z]*)$")
+_KEY_ROWS, _KEY_LAST_ROW = re.compile(_KEY_ROW), re.compile("(?:.*[^0-9A-Za-z:=])?([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*(?::[0-9A-Fa-f]?)?)(?:[^0-9A-Za-z]*|[\"'].*)")
+_OTHER_LABEL, _DIGIT, _SEED = re.compile(":[^0-9A-Za-z]{0,20}$"), re.compile("[0-9]"), re.compile("(?:.*[^A-Za-z0-9_])?seed:[^0-9A-Za-z]*")
+_LINE_END, _SIGNS = re.compile("(\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)"), re.compile("[^0-9A-Za-z]*")   # a line end also written out, as in a JSON text
 
 
-def _hide_printed_keys(text, counts):
-    """The text with one marker for each run of private parts, from its first label to its last row. One row must be long: exp1: 42 is no key."""
-    lines, out, i = _LINE_END.split(_KEY_INLINE.sub("\\1\n\\2\n\\3", text)), [], 0
-    while i < len(lines):
-        start, end, at, long = _KEY_START.search(lines[i]), 0, i + 2, False
-        while start and at < len(lines):
-            row = _KEY_ROW.fullmatch(lines[at])
-            if row:
-                end, rest, long = at, "".join(row.groups("")), long or lines[at].count(":") > 6
-            elif not _KEY_START.search(lines[at]) and not _KEY_BETWEEN.fullmatch(lines[at]):
-                break
-            at += 2
-        if long:
-            out.append(lines[i][:start.start(1)] + "<private key removed>" + rest)
-            i = end + 1
-            if counts is not None:
-                counts["private key"] = counts.get("private key", 0) + 1
-        out += lines[i:at]
-        i = at
+def _hide_printed_keys(text):
+    """The text with one marker for the rows of hex below a private label, up to another label or the fourth line that is
+    none. A row that follows another right away goes into its marker, with the private labels between them."""
+    lines = _LINE_END.split(_KEY_IN_LINE.sub("\\1" + _KEY_GONE, text))
+    out, first, kept, left, more, indent = [], None, "", 0, False, ""   # first: where in `out` the marker belongs; more: the last row ends with a colon
+    for i in range(0, len(lines), 2):
+        line, label = lines[i], _KEY_START.search(lines[i])
+        if label:
+            if first is None:
+                first, kept = len(out), line[:label.end(1)]
+            left, more, indent = 4, False, ""
+        elif "ingerprint" in line:   # it is public
+            first, left = None, 0
+        elif left:
+            rows = [row.span() for row in _KEY_ROWS.finditer(line)]
+            last = _KEY_LAST_ROW.fullmatch(line) if not rows else None
+            if last and (more or indent) and _DIGIT.sub("0", line[:last.start(1)]) == _DIGIT.sub("0", indent):   # below the others
+                rows = [last.span(1)]
+            if rows:
+                if first is None:
+                    first, kept = len(out), line[:rows[0][0]]
+                rest = line[rows[-1][1]:]
+                left, indent, more = 4, line[:rows[0][0]], line[rows[-1][1] - 1] == ":" and bool(_SIGNS.fullmatch(rest))
+                out[first:] = [kept + _KEY_GONE + rest, *lines[i + 1:i + 2]]
+                continue
+            if not _SIGNS.fullmatch(line) and not _SEED.fullmatch(line):
+                first, left = None, 0 if _OTHER_LABEL.search(line) else left - 1
+        out += lines[i:i + 2]
     return "".join(out)
 
 
@@ -779,7 +788,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
                 value = match.group(0)[len(kept):]
                 if kind == "secret":
                     found.extend(_values(match.string, match.start() + len(kept), match.end()))
-                elif counts is not None:
+                elif counts is not None and kind != "private key":
                     counts[kind] = counts.get(kind, 0) + 1
                 if kind == "account":   # Login: admin / V, --user app:V
                     found.extend(word for word in issue_left.made_in(value) if issue_names.stands_alone(word, False))
@@ -794,8 +803,9 @@ def mask(text, counts=None, found=None, named=False, known=()):
         start = match.start() + len(groups[0])
         found.extend(_values(match.string, start, start + len(groups[1])))
         return groups[0] + _S + "".join(groups[2:])
-    text = _hide_printed_keys(shorten(text), counts)
-    before = text.count(_S)
+    text = shorten(text)
+    before, keys = text.count(_S), text.count(_KEY_GONE)
+    text = _hide_printed_keys(text)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
     text = _OUR_SIGN.sub("\ufffd", text)
     found += issue_names.in_addresses(text)
@@ -826,6 +836,8 @@ def mask(text, counts=None, found=None, named=False, known=()):
     found += issue_names.left_behind(text)
     if counts is not None and text.count(_S) > before:
         counts["secret"] = counts.get("secret", 0) + text.count(_S) - before
+    if counts is not None and text.count(_KEY_GONE) > keys:
+        counts["private key"] = counts.get("private key", 0) + text.count(_KEY_GONE) - keys
     return text
 
 

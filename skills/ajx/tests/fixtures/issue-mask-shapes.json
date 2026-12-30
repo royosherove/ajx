@@ -4214,11 +4214,11 @@
   ],
   [
    "priv: 5e:1f:de:1e:2c:69:31:09:8e:99:95:bd:72:ba:3d:90:3e:ec:02:28:66:ad:c3:11:6c:da:a3:79:40:88:c7:40 pub: a4:b1:c2",
-   "\n<private key removed> pub: <secret removed>"
+   "<private key removed> pub: <secret removed>"
   ],
   [
    "Private-Key: (256 bit) priv: d5:f6:46:8b:a4:a1:1c:20:d8:13:92:cf:04:b0:f2: ef:c8:ae:a6:d7:8f:a0:7d:0a:d8:05:da:4e:f2:2e: 12:3e pub: a4:b1",
-   "Private-Key: <secret removed>\n<private key removed> pub: <secret removed>"
+   "Private-Key: <secret removed>"
   ],
   [
    "$ openssl pkey -text\npriv:\n    8d:1e:62:c5:fc:8b:0c:fa:6a:d3:a0:81:01:b6:aa:\n    a1:a4:b9:bf:15\n    0f:",
@@ -4231,6 +4231,38 @@
   [
    "{\"out\": \"prime1:\\n    18:d0:9c:c8:61:72:f3:52:44:49:77:fd:c7:e8:9c:\\n    25:5f:e4:12:cd:7f:40:33:bd:b4:14:16:8f:df:95:\\n    ef:3a\", \"exit\": 1}",
    "{\"out\": \"<private key removed>\", \"exit\": 1}"
+  ],
+  [
+   "The private key: 43:ca:96:e9:4a:c7:d1:72:0b:95:a2:54:bb:b8:57:f6:ce:17:2c:e8:c5:25:1f:6e:c7:3d:2e:b8:19:3d:52:e1.\nok",
+   "The <private key removed>.\nok"
+  ],
+  [
+   "publicExponent: 65537 (0x10001)privateExponent:    44:c7:bb:e3:45:bc:4e:f9:14:8f:f8:a3:4a:f1:40:    14:ee:52:53:3d:d8:85:3d:55:d7:c7:67:49:0f:a1prime1:    cf:25:26:fc:8c:d4:65:e7:88:84:83:5c:a1:26:cf:    04:4e:63:01:15:59:a0:8b:58:77:2f:17:ca:05:c1...",
+   "publicExponent: 65537 (0x10001)<private key removed>..."
+  ],
+  [
+   "{\"log\": \"priv:\\n\", \"stream\": \"stdout\"}\n{\"log\": \"    e8:9a:d6:26:98:42:f4:96:28:55:68:78:46:a0:3e:\\n\", \"stream\": \"stdout\"}\n{\"log\": \"    3f:31\\n\", \"stream\": \"stdout\"}\n{\"log\": \"pub:\\n\", \"stream\": \"stdout\"}",
+   "{\"log\": \"priv:\\n\", \"stream\": \"stdout\"}\n{\"log\": \"    <private key removed>\\n\", \"stream\": \"stdout\"}\n{\"log\": \"    <private key removed>\\n\", \"stream\": \"stdout\"}\n{\"log\": \"pub:\\n\", \"stream\": \"stdout\"}"
+  ],
+  [
+   "    \"priv:\\n\",\n    \"    b9:54:84:d2:b9:cd:a0:1a:c2:80:7b:c8:78:41:09:\\n\",\n    \"    e1:bb:0b:6e:25:8b:41:74:c7:5c:01:ec:0e:03:a4:\\n\",\n    \"    aa:48\\n\",\n    \"pub:\\n\"",
+   "    \"<private key removed>\\n\",\n    \"pub:\\n\""
+  ],
+  [
+   "api-1 | priv:\napi-1 |     a6:95:c0:52:6e:fb:b1:17:04:c5:8a:57:da:d5:2b:\ndb-1 | ready 12\napi-1 |     09:da:06:9a:82:d7:df:d1:2c:56:b9:17:b9:f5:b2:\napi-1 |     c5:67:4f:04:67:7f:c6:f8:f0:0f:7a:d3:f1:f0:9e\napi-1 | pub:",
+   "api-1 | <private key removed>\ndb-1 | ready 12\napi-1 |     <private key removed>\napi-1 | pub:"
+  ],
+  [
+   "INFO:root:prime1:\nINFO:root:a6:95:c0:52:6e:fb:b1:17:04:c5:8a:57:da:d5:2b:\nINFO:root:09:da:06:9a:82:d7:df:d1:2c:56:b9:17:b9:f5:b2:... [cut]\nINFO:root:42",
+   "INFO:root:<private key removed>... [cut]\nINFO:root:42"
+  ],
+  [
+   "priv:\n    a6:95:c0:52:6e:fb:b1:17:04:c5:8a:57:da:d5:2b:\n    09:da:06:9a:82:d7:df:d1:2c:56:b9:17:a",
+   "<private key removed>"
+  ],
+  [
+   "priv:\n    77:63:40:00:68:01:3d:c5:40:5f:f2:19:99:c2:98:\n    29:18:55:13:e0:3b:19:c3:02:00:29:4a:a9:c5:69:\n    26:94\n42\n10:00:01\nSHA1 Fingerprint=43:ca:96:e9:4a:c7:d1:72:0b:95:a2:54:bb:b8:57:f6:ce:17:2c:e8:c5:25:1f:6e:c7:3d:2e:b8:19:3d:52:e1",
+   "<private key removed>\n42\n10:00:01\nSHA1 Fingerprint=43:ca:96:e9:4a:c7:d1:72:0b:95:a2:54:bb:b8:57:f6:ce:17:2c:e8:c5:25:1f:6e:c7:3d:2e:b8:19:3d:52:e1"
   ]
  ],
  "kept": [
@@ -4396,6 +4428,8 @@
   "PASS src/auth/__tests__/passwordReset2.test.ts",
   "<input type=\"password\">Enter it</input>",
   "cat tokens.txt | wc -l",
+  "priv: yes\nSHA256 Fingerprint=43:ca:96:e9:4a:c7:d1:72:0b:95:a2:54:bb:b8:57:f6:ce:17:2c:e8:c5:25:1f:6e:c7:3d:2e:b8:19:3d:52:e1",
+  "exp1:\n  00:01:02  00:01:05  00:01:09  00:01:12",
   "pub:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2\nmodulus:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2",
   "prime1:\nprime2:\nnothing here at 10:00",
   "Serial Number:\n    a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2\nSHA256 Fingerprint=a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2:d3:a4:b1:c2",
