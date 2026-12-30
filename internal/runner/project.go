@@ -435,6 +435,9 @@ func stoodThen(out, place string, then M) bool {
 			last = is.ModTime()
 		}
 	}
+	if last.After(time.Now()) { // the clock went back since
+		return false
+	}
 	entries, _ := os.ReadDir(out)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return util.ChangedBefore(filepath.Join(out, e.Name()), last) })
 }

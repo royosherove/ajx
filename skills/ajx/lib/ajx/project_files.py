@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import stat
+import time
 import unicodedata
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -760,7 +761,7 @@ def _stood_then(out, place, then):
     with suppress(OSError):
         if then.get("ino") and not runner._copy_of(then, out):
             last = max((os.stat(path).st_mtime_ns for path in glob.glob(f"{glob.escape(place)}/runs/*/state.json")), default=0)
-            return any(entry.stat(follow_symlinks=False).st_ctime_ns < last for entry in os.scandir(out))
+            return last <= time.time_ns() and any(entry.stat(follow_symlinks=False).st_ctime_ns < last for entry in os.scandir(out))
     return False
 
 
