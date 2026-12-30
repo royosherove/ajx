@@ -422,7 +422,7 @@ func (r *Run) whyNotKept() (why, more string) {
 			unread = unread || each != sign
 		}
 	} else if names, unread = r.goneElsewhere(); len(names) > 0 {
-		whose, way = "an earlier run of this trial", " (under any name)"
+		whose, way = "an earlier run of this trial", " (under any name). When the reports of that run are deleted and its cleanup is still owed, this ends once that cleanup is confirmed: `ajx status` names the command"
 	} else {
 		return "", ""
 	}

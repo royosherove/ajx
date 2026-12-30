@@ -292,7 +292,7 @@ def _why(run):
     unread = names and set(run.state["given"]) - {_marks(run, False)[1]}
     if not names:
         (names, unread), whose = _gone_elsewhere(run), "an earlier run of this trial"
-        way = " (under any name)"
+        way = " (under any name). When the reports of that run are deleted and its cleanup is still owed, this ends once that cleanup is confirmed: `ajx status` names the command"
     if not names:
         return "", ""
     key = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)" if unread else ""

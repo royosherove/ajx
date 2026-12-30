@@ -2877,7 +2877,7 @@ class Run(held_sign_in.Holder):
         try:
             if problems:   # refuse_start let the attempt in, to clean up what it began
                 raise RuntimeError("; ".join(problems))
-            for name in ("execute.raw.jsonl", "execute.stderr.txt") if self.reports else ():   # a second name from the first line on: the worker can delete them
+            for name in ("runner.printed.execute.json", "execute.raw.jsonl", "execute.stderr.txt") if self.reports else ():   # a second name from the first line on: the worker can delete them
                 with suppress(OSError):
                     (self.run_dir / name).touch()
                     util.wrote(self.run_dir / name, grows=True)
@@ -6261,10 +6261,16 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
+            project_files.renamed(spec, out)
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
             if not (another := kept_reports.another_trials(out)):
-                project_files.question(out, mine=True)
+                try:
+                    project_files.question(out, mine=True)
+                except specmod.SpecError:   # what still works has no time limit, whatever the answer is
+                    left_worker._end([one for one in left_worker.look(out, named, every=True) if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
+                                      and kept_reports._record(out / "runs" / one["run"] / "state.json").get("stages", {}).get("execute", {}).get("status") == "running"], log)
+                    raise
                 project_files.looks_again(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         def looks():

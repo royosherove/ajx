@@ -618,7 +618,7 @@ def apart_parts(out):
         name, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
         owed = cleanup_owed(_trial_file(folder), folder, name, Path(copy))
         said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
-                          kept.Now(), [], False, False) | {"owed": bool(owed)} | (_in_console(owed) if owed else {}))
+                          kept.Now(), [], False, False) | {"owed": bool(owed)} | (_in_console(f"{owed} When that is confirmed, this copy goes, and its reports with it.") if owed else {}))
     return said
 
 
@@ -702,6 +702,23 @@ def killed_elsewhere(trial, here):
             if out != os.path.realpath(here) and str(trial) in [_trial_file(folder) for folder in (f"{store}/reports", *glob.glob(f"{glob.escape(store)}/apart/*"))] and not runner.at_work(out):
                 found.append(out)
     return found
+
+
+def renamed(spec, out):
+    """Refuses a run in a folder that had another name when something of it waits for a person: ajx knows its copies by the old name. It cannot take them
+    over, for a copy (`cp -r`) whose original is away looks the same."""
+    from . import left_worker   # it imports this module
+    was = str(kept_reports._record(f"{out}/matrix-plan.json").get("output_dir") or "")
+    if not was or was == os.path.realpath(out) or os.path.lexists(was):
+        return
+    waits, apart = kept_reports.waits_at(was, out)
+    names = [os.path.basename(copy) for copy in waits + [copy for copy in apart if owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))]]
+    if names:
+        left = left_worker.texts(was, None, str(spec["path"]), False)[0]
+        left = left and f"Also {left}"
+        raise specmod.SpecError(f"the attempts in this folder were made in `{was}`, which is not there now. ajx still has reports or an owed cleanup of {inputfiles.listing(list(dict.fromkeys(names)))} from there, "
+                                "and not all of that is in this folder. Nothing was started. If you renamed or moved this folder, move it back (and what stands there now aside), type `ajx status` and `ajx run` "
+                                f"there, do what they say, and rename it then. If it is a copy, use a new output_dir, where all attempts are paid again. {left}".strip())
 
 
 def attempts_of(out):
