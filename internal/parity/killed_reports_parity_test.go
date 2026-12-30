@@ -160,8 +160,7 @@ func TestParityACleanupThatFailsIsNotForgotten(t *testing.T) {
 					if err := os.Remove(dir + "fixed"); err != nil {
 						t.Fatal(err)
 					}
-					command = regexp.MustCompile("--stages [a-z,]+").FindString(command)
-					command = "ajx run " + dir + "trial.toml --output " + dir + "own --runs a-r1 " + command + " --cleaned-by-hand"
+					command += " --cleaned-by-hand"
 				}
 				said := typed(t, other, dir, command)
 				if putBack(t, said) { // the worker's files lie in the reports by now: that step comes first
