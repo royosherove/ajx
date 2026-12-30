@@ -20,11 +20,6 @@ func TestExportCopiesAChangedPageAsItIs(t *testing.T) {
 	if err := util.WriteJSON(filepath.Join(at, "run.json"), record); err != nil {
 		t.Fatal(err)
 	}
-	verify := util.ReadMap(filepath.Join(at, "verify.json"))
-	verify["outcome"] = "partial" // the pages have to be made anew for it
-	if err := util.WriteJSON(filepath.Join(at, "verify.json"), verify); err != nil {
-		t.Fatal(err)
-	}
 	page := filepath.Join(at, "report.html")
 	data, _ := os.ReadFile(page)
 	const words = "Make the quick-start export command executable"
@@ -41,9 +36,20 @@ func TestExportCopiesAChangedPageAsItIs(t *testing.T) {
 	if code != 0 || strings.Contains(string(copied), words) || !strings.Contains(string(copied), "[cut]") || string(now) != cut {
 		t.Fatalf("export: %d %s %s", code, text, errText)
 	}
-	if said := strings.Join(util.Strings(decode(t, text)["warnings"]), " "); !strings.Contains(said, "report.html") ||
-		!strings.Contains(said, "copied as they are in "+at) || !strings.Contains(said, "it is partial now") {
+	if said := strings.Join(util.Strings(decode(t, text)["warnings"]), " "); !strings.Contains(said, "report.html") || !strings.Contains(said, "copied as they are in "+at) {
 		t.Fatal(said)
+	}
+	verify := util.ReadMap(filepath.Join(at, "verify.json"))
+	was := verify["outcome"]
+	for _, outcome := range []any{"partial", was} { // a page with an older verdict is not handed on
+		verify["outcome"] = outcome
+		if err := util.WriteJSON(filepath.Join(at, "verify.json"), verify); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--force"); (code == 0) != (outcome == was) ||
+			strings.Contains(errText, "show an older verdict") != (outcome != was) {
+			t.Fatal(outcome, code, errText)
+		}
 	}
 	if err := os.Remove(page); err != nil {
 		t.Fatal(err)

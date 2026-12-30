@@ -341,8 +341,7 @@ class ExportCliTest(unittest.TestCase):
             out = Path(tmp) / "matrix"
             shutil.copytree(Path(__file__).resolve().parents[3] / "docs" / "example-report", out)
             at = out / "runs" / run
-            for name, change in (("run.json", {"example": False}), ("verify.json", {"outcome": "partial"})):   # the pages have to be made anew for it
-                (at / name).write_text(json.dumps({**json.loads((at / name).read_text()), **change}))
+            (at / "run.json").write_text(json.dumps({**json.loads((at / "run.json").read_text()), "example": False}))
             page = at / "report.html"
             self.assertIn(words, page.read_text())
             page.write_text(page.read_text().replace(words, "[cut]"))
@@ -350,8 +349,13 @@ class ExportCliTest(unittest.TestCase):
             code, stdout, stderr = _run_cli(["export", str(out), "--run", run])
             copied = (out / "share" / run / "report.html").read_text()
             self.assertEqual((code, words in copied, "[cut]" in copied, page.read_text() == cut), (0, False, True, True), stderr)
-            for said in ("changed after ajx wrote it", f"copied as they are in {at}", "it is partial now"):
+            for said in ("changed after ajx wrote it", f"copied as they are in {at}"):
                 self.assertIn(said, stdout)
+            verify = json.loads((at / "verify.json").read_text())
+            for outcome in "partial", verify["outcome"]:   # a page with an older verdict is not handed on
+                (at / "verify.json").write_text(json.dumps({**verify, "outcome": outcome}))
+                code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
+                self.assertEqual((code, "show an older verdict" in stderr), (0, False) if outcome == verify["outcome"] else (1, True), stderr)
             page.unlink()
             code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
             self.assertEqual((code, page.exists()), (1, False))

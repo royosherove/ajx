@@ -783,13 +783,14 @@ def refresh_outcome(run_dir):
 
 
 def as_on_disk(run_dir, changed):
-    """Which pages of a run are not as ajx wrote them, and what they do not say for that reason: an export copies them all as they are. "": none."""
+    """Which pages of a run are not as ajx wrote them, and what they do not say for that reason: an export copies them all as they are. "": none.
+    With another verdict on them than the checks have now they cannot be handed on: that is a RefreshError."""
     names = [name for name in ("report.html", "pretty-journey.html", "asks.md")
              if edited_page(run_dir / name)[0] or not page_marked(run_dir / name)]
     if not names:
         return ""
-    said = (f"{', '.join(names)}: changed after ajx wrote it, or written by an older ajx. So the pages were copied as they are in {run_dir}, "
-            "and not made anew")
+    why = f"{', '.join(names)}: changed after ajx wrote it, or written by an older ajx"
+    said = f"{why}. So the pages were copied as they are in {run_dir}, and not made anew"
     records = []
     for name in ("run.json", "verify.json", "state.json"):
         try:
@@ -800,9 +801,13 @@ def as_on_disk(run_dir, changed):
     run = records[0]
     if (run.get("changed_since_this_run") or "") != changed:
         said += ". They do not say what changed in the trial since"
+    shown = run.get("task_outcome_verified")
     with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
-        if _refresh_verdict(*records):
-            said += f". They can show an older verdict: it is {run.get('task_outcome_verified')} now"
+        _refresh_verdict(*records)
+    if run.get("task_outcome_verified") != shown:
+        raise RefreshError(f"the pages in {run_dir} show an older verdict ({shown}), and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
+                           f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. `ajx report` with the "
+                           "trial makes them anew and keeps yours beside them. Look at the new ones, then export")
     return said
 
 

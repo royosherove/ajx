@@ -191,8 +191,10 @@ func cmdExport(ns *Namespace) (int, error) {
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
 	}
-	asOnDisk := render.AsOnDisk(runDir, changed)
-	if asOnDisk != "" {
+	asOnDisk, err := render.AsOnDisk(runDir, changed)
+	if err != nil {
+		return failJ("export: " + err.Error())
+	} else if asOnDisk != "" {
 		// A page made anew can have again what the person took out of this one.
 	} else if err := render.RefreshOutcome(runDir); err != nil {
 		return failJ("export: " + err.Error())

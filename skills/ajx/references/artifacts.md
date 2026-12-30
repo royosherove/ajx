@@ -440,7 +440,7 @@ of the finished attempts has a second name in the store.
   A copy (`cp -r`) of an attempt that was killed looks changed too: its report is whole when nothing was taken out, but the reporter tells the journey.
   ajx cannot keep a secret away that the agent reads again by itself in a new attempt.
 - **What you took out of one page only:** `ajx run` and `ajx ci` leave a page of a finished attempt as it is, unless its verdict changed. `ajx report`, or a stage that you name, makes it anew from the files above: yours is kept as `<name>.earlier.*`, and the line says so.
-  `ajx export` copies the page that is there, and says so; `export --ask ... --format issue` is made from `asks.json` and `telemetry.execute.json`, never from `asks.md`.
+  `ajx export` copies the page that is there, and says so (when the checks have another verdict now than such a page, it writes nothing and names `ajx report`); `export --ask ... --format issue` is made from `asks.json` and `telemetry.execute.json`, never from `asks.md`.
 - When you change them during a run, what you wrote stays. When git also
   puts another verdict there in that run, the verdict of ajx wins: its reports come back as they were, with the secret, and the line that says so tells you to do it again. An attempt at work gets back each file that you change.
   In its store ajx has the reports as they were until the run ends. After a kill they stay there until the next `ajx run` ends, and `ajx status` names the folder when a file in it is not as in the reports now (it does not compare `state.json` and `run.json`): delete that folder too.

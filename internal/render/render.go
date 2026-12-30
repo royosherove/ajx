@@ -1455,8 +1455,8 @@ func RefreshOutcome(runDir string) (err error) {
 }
 
 // AsOnDisk names the pages of a run that are not as ajx wrote them, and what they do not say for that reason: an export copies them all as
-// they are. "": none.
-func AsOnDisk(runDir, changed string) string {
+// they are. "": none. With another verdict on them than the checks have now they cannot be handed on: that is the error.
+func AsOnDisk(runDir, changed string) (string, error) {
 	var names []string
 	for _, name := range []string{"report.html", "pretty-journey.html", "asks.md"} {
 		if edited, _ := util.EditedPage(filepath.Join(runDir, name)); edited || !util.PageMarked(filepath.Join(runDir, name)) {
@@ -1464,17 +1464,20 @@ func AsOnDisk(runDir, changed string) string {
 		}
 	}
 	if len(names) == 0 {
-		return ""
+		return "", nil
 	}
-	said := strings.Join(names, ", ") + ": changed after ajx wrote it, or written by an older ajx. So the pages were copied as they are in " + runDir + ", and not made anew"
+	why := strings.Join(names, ", ") + ": changed after ajx wrote it, or written by an older ajx"
+	said := why + ". So the pages were copied as they are in " + runDir + ", and not made anew"
 	run := util.ReadMap(filepath.Join(runDir, "run.json"))
 	if util.S(run["changed_since_this_run"]) != changed {
 		said += ". They do not say what changed in the trial since"
 	}
-	if refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
-		said += ". They can show an older verdict: it is " + pyfmt.Str(run["task_outcome_verified"]) + " now"
+	shown := run["task_outcome_verified"]
+	if refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && !pyfmt.Equal(run["task_outcome_verified"], shown) {
+		return "", fmt.Errorf("the pages in %s show an older verdict (%s), and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
+			"what you took out could be in them again. `ajx report` with the trial makes them anew and keeps yours beside them. Look at the new ones, then export", runDir, pyfmt.Str(shown), pyfmt.Str(run["task_outcome_verified"]), why)
 	}
-	return said
+	return said, nil
 }
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
