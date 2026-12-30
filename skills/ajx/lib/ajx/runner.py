@@ -3942,7 +3942,8 @@ class Run(held_sign_in.Holder):
 
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
-        and that this attempt may not have made. The person can have started it since."""
+        and that this attempt may not have made. The person can have started it since. The script before docker holds that
+        too (docker_guard), but it does not see `sudo docker` or a full path: there only these words tell."""
         if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
             return ""
         cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []

@@ -2379,7 +2379,8 @@ func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
 }
 
 // othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
-// that they name and that this attempt may not have made. The person can have started it since.
+// that they name and that this attempt may not have made. The person can have started it since. The script before docker
+// holds that too (lookAtDocker), but it does not see `sudo docker` or a full path: there only these words tell.
 func (r *Run) othersStack(ctx *plugin.Ctx) string {
 	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""

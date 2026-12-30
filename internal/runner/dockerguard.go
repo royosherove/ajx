@@ -522,7 +522,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	brought, grown := r.guardDid("brought"), false
 	last, listed := seen["last"]
 	first, again := first && !listed, listed && r.dockerKnown == nil // again: the first look of this ajx at an attempt of the one before
-	late := !first && (seen == nil || seen["late"] == true)          // no list from before the first command
+	late := !first && (seen == nil || seen["late"] == true)          // no list from before the first command: docker was off then, so only the age of a thing tells
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
 	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))
 	old := func(made time.Time, bad error) bool {

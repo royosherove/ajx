@@ -280,7 +280,7 @@ def _look(run, first=False):
     brought = docker_notes.did(run, "brought")
     last, known = (run.state.get("docker_seen") or {}).get("last"), run.docker_known
     first, again = first and last is None, last is not None and known is None   # again: the first look of this ajx at an attempt of the one before
-    seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
+    seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command: docker was off then, so only the age of a thing tells
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
 
