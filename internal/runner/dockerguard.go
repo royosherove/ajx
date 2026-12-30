@@ -451,7 +451,7 @@ func (r *Run) heldDocker(names string) M {
 		look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
 	}
 	return M{"why": why,
-		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
+		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial, or a try of this one that was killed, left", "own": own,
 		"or": look + "remove it with `docker rm -f" + containers + rest + "`"}
 }
 
