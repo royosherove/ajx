@@ -2889,12 +2889,7 @@ func (r *Run) stageNarrate() error {
 	taken, pages := "", util.MapOr(r.State["pages"])
 	if resumes && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
 		taken = util.StreamWasChanged
-		// Without a digest a copy looks changed too. When the agent's own log has nothing more than that file, there is nothing to hold back.
-		if now, err := r.Harness.Normalize(ctx, "execute", nil); err == nil && pages["execute.raw.jsonl"] == nil && now["left_out"] == int64(0) {
-			taken = ""
-		}
-	}
-	if taken == "" && pages["digest.narrator.md"] != nil && spec.WhyKept(filepath.Join(r.RunDir, "digest.narrator.md"), pages) != "" {
+	} else if pages["digest.narrator.md"] != nil && spec.WhyKept(filepath.Join(r.RunDir, "digest.narrator.md"), pages) != "" {
 		taken = "digest.narrator.md was changed after ajx wrote it"
 	}
 	if resumes && taken != "" {

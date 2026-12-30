@@ -4382,11 +4382,7 @@ class Run(held_sign_in.Holder):
         pages, taken = self.state.get("pages") or {}, ""
         if resumes and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
             taken = taken_out.STREAM_WAS_CHANGED
-            # Without a digest a copy looks changed too. When the agent's own log has nothing more than that file, there is nothing to hold back.
-            if not pages.get("execute.raw.jsonl"):
-                with suppress(Exception):
-                    taken = "" if self.harness.normalize(ctx, "execute").get("left_out") == 0 else taken
-        if not taken and pages.get("digest.narrator.md") and kept_reports.why_kept(str(narrator_digest), pages):
+        elif pages.get("digest.narrator.md") and kept_reports.why_kept(str(narrator_digest), pages):
             taken = "digest.narrator.md was changed after ajx wrote it"
         if resumes and taken:
             resumes = None

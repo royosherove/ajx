@@ -685,13 +685,10 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 	}
 	for _, rowAny := range s.readJSONL(hits[0]) {
 		row := util.MapOr(rowAny)
-		msg, _ := row["message"].(M)
 		if util.Truthy(row["isSidechain"]) {
-			for _, block := range util.Maps(msg["content"]) {
-				_ = printed.now(s, msg["id"], block) // counted only
-			}
 			continue
 		}
+		msg, _ := row["message"].(M)
 		ts := row["timestamp"]
 		if row["type"] == "assistant" && msg != nil && util.Truthy(msg["id"]) {
 			mid := s.pyStr(msg["id"])
@@ -756,10 +753,8 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 			}
 		}
 	}
-	if printed != nil {
-		out["left_out"] = printed.leftOut
-	}
 	if printed != nil && printed.leftOut > 0 {
+		out["left_out"] = printed.leftOut
 		limitations = append(limitations, fmt.Sprintf("%s: %s; %d texts that only the agent's own log has were left out", stage, util.StreamWasChanged, printed.leftOut))
 	}
 	out["events"] = events
@@ -822,8 +817,8 @@ type inStream struct {
 
 func blockKey(s *scope, message any, block M) string {
 	switch block["type"] {
-	case "text", "thinking":
-		return util.S(block["type"]) + " of " + s.pyStr(message)
+	case "text":
+		return "text of " + s.pyStr(message)
 	case "tool_use":
 		return "call " + idKey(block["id"])
 	case "tool_result":
@@ -850,7 +845,7 @@ func (p *inStream) now(s *scope, message any, block M) (is M) {
 	if left := p.blocks[key]; len(left) > 0 {
 		is, p.blocks[key] = left[0], left[1:]
 	}
-	for _, part := range []string{"text", "thinking", "name", "input", "content"} {
+	for _, part := range []string{"text", "name", "input", "content"} {
 		if s.dumps(is[part], true) != s.dumps(block[part], true) {
 			p.leftOut++
 			break

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import util
 
-STREAM_WAS_CHANGED = "execute.raw.jsonl was changed after the agent wrote it, or is gone"
+STREAM_WAS_CHANGED = "execute.raw.jsonl is not as ajx left it (changed, deleted, or copied after a kill)"
 _STAMPED = re.compile(rb'(?m)^\{"at": ?"([^"]+)"')
 
 
@@ -39,7 +39,7 @@ class InStream:
     @staticmethod
     def _key(message, block):
         kind = block.get("type") if isinstance(block, dict) else None
-        return {"text": (kind, message), "thinking": (kind, message), "tool_use": ("call", block.get("id")), "tool_result": ("result", block.get("tool_use_id"))}.get(kind) if kind else None
+        return {"text": ("text", message), "tool_use": ("call", block.get("id")), "tool_result": ("result", block.get("tool_use_id"))}.get(kind) if kind else None
 
     def add(self, ev):
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -53,6 +53,6 @@ class InStream:
         if not key:
             return block
         found = self.blocks[key].pop(0) if self.blocks.get(key) else None
-        if any((found or {}).get(part) != block.get(part) for part in ("text", "thinking", "name", "input", "content")):
+        if any((found or {}).get(part) != block.get(part) for part in ("text", "name", "input", "content")):
             self.left_out += 1
         return found

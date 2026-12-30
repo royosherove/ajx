@@ -29,4 +29,4 @@ func StreamChanged(path string, state M) bool {
 }
 
 // StreamWasChanged is said of it.
-const StreamWasChanged = "execute.raw.jsonl was changed after the agent wrote it, or is gone"
+const StreamWasChanged = "execute.raw.jsonl is not as ajx left it (changed, deleted, or copied after a kill)"
