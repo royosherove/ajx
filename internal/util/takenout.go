@@ -13,39 +13,37 @@ import (
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
 
-// StreamNote lies beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that (StreamChanged).
+// StreamNote lies beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that.
 func StreamNote(path string) string {
-	stage, _, _ := strings.Cut(filepath.Base(path), ".")
-	return filepath.Join(filepath.Dir(path), "runner.printed."+stage+".json")
+	return filepath.Join(filepath.Dir(path), "runner.printed."+strings.TrimSuffix(filepath.Base(path), ".raw.jsonl")+".json")
 }
 
-// streamNote writes that note: a person can change the other file while the worker works, and a kill leaves no end.
+// streamNote writes it: a person can change the other file while the worker works, and a kill leaves no end.
 type streamNote struct {
 	size int64
 	sum  hash.Hash
 	file *os.File
 }
 
-func newStreamNote(path string) *streamNote {
-	p := &streamNote{sum: sha256.New()}
+func newStreamNote(path string) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
-		p.file, _ = os.Create(StreamNote(path))
+		n.sum = sha256.New()
+		n.file, _ = os.Create(StreamNote(path))
+		n.add(nil)
 	}
-	p.add(nil)
-	return p
+	return n
 }
 
-func (p *streamNote) add(data []byte) {
-	if p != nil { // not the error output
-		p.size += int64(len(data))
-		p.sum.Write(data)
-		_, _ = p.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%x\"}\n", p.size, p.sum.Sum(nil)), 0) // it can be behind on a full disk, never before
+func (n *streamNote) add(data []byte) {
+	if n.file != nil {
+		n.size += int64(len(data))
+		n.sum.Write(data)
+		_, _ = n.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%x\"}\n", n.size, n.sum.Sum(nil)), 0) // it can be behind on a full disk, never before
 	}
 }
 
-// StreamChanged: a *.raw.jsonl is not as ajx left it: what ajx printed into it is on record beside it (StreamNote). A plugin that writes the
-// file itself has a digest in the state of the attempt instead. An older ajx has neither after a kill, then the time tells: ajx stamps each
-// line as it comes, so a later time of the file is somebody else's. An empty one is as old as the start.
+// StreamChanged: a *.raw.jsonl is not as ajx left it, by its StreamNote. Of a plugin that writes the file itself, state (of the attempt) has a digest.
+// An older ajx has neither after a kill: then the time tells, as ajx stamps each line when it comes. An empty one is as old as the start.
 func StreamChanged(path string, state M) bool {
 	info, err := os.Lstat(path)
 	data, _ := os.ReadFile(path) // one that is not there is as an empty one: a plugin can record nothing

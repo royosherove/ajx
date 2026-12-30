@@ -21,10 +21,10 @@ type recording struct {
 	mu      sync.Mutex
 	size    int64 // whole lines only once a write failed: half a record is cut off again
 	waiting []byte
-	tried   time.Time   // the last write that failed; zero when none did since
-	lines   int         // lost
-	err     error       // why
-	note    *streamNote // of the worker's own words
+	tried   time.Time  // the last write that failed; zero when none did since
+	lines   int        // lost
+	err     error      // why
+	note    streamNote // of the worker's own words
 }
 
 // waitingBytes is how much may wait for the disk. Tests lower it.
@@ -84,6 +84,7 @@ func (r *recording) end() (int, error) {
 	}
 	printedAll(r.file)
 	err := r.file.Close()
+	_ = r.note.file.Close()
 	if r.lines > 0 {
 		err = r.err
 	}
