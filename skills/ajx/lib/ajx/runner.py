@@ -5183,6 +5183,8 @@ class Run(held_sign_in.Holder):
             self.mark("execute", "interrupted", note="ajx was not running when this run was resumed; the worker "
                                                      "may have been killed or finished unobserved")
             self.log(f"[{self.run_id}] execute was interrupted; keeping its evidence, not re-running the task")
+            if said := compose_name.counts_as_workers(self.spec):   # the cleanup comes next, and not each person asked for the status
+                self.log(f"[{self.run_id}] {said.strip()}")
         elif self.status("execute") == "done" and self.status("teardown") not in TERMINAL and not self.state.get("worker_cleanup"):
             # The worker ended by itself in an earlier run (--stages prepare,execute). What it left stays
             # up for the checks, as in one run; teardown ends it. (Not when teardown was cut: a rerun does not

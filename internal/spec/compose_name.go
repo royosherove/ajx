@@ -280,10 +280,33 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 // SpeaksOfDocker: a command of the trial or its worker, or a file of the project that can lead a command, works with docker.
 func SpeaksOfDocker(sp M) (says bool) {
 	read := func(file, text string) { says = says || worksWithDocker.MatchString(file+"\n"+text) }
-	if read("", fmt.Sprint(sp["setup"], sp["preflight"], sp["verify"], sp["teardown"], sp["adapters"])); !says {
-		fixedNames(sp, read)
+	commands := fmt.Sprint(sp["setup"], sp["preflight"], sp["verify"], sp["teardown"], sp["adapters"])
+	if read("", commands); says {
+		return true
 	}
+	key := fmt.Sprint(sp["path"], util.Get(sp, "task", "fixture_dir"), commands)
+	if was, ok := docksRead.Load(key); ok && time.Since(was.(docks).at) < time.Minute {
+		return was.(docks).says
+	}
+	fixedNames(sp, read)
+	docksRead.Store(key, docks{says, time.Now()})
 	return says
+}
+
+// docksRead: the page asks every few seconds, and a project can have thousands of files.
+var docksRead sync.Map
+
+type docks struct {
+	says bool
+	at   time.Time
+}
+
+// CountsAsWorkers stands before the cleanup of an attempt whose ajx was killed; "" for a trial without docker.
+func CountsAsWorkers(sp M) string {
+	if !SpeaksOfDocker(sp) {
+		return ""
+	}
+	return "What came into docker while its worker worked can count as the worker's: then the cleanup removes it. "
 }
 
 // literalNames are the names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is

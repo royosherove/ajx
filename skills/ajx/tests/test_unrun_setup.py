@@ -94,7 +94,7 @@ class UnrunSetupTests(unittest.TestCase):
             self.assertEqual(unrun_setup._in_short(run), said)
         for case in SHARED["starts"]:
             with self.subTest(case["name"]):
-                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                spec = {"path": "/nowhere/trial.toml", "task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
                         **{key: [one if isinstance(one, dict) else {"type": "shell", "run": one, "location": "host" if key == "verify" else "environment"} for one in case.get(key, ())]
                            for key in ("setup", "preflight", "verify", "teardown")}}
                 if "network" in case:

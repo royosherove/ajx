@@ -262,6 +262,9 @@ func (r *Run) detectInterrupted() error {
 			return err
 		}
 		r.Log(fmt.Sprintf("[%s] execute was interrupted; keeping its evidence, not re-running the task", r.RunID))
+		if said := spec.CountsAsWorkers(r.Spec); said != "" { // the cleanup comes next, and not each person asked for the status
+			r.Log(fmt.Sprintf("[%s] %s", r.RunID, strings.TrimSpace(said)))
+		}
 	}
 	if r.Status("execute") == "done" && !isTerminal(r.Status("teardown")) && r.State["worker_cleanup"] == nil {
 		// The worker ended by itself in an earlier run (--stages prepare,execute).
