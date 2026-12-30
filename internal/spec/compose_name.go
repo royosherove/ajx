@@ -286,6 +286,14 @@ func SpeaksOfDocker(sp M) (says bool) {
 	return says
 }
 
+// CountsAsWorkers stands before the cleanup of an attempt whose ajx was killed; "" for a trial without docker.
+func CountsAsWorkers(sp M) string {
+	if !SpeaksOfDocker(sp) {
+		return ""
+	}
+	return "What came into docker while its worker worked can count as the worker's. A cleanup that removes such things then removes it too. "
+}
+
 // literalNames are the names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is
 // missed costs the person their stack. So one can be another program's password, and is only told when docker has a project of that name.
 func literalNames(text, file string) (names [][2]string) {

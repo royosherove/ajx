@@ -1264,7 +1264,23 @@ func modelSuggestions(harness string, seen map[string][]any) []any {
 	return append(out, seen[harness]...)
 }
 
-func trialView(trial string, sp M, loadErr string, out string) M {
+// ownNotes keeps the last answer for a moment: the page asks every few seconds, and a project can have thousands of files.
+var ownNotes struct {
+	sync.Mutex
+	key, says string
+	at        time.Time
+}
+
+func runsAsYou(trial, plan string, sp M, items []spec.PlanItem) string {
+	ownNotes.Lock()
+	defer ownNotes.Unlock()
+	if key := trial + "\n" + plan; ownNotes.key != key || time.Since(ownNotes.at) > 10*time.Second { // the plan does not cover a script outside the project
+		ownNotes.key, ownNotes.says, ownNotes.at = key, strings.Join(spec.OwnNotes(sp, items), ""), time.Now()
+	}
+	return ownNotes.says
+}
+
+func trialView(trial string, sp M, loadErr, out, plan string) M {
 	data, _ := os.ReadFile(trial)
 	text := strings.ToValidUTF8(string(data), "�")
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n") // read_text's universal newlines
@@ -1349,7 +1365,7 @@ func trialView(trial string, sp M, loadErr string, out string) M {
 		planned = append(planned, spec.PlanItem{Cell: c, Rep: 1})
 	}
 	extra := M{
-		"runs_as_you":  strings.Join(spec.OwnNotes(sp, planned), ""), // before any check, for one press checks and starts
+		"runs_as_you":  runsAsYou(trial, plan, sp, planned), // before any check, for one press checks and starts
 		"report_payer": spec.ReportPayer(sp, planned),
 		"id":           t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
 		"timeout_seconds": t["timeout_seconds"], "narrate_timeout_seconds": t["narrate_timeout_seconds"],
@@ -1797,7 +1813,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, foreignLock(out))
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
-		"trial": trialView(trial, sp, loadErr, out),
+		"trial": trialView(trial, sp, loadErr, out, sha),
 		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"], "parts": plan["parts"],
 			"approval": approval(entries, sha), "ready_to_start": readyToStart, "not_ready": notReady},
 		"readiness":     ready,

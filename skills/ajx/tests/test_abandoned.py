@@ -21,7 +21,7 @@ class AbandonedTest(unittest.TestCase):
         def lock(host, pid, at):
             return json.dumps({"host": host, "pid": pid, "at": at, "started": worker_owner.process_start(pid)[0]})
 
-        plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}}
+        plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}, "task": {}, "path": "/nowhere/trial.toml", "setup": [], "preflight": [], "verify": [], "teardown": []}
         here, dead = socket.gethostname(), (1 << 22) + 7  # above the highest pid of either system
         for what, text, gone in (
                 ("no lock", None, True),
@@ -66,7 +66,7 @@ class AbandonedTest(unittest.TestCase):
             self.assertTrue(abandoned.look(run, state))
 
     def test_what_is_left_of_a_journey_that_was_cut(self):  # the same table as internal/runner/abandoned_test.go
-        plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}}
+        plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}, "task": {}, "path": "/nowhere/trial.toml", "setup": [], "preflight": [], "verify": [], "teardown": []}
         box, nothing = {"backend": "container"}, "nothing of it is left to clean up"
         for teardown, environment, end, call, want in (
                 ("ok", None, None, True, " --stages release,archive"),

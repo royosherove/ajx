@@ -168,6 +168,8 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if found["cleanup"] != "ran":
         state = next((state for _, folder, state in inputfiles._attempts(out, every=True) if folder.name == run_id), {})
         deletes = compose_name.cleanup_deletes(spec, inputfiles._dict(state.get("paths")).get("workspace") or "")
+        if found["worker"] != "not_started":
+            deletes += compose_name.counts_as_workers(spec)
         does, again = deletes + does, again and deletes + again
     if again and found["cleanup"] == "ran" and (found["box"] or found["call"] and found["stage"] in ("narrate", "extract")):   # no teardown: it ended well
         return f"{again}end what may still run of it with: {command} --stages release,archive"

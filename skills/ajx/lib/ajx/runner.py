@@ -5171,6 +5171,7 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
         if self.status("teardown") == "running" and (self.state.get("teardown") or {}).get("status") == "ok":
             self.mark("teardown", "done")  # every command had passed; only the mark of its end is missing
+        killed = "running" in map(self.status, ("execute", "verify", "teardown"))
         if self.status("execute") == "running":
             self._end_worker(recovery=True)
             self._end_recorded_container()
@@ -5191,6 +5192,8 @@ class Run(held_sign_in.Holder):
         elif self.status("execute") in TERMINAL and (not util.worker_settled(self.state) or (self.run_dir / "runner.container.json").exists()):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
             self._end_recorded_container()
+        if killed and (said := compose_name.counts_as_workers(self.spec)):   # the cleanup comes next, and not each person asked for the status
+            self.log(f"[{self.run_id}] {said.strip()}")
 
     def worker_left(self):
         """_detect_interrupted has a worker of this attempt to end, or its container."""

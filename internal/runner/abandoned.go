@@ -217,6 +217,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 	}
 	if a.Cleanup != "ran" {
 		deletes := spec.CleanupDeletes(sp, util.S(util.Get(util.ReadMap(filepath.Join(out, "runs", runID, "state.json")), "paths", "workspace")))
+		if a.Worker != "not_started" {
+			deletes += spec.CountsAsWorkers(sp)
+		}
 		does, again = deletes+does, deletes+again
 	}
 	if !planned && a.Cleanup == "ran" && (a.Box || a.Call && (a.Stage == "narrate" || a.Stage == "extract")) { // no teardown: it ended well

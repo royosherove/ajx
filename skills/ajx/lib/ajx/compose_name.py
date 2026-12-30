@@ -206,6 +206,11 @@ def speaks_of_docker(spec):
     return any(map(_WORKS_WITH_DOCKER.search, texts))
 
 
+def counts_as_workers(spec):
+    """Stands before the cleanup of an attempt whose ajx was killed; "" for a trial without docker."""
+    return "What came into docker while its worker worked can count as the worker's. A cleanup that removes such things then removes it too. " if speaks_of_docker(spec) else ""
+
+
 def _literal_names(text, file):
     """The names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is missed costs
     the person their stack. So one can be another program's password, and is only told when docker has a project of that name."""
