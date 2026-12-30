@@ -1179,6 +1179,7 @@ func (r *Run) stagePrepare() error {
 				if err != nil {
 					interruptedCmd = true
 				}
+				r.afterDocker() // on record before the next one: a kill in that one, and this attempt is prepared again
 				return res
 			},
 		})

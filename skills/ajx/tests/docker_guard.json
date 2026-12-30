@@ -845,6 +845,43 @@
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#docker compose -p shop down -v#' -e 's#docker compose -p shop up -d#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p shop up -d; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#true#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; ajx run t1.toml --runs a-r1 --stages teardown,render >>b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
+  },
+  {
+   "name": "what the person made after a preflight failed",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; ajx run trial.toml --no-synthesis; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; printf 'n9\\tn1\\t\\t2026-02-02 00:00:00 +0000 UTC\\n' >>HERE/d/n; printf 'c9\\tc1\\t\\t\\n' >>HERE/d/c; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [
+    "container c1",
+    "network n1",
+    "volume w1"
+   ],
+   "held": "volume w1, network n1, container c1"
+  },
+  {
+   "name": "the same, and docker does not answer when the attempt is prepared again",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"rm -f HERE/d/off; test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; printf 'n9\\tn1\\t\\t2026-02-02 00:00:00 +0000 UTC\\n' >>HERE/d/n; touch HERE/ok; touch HERE/d/off; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1",
+    "volume w1"
+   ],
+   "held": "volume w1, network n1"
+  },
+  {
+   "name": "what the preflight itself made goes, also after three tries",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/made || { docker volume create w1; docker network create n1; docker run -d --name c1; touch HERE/made; }; test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; ajx run trial.toml --no-synthesis; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "a network that the person made before the rest of the stages",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; ajx run trial.toml --stages prepare,execute; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": ""
   }
  ]
 }

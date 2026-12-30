@@ -2653,7 +2653,7 @@ class Run(held_sign_in.Holder):
             self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
-                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
+                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx), docker_guard.after(self))[2])   # after: on record before the next one
             for rec in preflight:
                 kept, rec["auth_errors"] = given.keep_back(self, rec, rec["auth_errors"])
                 rec.update(stdout=kept["stdout"], stderr=kept["stderr"])
@@ -3935,7 +3935,7 @@ class Run(held_sign_in.Holder):
             look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
         off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
-                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left",
+                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or left by `ajx doctor`, by the worker of an earlier attempt of this trial, or by an earlier try of this one (that was killed, or left work in the background)",
                 "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{look}remove it with `docker rm -f{containers}{rest}`"}
 
     def _others_stack(self, ctx):
