@@ -275,7 +275,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
         def calls(tool):
             return kiro(sessionUpdate="tool_call", toolCallId=tool, title=tool, kind="execute")
         streams = {
-            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
                          shows("t2", "other"), shows("t1", "lueotter z"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
             "gemini-cli": [{"type": "init", "session_id": "s"}, *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("The key is q7bl", "ueotter.")),
                            {"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": {}}, {"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"},
@@ -305,6 +305,28 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     tel = plugins.get("harness", name)().normalize(ctx, "execute")
                     self.assertEqual([ev["text"] if ev["kind"] == "text" else ev["output"] for ev in tel["events"]], want)
                     self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1], file))
+
+    def test_a_cut_while_the_agent_works_is_not_written_again(self):
+        def shows(tool, text):
+            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}})
+        for change, want in ((lambda note: note.replace(b"q7blueotter", b"gone"), "gone and more"), (lambda note: b"", " and more")):
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+                raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
+                script = f"echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t1', ' and more')}'"
+                worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", script], tmp, raw, Path(tmp) / "err", 30), kwargs={"pieces": True})
+                worker.start()
+                while b"t2" not in (raw.read_bytes() if raw.exists() else b""):
+                    time.sleep(0.02)
+                time.sleep(0.1)
+                data = stream_note(raw).read_bytes()
+                with stream_note(raw).open("r+b") as handle:   # in place, as nano and vim do it
+                    handle.truncate(0)
+                    handle.write(change(data))
+                go.touch()
+                worker.join(30)
+                note = stream_note(raw).read_text()
+                self.assertNotIn("q7blueotter", note)
+                self.assertIn("and more", note)
 
     def test_an_odd_line_never_stops_the_recording(self):
         """The words are joined from what an agent prints, whatever that is."""

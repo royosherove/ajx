@@ -515,8 +515,7 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     With `record` (every agent) the process runs under an owner that keeps all its descendants
     together, also those in a session of their own (worker_owner.py); `record` is the owner's launch
     record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner. `container`: where the
-    agent itself runs, when the process is only its docker client. `stray`: see end_session. `pieces`: the agent sends its words in small
-    pieces, and stream_note has them joined.
+    agent itself runs, when the process is only its docker client. `stray`: see end_session. `pieces`: see stream_note.
     """
     result = None
     try:
@@ -678,7 +677,7 @@ class _StreamNote:
         self.path, self.line, self.size, self.sum, self.file = str(path), line, 0, hashlib.sha256(), file
         if not line:
             with suppress(OSError):
-                self.file = stream_note(path).open("wb", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
+                self.file = stream_note(path).open("w+b", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
                 wrote(stream_note(path), grows=True)
         self.add(b"")
 
@@ -696,28 +695,32 @@ class _SaidWords:
     """Writes the words, each before its piece is in the raw file."""
 
     def __init__(self, note):
-        self.note, self.waits = note, b""   # waits: for a full disk
-        self.of, self.shown = "", {}   # whose text grows at the end; by a tool so far: another one can come between, then it begins again
+        self.note, self.waits, self.of, self.shown = note, b"", "", {}   # waits: for a full disk. of: whose text grows at the end
 
     def add(self, records):
         for record in records.splitlines():
-            with suppress(ValueError, KeyError, TypeError, RecursionError):
+            with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
                 row = json.loads(record)
                 of, parts = pieces(json.loads(row["line"]))
                 if of and of != self.of:
                     self.of = ""
+                    self.shown.pop("said", None)   # each text of its own
                 for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str)):
-                    if not self.of:
-                        self.of = of
-                        self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n{self.shown.get(of, '')}".encode("utf-8", "surrogatepass")
+                    if not self.of:   # another tool can come between: then a text begins again, as it stands there now
+                        self.of, (start, end) = of, self.shown.get(of, (0, 0))
+                        self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
+                        self.shown[of] = self.end(), 0
+                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000)).replace(b"\0", b"")   # the report has 1500 signs of it
                     self.waits += text.encode("utf-8", "surrogatepass")
-                    if of != "said":
-                        self.shown[of] = (self.shown.get(of, "") + text)[-1500:]
+                    self.shown[of] = self.shown[of][0], self.end()
         self.flush()
+
+    def end(self):
+        return 3 * len(_NOTE_LINE % (0, b"0" * 64)) + self.note.size + len(self.waits)
 
     def flush(self):
         with suppress(OSError, ValueError):
-            done = os.pwrite(self.note.file.fileno(), self.waits, 3 * len(_NOTE_LINE % (0, b"0" * 64)) + self.note.size)
+            done = os.pwrite(self.note.file.fileno(), self.waits, self.end() - len(self.waits))
             self.note.add(self.waits[:done])
             self.waits = self.waits[done:]
 
@@ -736,14 +739,12 @@ def line_changed(line, data):
 
 
 def words_cut(note):
-    """The words in a stream_note are not what ajx wrote there."""
     lines = note_lines(note)
     return len(lines) < 4 or line_changed(lines[2], lines[3])
 
 
 def pieces(ev):
-    """What the agent says ("said") or a tool shows, as Kiro CLI and Gemini CLI send it and as their adapters join it: whose text, and where it
-    stands. Another name than before: what was said before is over. "": nothing of it."""
+    """Whose text ("said": the agent's) an event of Kiro CLI or Gemini CLI has, and where. Another name ends the text before it, "" does not."""
     def table(value):
         return value if isinstance(value, dict) else {}
     ev, update = table(ev), table(table(table(ev).get("data")).get("update"))
@@ -755,7 +756,7 @@ def pieces(ev):
         return " ".join(f"shown by {update.get('toolCallId')}".split()), [(table(table(one).get("content")), "text") for one in parts]
     if ev.get("type") == "message":
         return ("said", [(ev, "content")]) if ev.get("role") == "assistant" else ("", [])
-    return "" if ev.get("data") else "other", []
+    return "other" if ev.get("type") in ("tool_use", "tool_result") else "", []
 
 
 class _Recording:

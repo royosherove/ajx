@@ -68,3 +68,41 @@ func TestAChangeWhileTheWorkerWorksIsKnown(t *testing.T) {
 		}
 	}
 }
+
+// A tool shows more after another one came between: what it had shown is written again as it stands there now, not as it was.
+func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
+	shows := func(tool, text string) string {
+		return `{"data":{"n":1e999,"update":{"sessionUpdate":"tool_call_update","toolCallId":"` + tool + `","content":[{"content":{"text":"` + text + `"}}]}}}`
+	}
+	for _, change := range []func(string) string{nil, func(s string) string { return strings.ReplaceAll(s, "q7blueotter", "gone") }, func(string) string { return "" }} {
+		dir := t.TempDir()
+		raw, again, done := filepath.Join(dir, "execute.raw.jsonl"), filepath.Join(dir, "go"), make(chan error, 1)
+		go func() {
+			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", "echo '" + shows("t1", "q7blueotter") + "'; echo '" + shows("t2", "x") + "'; while [ ! -e '" + again +
+				"' ]; do sleep 0.05; done; echo '" + shows("t1", " and more") + "'"}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
+			done <- err
+		}()
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if data, _ := os.ReadFile(raw); strings.Contains(string(data), "t2") {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		was, _ := os.ReadFile(StreamNote(raw))
+		if change != nil {
+			if err := os.WriteFile(StreamNote(raw), []byte(change(string(was))), 0o644); err != nil { // in place, as nano and vim do it
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(again, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		note, _ := os.ReadFile(StreamNote(raw))
+		if has := strings.Contains(string(note), "q7blueotter"); has != (change == nil) || !strings.Contains(string(note), " and more") || change == nil && !strings.Contains(string(note), "q7blueotter and more") {
+			t.Errorf("%q", note)
+		}
+	}
+}

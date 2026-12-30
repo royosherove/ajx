@@ -9,7 +9,7 @@ from pathlib import Path
 from . import base, util
 
 WAS_CHANGED = " is not as ajx left it (changed, deleted, or copied after a kill)"
-_SAID_MARK = re.compile(r"(?m)\n?^\[ajx: (.*)\]\n")
+_SAID_MARK = re.compile(r"(?m)\n?^\[ajx: (.*)\]$\n?")
 _STAMPED = re.compile(rb'(?m)^\{"at": ?"([^"]+)"')
 
 
@@ -53,8 +53,7 @@ def output_changed(run_dir, state):
 
 
 def said_now(path, state):
-    """stream_records of an agent that sends its words in pieces. When a person changed or deleted the joined ones in the stream_note, each text
-    becomes what stands there now."""
+    """stream_records of an agent that speaks in pieces. When a person changed the joined words in the stream_note, these stand in it."""
     words, changed = _words(path, state)
     now, marks = {}, _SAID_MARK.split(words)[1:]
     for of, text in zip(marks[::2], marks[1::2]):

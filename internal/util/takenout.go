@@ -16,7 +16,7 @@ import (
 )
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
-var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n`)
+var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`)
 
 // Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
 var Streams sync.Map // path -> string
@@ -46,7 +46,7 @@ func newStreamNote(path string, pieces bool) (n streamNote) {
 		n = newNoteLine(path, 0, file)
 		newNoteLine("", 1, file)
 		if words := newNoteLine("", 2, file); pieces && file != nil {
-			n.said = &saidWords{note: words, shown: map[string]string{}}
+			n.said = &saidWords{note: words, shown: map[string][2]int64{}}
 		}
 	}
 	return n
@@ -71,33 +71,39 @@ func (n *streamNote) add(data []byte) {
 // saidWords writes the words, each before its piece is in the raw file.
 type saidWords struct {
 	note  streamNote
-	waits []byte            // for a full disk
-	of    string            // whose text grows at the end
-	shown map[string]string // by a tool so far: another one can come between, then it begins again
+	waits []byte              // for a full disk
+	of    string              // whose text grows at the end
+	shown map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now
 }
 
 func (w *saidWords) add(record []byte) {
-	var row, ev M
-	if json.Unmarshal(record, &row) != nil || json.Unmarshal([]byte(S(row["line"])), &ev) != nil {
+	if w == nil {
 		return
 	}
-	of, key, parts := piecesIn(ev)
+	row, _ := DecodeJSON(record)
+	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
+	of, key, parts := piecesIn(MapOr(ev))
 	if of != "" && of != w.of {
 		w.of = ""
+		delete(w.shown, "said") // each text of its own
 	}
 	for _, part := range parts {
 		text := S(part[key])
 		if text != "" && w.of == "" {
 			w.of = of
-			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n%s", cmp.Or(strings.TrimPrefix(of, "said"), S(row["at"])), w.shown[of])
+			far := make([]byte, min(w.shown[of][1]-w.shown[of][0], 6000)) // the report has 1500 signs of it
+			_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
+			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
+			w.shown[of] = [2]int64{w.end()}
+			w.waits = append(w.waits, bytes.ReplaceAll(far, []byte{0}, nil)...)
 		}
 		w.waits = append(w.waits, text...)
-		if of != "said" {
-			w.shown[of] = Tail(w.shown[of]+text, 1500)
-		}
+		w.shown[of] = [2]int64{w.shown[of][0], w.end()}
 	}
 	w.flush()
 }
+
+func (w *saidWords) end() int64 { return 3*noteLineSize + w.note.size + int64(len(w.waits)) }
 
 func (w *saidWords) flush() {
 	n, _ := w.note.file.WriteAt(w.waits, 3*noteLineSize+w.note.size)
@@ -105,8 +111,7 @@ func (w *saidWords) flush() {
 	w.waits = w.waits[n:]
 }
 
-// piecesIn: what the agent says ("said") or a tool shows, as Kiro CLI and Gemini CLI send it and as their adapters join it: whose text, and
-// where it stands. Another name than before: what was said before is over. "": nothing of it.
+// piecesIn: whose text ("said": the agent's) an event of Kiro CLI or Gemini CLI has, and where. Another name ends the text before it, "" does not.
 func piecesIn(ev M) (of, key string, parts []M) {
 	update := MapOr(MapOr(ev["data"])["update"])
 	switch kind := update["sessionUpdate"]; {
@@ -121,10 +126,10 @@ func piecesIn(ev M) (of, key string, parts []M) {
 		return strings.Join(strings.Fields("shown by "+S(update["toolCallId"])), " "), "text", parts
 	case ev["type"] == "message" && ev["role"] == "assistant":
 		return "said", "content", []M{ev}
-	case ev["type"] == "message" || ev["data"] != nil:
-		return "", "", nil
+	case ev["type"] == "tool_use" || ev["type"] == "tool_result":
+		return "other", "", nil
 	}
-	return "other", "", nil
+	return "", "", nil
 }
 
 // SaidNow is for each event of the raw file: when a person changed or deleted the words in the StreamNote, its text becomes what stands there now.
