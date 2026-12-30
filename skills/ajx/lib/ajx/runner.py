@@ -1895,7 +1895,7 @@ class Run(held_sign_in.Holder):
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
+    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = docker_from = prepared_here = docker_gap = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing, guard_alone, docker_noted, note_lost, notes_off = False, False, None, "", False, False, ""
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2303,6 +2303,8 @@ class Run(held_sign_in.Holder):
             raise
         if stage != "execute":
             self.keep_output()
+        elif self.docker_known is None:   # the ajx before this one prepared the attempt
+            docker_guard.see(self)
         try:
             self._has_room()
         except RuntimeError:
@@ -3935,13 +3937,14 @@ class Run(held_sign_in.Holder):
             look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
         off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
-                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or left by `ajx doctor`, by the worker of an earlier attempt of this trial, or by an earlier try of this one (that was killed, or left work in the background)",
+                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or left by `ajx doctor`, by the worker of an earlier attempt of this trial, or by this one itself (in an earlier try, before ajx was killed, or by work in the background)",
                 "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{look}remove it with `docker rm -f{containers}{rest}`"}
 
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
-        and that this attempt may not have made. The person can have started it since."""
-        if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
+        and that this attempt may not have made. The person can have started it since. The script before docker holds that
+        too (docker_guard), but it does not see `sudo docker` or a full path: there only these words tell."""
+        if self.began_here and not self.docker_gap and (self.prepared_here or self.docker_known is not None or not docker_guard.uses(self)) or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
             return ""
         cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
         began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
