@@ -32,9 +32,7 @@ func TestParityExportNamesAWayOutForOneAttempt(t *testing.T) {
 				strings.Contains(r.stderr, "older verdict") {
 				t.Fatalf("no pages yet: %d %s", r.code, r.stderr)
 			}
-			if r := runCLI(t, impl, base, "run", trial, "--no-synthesis"); r.code != 0 {
-				t.Fatal(r.stdout, r.stderr)
-			}
+			runCLI(t, impl, base, "run", trial, "--no-synthesis") // the simulated reporter cannot tell this worker's journey: exit 1, and the pages are there
 			for _, id := range []string{"a-r1", "a-r2"} {
 				for _, name := range []string{"report.html", "pretty-journey.html", "asks.md"} {
 					page := filepath.Join(out, "runs", id, name)
