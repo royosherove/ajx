@@ -115,7 +115,7 @@ def _gone_elsewhere(run):
     run._salt(False)   # keys has today's then
     known, runs = {*_values, *os.environ.values()}, run.run_dir.parent
     store = Path(kept_reports.place(runs.parent)).parent
-    copies = {path: path for pattern in ("reports/runs/*/state.json", "apart/*/runs/*/state.json") for path in store.glob(pattern)}   # ajx still has them
+    copies = {runs / f"copy of {path.relative_to(store)}".replace("/", " ") / "state.json": path for pattern in ("reports/runs/*/state.json", "apart/*/runs/*/state.json") for path in store.glob(pattern)}   # ajx still has them
     for at, path in {**copies, **{path: path for path in runs.glob("*/state.json")}}.items():
         with contextlib.suppress(OSError):
             info, name = os.stat(path), path.parent.name

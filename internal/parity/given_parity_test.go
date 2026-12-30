@@ -241,6 +241,7 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			os.RemoveAll(filepath.Join(out, "runs"))
 			os.RemoveAll(filepath.Join(filepath.Dir(out), ".ajx-console"))
 		},
+		"only a copy of ajx has it": func(out string) { os.RemoveAll(out) }, // its cleanup is owed
 		"another tool": func(out string) {
 			os.MkdirAll(filepath.Join(out, "runs", "exp-r1"), 0o755)
 			os.WriteFile(filepath.Join(out, "runs", "exp-r1", "state.json"), []byte(`{"given": {"train": {"lr": 0.1, "opt": "adam"}}}`), 0o644)
@@ -251,7 +252,10 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			told := map[string]string{}
 			for _, then := range []string{"go", "py"} {
 				dir := realpath(t.TempDir())
-				log, today := "client key="+key+"\n", other
+				log, today, cleanup := "client key="+key+"\n", other, "true"
+				if strings.HasPrefix(form, "only a copy") {
+					cleanup = "false"
+				}
 				if form == "another tool" || form == "settings.key too" {
 					log, today = "nothing\n", key
 				}
@@ -274,12 +278,12 @@ type = "openai-api"
 name = "seen"
 run = "cat %[1]s/app.log"
 [[teardown]]
-run = "true"
+run = "%[2]s"
 [[cells]]
 id = "s"
 harness = "w"
 auth = "k"
-`, dir)), 0o644)
+`, dir, cleanup)), 0o644)
 				var call func(which, key string, args ...string) string
 				call = func(which, key string, args ...string) string {
 					cmd := exec.Command(goBin, args...)

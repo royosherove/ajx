@@ -144,7 +144,7 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	files := map[string]string{}
 	store := filepath.Dir(spec.KeptFor(filepath.Dir(runs)).Reports())
 	for _, path := range append(util.GlobIn(store, "reports/runs/*/state.json"), util.GlobIn(store, "apart/*/runs/*/state.json")...) { // ajx still has it
-		files[path] = path
+		files[filepath.Join(runs, strings.ReplaceAll("copy of "+strings.TrimPrefix(path, store+"/"), "/", " "), "state.json")] = path
 	}
 	for _, path := range util.GlobIn(runs, "*/state.json") {
 		files[path] = path

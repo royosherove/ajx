@@ -21,9 +21,10 @@ type recording struct {
 	mu      sync.Mutex
 	size    int64 // whole lines only once a write failed: half a record is cut off again
 	waiting []byte
-	tried   time.Time // the last write that failed; zero when none did since
-	lines   int       // lost
-	err     error     // why
+	tried   time.Time   // the last write that failed; zero when none did since
+	lines   int         // lost
+	err     error       // why
+	note    *streamNote // of the worker's own words
 }
 
 // waitingBytes is how much may wait for the disk. Tests lower it.
@@ -53,11 +54,13 @@ func (r *recording) flush() {
 	if err != nil {
 		n = bytes.LastIndexByte(r.waiting[:n], '\n') + 1
 		_ = r.file.Truncate(r.size + int64(n))
+		r.note.add(r.waiting[:n])
 		r.size, r.waiting = r.size+int64(n), r.waiting[n:]
 		r.tried, r.err = time.Now(), err
 		return
 	}
 	r.size += int64(n)
+	r.note.add(r.waiting)
 	r.waiting, r.tried = r.waiting[:0], time.Time{}
 }
 
