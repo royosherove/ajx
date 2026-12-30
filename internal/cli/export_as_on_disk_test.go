@@ -57,7 +57,7 @@ func TestExportCopiesAChangedPageAsItIs(t *testing.T) {
 		if err := util.WriteJSON(filepath.Join(at, "run.json"), record); err != nil {
 			t.Fatal(err)
 		}
-		if code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--force"); (code == 0) != (verdict == shown) || strings.Contains(errText, "holds no verdict") != (verdict != shown) {
+		if code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--force"); (code == 0) != (verdict == shown) || strings.Contains(errText, "show a verdict that is not on record in run.json") != (verdict != shown) {
 			t.Fatal(verdict, code, errText)
 		}
 	}

@@ -360,7 +360,7 @@ class ExportCliTest(unittest.TestCase):
             for verdict in None, record["task_outcome_verified"]:   # no verdict on record: nobody can tell what the pages show
                 (at / "run.json").write_text(json.dumps({**record, "task_outcome_verified": verdict}))
                 code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
-                self.assertEqual((code, "holds no verdict" in stderr), (0, False) if verdict else (1, True), stderr)
+                self.assertEqual((code, "show a verdict that is not on record in run.json" in stderr), (0, False) if verdict else (1, True), stderr)
             page.unlink()
             code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
             self.assertEqual((code, page.exists()), (1, False))

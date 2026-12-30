@@ -1478,13 +1478,15 @@ func AsOnDisk(runDir, changed string) (string, error) {
 	shown := run["task_outcome_verified"]
 	if missing || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && shown != nil || run["task_outcome_verified"] == nil {
 		return said, nil
-	} else if shown == nil {
-		why += "; run.json holds no verdict of them"
 	} else if pyfmt.Equal(run["task_outcome_verified"], shown) {
 		return said + ". The checks have other results now than these pages can show", nil
 	}
-	return "", fmt.Errorf("the pages in %s show an older verdict (%s), and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
-		"what you took out could be in them again. %s makes those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export", runDir, pyfmt.Str(shown), pyfmt.Str(run["task_outcome_verified"]), why,
+	verdict := "an older verdict (" + pyfmt.Str(shown) + ")"
+	if shown == nil {
+		verdict = "a verdict that is not on record in run.json"
+	}
+	return "", fmt.Errorf("the pages in %s show %s, and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
+		"what you took out could be in them again. %s makes those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export", runDir, verdict, pyfmt.Str(run["task_outcome_verified"]), why,
 		spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), "`ajx run <trial> --runs "+filepath.Base(runDir)+" --stages render --no-synthesis`"))
 }
 

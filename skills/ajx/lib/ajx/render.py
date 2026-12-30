@@ -807,9 +807,9 @@ def as_on_disk(run_dir, changed):
     with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
         other = _refresh_verdict(*records)
     if run.get("task_outcome_verified") not in (None, shown):
-        why = f"{why}{'' if shown else '; run.json holds no verdict of them'}"
+        verdict = f"an older verdict ({shown})" if shown is not None else "a verdict that is not on record in run.json"
         again = specmod.name_output_of(run_dir.parent.parent, f"`ajx run <trial> --runs {run_dir.name} --stages render --no-synthesis`")
-        raise RefreshError(f"the pages in {run_dir} show an older verdict ({shown}), and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
+        raise RefreshError(f"the pages in {run_dir} show {verdict}, and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
                            f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. {again} makes "
                            "those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export")
     return said + (". The checks have other results now than these pages can show" if other else "")
