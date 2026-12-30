@@ -42,10 +42,14 @@ func compareSide(name, path string) (runs []compareRun, gone []string, err error
 		return nil, nil, spec.Errorf("the %s input does not exist or is not readable: %s; pass a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder", name, cut(path, 4096))
 	}
 	var dirs []string
-	folder, _ := filepath.Abs(filepath.Join(path, "../.."))
+	folder := ""
 	isRun := func(file string) bool { return isFile(filepath.Join(path, file)) }
 	if isDir(path) && !isDir(filepath.Join(path, "runs")) && !isRun("trial.toml") && (isRun("state.json") || isRun("run.json") || isRun("asks.json")) {
-		dirs = []string{path}
+		at, _ := filepath.Abs(path) // `.`, or a link to it, is the attempt of its output folder too
+		if filepath.Base(filepath.Dir(at)) != "runs" {
+			at = realDir(path)
+		}
+		dirs, folder = []string{at}, filepath.Dir(filepath.Dir(at))
 	} else {
 		out, sp, err := outputOf(path)
 		if err != nil {
@@ -243,7 +247,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			runs = append(runs, row)
 		}
 		if len(gone[name]) > 0 && len(runs) > 0 {
-			warnings = append(warnings, fmt.Sprintf("%s: planned, but not in this folder: %s. It did not begin, or was deleted, and counts nowhere here.", name, cut(spec.InputList(gone[name]), resultsTitleMax)))
+			warnings = append(warnings, fmt.Sprintf("%s: planned, but not in this folder: %s. It did not begin, or its folder was deleted or renamed.", name, cut(spec.InputList(gone[name]), resultsTitleMax)))
 		}
 		switch {
 		case len(sides[name]) == 0:

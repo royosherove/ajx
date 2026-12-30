@@ -219,6 +219,10 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					asked(t, first, dir, "report", "trial.toml")
 					if how != "all" {
 						asked(t, "go", dir, "compare", "own/runs/a-r1", dir+"fixture/..")
+						if err := os.Symlink("own/runs/a-r1", dir+"latest"); err != nil {
+							t.Fatal(err)
+						}
+						asked(t, "go", dir, "compare", "latest", "latest")
 						asked(t, "go", dir, "compare", "trial.toml", "trial.toml", "--json")
 					}
 					for _, which := range []string{first, other} {
@@ -851,6 +855,9 @@ func TestParityCompareTellsOneAttemptFromOnePlace(t *testing.T) {
 		}
 		_ = os.RemoveAll(dir + "own/runs/a-r1")
 		copyTree(t, dir+"older/runs/a-r1", dir+"own/runs/a-r1")
+		if r := runCLI(t, "go", dir+"own/runs/a-r1", "compare", dir+"side", ".", "--json"); !strings.Contains(r.stdout, `"command": "compare"`) || strings.Contains(r.stdout, "of-old") {
+			t.Error(r.code, r.stdout, r.stderr)
+		}
 		r := runCLI(t, "go", dir, "compare", "side", "own", "--json")
 		if !here(dir+"worker.pid") || !strings.Contains(readFile(dir+"own/runs/a-r1/run.json"), "of-old") || !strings.Contains(r.stdout, `"command": "compare"`) || strings.Contains(r.stdout, "of-old") {
 			t.Error(r.code, r.stdout, r.stderr)
