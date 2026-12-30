@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // More of copies_parity_test.go. This file is the last one, so that CI, which deals the tests out by their order, gives each part as long as before.
@@ -253,6 +255,92 @@ func TestParityCompareTellsOneAttemptFromOnePlace(t *testing.T) {
 		_ = os.RemoveAll(dir + "own/runs/a-r1")
 		if r := runCLI(t, "go", dir, "compare", "side", "own"); !strings.Contains(r.stdout, "after: planned, but not in this folder: a-r1.") || strings.Contains(r.stdout, "before: planned") {
 			t.Error(r.code, r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityARenamedProjectStartsNothingWhileSomethingWaits: what ajx has goes by the output folder. After a kill, or with a cleanup owed, a deleted
+// attempt would be paid again and its cleanup never named. Moved back, all is as before. A rename alone stops nobody, nor does a copy.
+func TestParityARenamedProjectStartsNothingWhileSomethingWaits(t *testing.T) {
+	for _, killed := range []bool{true, false} {
+		bothWays(t, func(t *testing.T, first, other string) {
+			dir := copiesTrial(t)
+			away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+			move := func(from, to string) {
+				t.Helper()
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if killed {
+				killedAtTheSecond(t, first, dir, runTrial...)
+			} else {
+				put(t, notes(dir)+"bad", "")
+				runCLI(t, first, dir, runTrial...)
+				if err := os.Remove(notes(dir) + "bad"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paid := starts(dir)
+			move(dir+"own/runs/a-r1", notes(dir)+"a-r1")
+			move(dir, away)
+			var said []string
+			for _, which := range []string{first, other} {
+				r := runCLI(t, which, away, runTrial...)
+				if said = append(said, r.stdout+r.stderr); r.code != 2 || !strings.Contains(said[len(said)-1], "an owed cleanup of a-r1 from there") || starts(dir) != paid {
+					t.Fatal(which, r.code, r.stdout, r.stderr)
+				}
+			}
+			diff(t, "refusal", said[0], said[1])
+			move(away, dir)
+			if killed {
+				asked(t, other, dir, runTrial...)
+			} else if r := runCLI(t, other, dir, "status", "trial.toml"); !regexp.MustCompile("/apart/[^ ]+ --runs a-r1 --stages ").MatchString(r.stdout) {
+				t.Fatal(r.stdout, r.stderr)
+			}
+			move(notes(dir)+"a-r1", dir+"own/runs/a-r1")
+			move(dir, away)
+			if r := runCLI(t, other, away, runTrial...); strings.Contains(r.stdout+r.stderr, "Nothing was started") || starts(dir) != paid {
+				t.Fatal(r.code, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
+// TestParityARunInTheQuestionEndsTheWorkerThatIsLeft: it has no time limit, so it does not wait for the answer. Nothing else starts.
+func TestParityARunInTheQuestionEndsTheWorkerThatIsLeft(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		put(t, notes(dir)+"slow", "")
+		worker := killedCommand(t, dir, append(ajxArgv(first), runTrial...)...)
+		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+		if err := errors.Join(os.Remove(notes(dir)+"slow"), os.RemoveAll(dir+"own/runs/a-r1")); err != nil {
+			t.Fatal(err)
+		}
+		if asked(t, other, dir, append(runTrial, "--runs", "a-r1")...); syscall.Kill(worker, 0) != nil {
+			t.Fatal("it ended the worker of an attempt that was not named")
+		}
+		if asked(t, other, dir, append(runTrial, "--runs", "a-r2")...); !ended(worker) {
+			t.Fatal("the worker runs on")
+		}
+	})
+}
+
+// TestParityWhatWasPrintedComesBackWithTheReports: without that note a cut in the recorded output is not seen after put-back, and what was taken
+// out comes again from the agent's own log.
+func TestParityWhatWasPrintedComesBackWithTheReports(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		killedAtTheSecond(t, first, dir, runTrial...)
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		chosen(t, other, dir, true)
+		for _, id := range []string{"a-r1", "a-r2"} {
+			raw := dir + "own/runs/" + id + "/execute.raw.jsonl"
+			if note := util.ReadMap(util.StreamNote(raw)); util.S(note["sha256"]) != util.Sha256Bytes([]byte(readFile(raw))) {
+				t.Fatal(id, note)
+			}
 		}
 	})
 }

@@ -673,6 +673,7 @@ class _StreamNote:
         self.path, self.size, self.sum, self.file = str(path), 0, hashlib.sha256(), None
         with suppress(OSError):
             self.file = stream_note(path).open("wb", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
+            wrote(stream_note(path), grows=True)
         self.add(b"")
 
     def add(self, data):
@@ -742,7 +743,9 @@ class _Recording:
         try:
             _printed_all(self.file)
             self.file.close()
-            self.note.file and self.note.file.close()
+            if self.note.file:
+                _printed_all(self.note.file)
+                self.note.file.close()
         except OSError as exc:
             self.error = self.error or exc
 

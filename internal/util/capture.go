@@ -82,7 +82,7 @@ func (r *recording) end() (int, error) {
 	if len(r.waiting) > 0 {
 		r.drop()
 	}
-	printedAll(r.file)
+	printedAll(r.file, r.note.file)
 	err := r.file.Close()
 	_ = r.note.file.Close()
 	if r.lines > 0 {

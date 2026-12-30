@@ -1637,7 +1637,7 @@ func (r *Run) stageExecute() error {
 	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
 		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
 	} else {
-		for _, name := range []string{"execute.raw.jsonl", "execute.stderr.txt"} { // a second name from the first line on: the worker can delete them
+		for _, name := range []string{"runner.printed.execute.json", "execute.raw.jsonl", "execute.stderr.txt"} { // a second name from the first line on: the worker can delete them
 			if r.reports == nil {
 				break
 			} else if f, err := os.OpenFile(filepath.Join(r.RunDir, name), os.O_CREATE|os.O_WRONLY, 0o666); err == nil {

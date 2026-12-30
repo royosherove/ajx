@@ -759,10 +759,17 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
+		if err := renamed(sp, out); err != nil {
+			return nil, err
+		}
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
 		if another = o.Anew || spec.AnotherTrials(out); !another {
 			if err := Question(out, true); err != nil {
+				endLeft(slices.DeleteFunc(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), func(l LeftWorker) bool { // it has no time limit, whatever the answer is
+					return l.comparison() || l.OnRecord == "" || o.OnlyRuns != nil && !slices.Contains(o.OnlyRuns, l.Run) ||
+						len(o.OnlyCells) > 0 && !slices.Contains(o.OnlyCells, l.Run[:max(0, strings.LastIndex(l.Run, "-r"))]) || util.Get(savedState(sp, l.Run), "stages", "execute", "status") != "running"
+				}), log)
 				return nil, err
 			}
 			looksAgain(sp, out, log)
