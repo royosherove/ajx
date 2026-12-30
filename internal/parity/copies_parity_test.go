@@ -619,3 +619,33 @@ func TestParityTheCleanupOfOneAttemptWaitsForNoOther(t *testing.T) {
 		}
 	})
 }
+
+// TestParityACleanupWithoutItsOutputFolder: the folder that its lock makes is ajx's own, which git leaves out, and
+// where none can be made, as on a disk that is gone, the cleanup is done all the same.
+func TestParityACleanupWithoutItsOutputFolder(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		for _, closed := range []bool{false, true} {
+			dir := copiesTrial(t)
+			put(t, notes(dir)+"bad", "")
+			runCLI(t, first, dir, append(runTrial, "--runs", "a-r1", "--keep-workspace")...)
+			if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+				t.Fatal(err)
+			}
+			said := runCLI(t, other, dir, "status", "trial.toml").stdout
+			command := regexp.MustCompile("`(ajx run [^`]*/ajx/kept/[^`]*--runs a-r1 --stages [^`]+)`").FindStringSubmatch(said)
+			if command == nil || things(dir) != 1 {
+				t.Fatal(things(dir), said)
+			}
+			if closed {
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			}
+			said = typed(t, other, dir, command[1])
+			if things(dir) != 0 || !closed && readFile(dir+"own/.gitignore") == "" {
+				t.Fatal(closed, things(dir), command[1], said)
+			}
+		}
+	})
+}

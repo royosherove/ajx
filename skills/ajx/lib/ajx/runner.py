@@ -6226,8 +6226,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock, look, of, newer = acquire_lock(out, named), None, None, kept_reports.apart_from(out)
     try:
+        if newer and not os.path.isdir(newer):
+            try:
+                util.own_output(newer)
+            except OSError:
+                newer = None   # it cannot be made, so no run can begin there either
         if newer:   # the cleanup of an attempt that is gone there: it can reach what a newer one works with
-            os.makedirs(newer, exist_ok=True)
             of = acquire_lock(Path(newer))
             for name, _ in project_files.attempts_of(out):
                 there = Path(newer) / "runs" / name

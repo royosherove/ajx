@@ -81,7 +81,13 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return nil, err
 	}
 	defer l.Close()
-	if from := spec.ApartFrom(out); from != "" { // the cleanup of an attempt that is gone there: it can reach what a newer one works with
+	from := spec.ApartFrom(out)
+	if from != "" && !isDir(from) {
+		if _, err := util.OwnOutput(from); err != nil {
+			from = "" // it cannot be made, so no run can begin there either
+		}
+	}
+	if from != "" { // the cleanup of an attempt that is gone there: it can reach what a newer one works with
 		of, err := AcquireMatrixLock(from)
 		if err != nil {
 			return nil, err
