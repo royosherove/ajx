@@ -566,3 +566,56 @@ func TestParityReportsLostWithoutACopyAreNotThere(t *testing.T) {
 		}
 	})
 }
+
+// TestParityAFileOfThePersonIsNamedAfterEachAnswer: a command of the trial deleted it in the project, ajx was killed, and the output folder is gone.
+func TestParityAFileOfThePersonIsNamedAfterEachAnswer(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		for _, answer := range []string{"cleanup", "ci"} {
+			dir := copiesTrial(t)
+			put(t, dir+"fixture/mine.txt", "mine\n")
+			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "run = 'mkdir -p ", "run = 'rm -f "+dir+"fixture/mine.txt; mkdir -p ", 1))
+			killedAtTheSecond(t, first, dir, runTrial...)
+			if err := os.RemoveAll(dir + "own"); err != nil || here(dir+"fixture/mine.txt") {
+				t.Fatal(err)
+			}
+			if answer == "ci" {
+				runCLI(t, "go", dir, "ci", "trial.toml", "--no-synthesis", "--skip-doctor")
+			} else {
+				r := runCLI(t, other, dir, runTrial...)
+				command := regexp.MustCompile("`(ajx run [^`]*/ajx/kept/[^`]*--stages [^`]+)`").FindStringSubmatch(r.stdout + r.stderr)
+				if command == nil {
+					t.Fatal(r.stdout, r.stderr)
+				}
+				typed(t, other, dir, command[1])
+			}
+			said := runCLI(t, first, dir, "status", "trial.toml").stdout
+			back := regexp.MustCompile("mine.txt[^`]*`(ajx put-back [^`]+)`").FindStringSubmatch(said)
+			if back == nil {
+				t.Fatal(answer, said)
+			}
+			if typed(t, other, dir, back[1]); readFile(dir+"fixture/mine.txt") != "mine\n" {
+				t.Error(answer, back[1])
+			}
+		}
+	})
+}
+
+// TestParityTheCleanupOfOneAttemptWaitsForNoOther: both owe theirs, and one of them was deleted.
+func TestParityTheCleanupOfOneAttemptWaitsForNoOther(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, first, dir, append(runTrial, "--keep-workspace")...)
+		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own/runs/a-r1")); err != nil {
+			t.Fatal(err)
+		}
+		said := runCLI(t, other, dir, "status", "trial.toml").stdout
+		command := regexp.MustCompile("`(ajx run [^`]*/ajx/kept/[^`]*--runs a-r1 --stages [^`]+)`").FindStringSubmatch(said)
+		if command == nil || things(dir) != 2 {
+			t.Fatal(things(dir), said)
+		}
+		if said = typed(t, other, dir, command[1]); things(dir) != 1 {
+			t.Fatal(command[1], said)
+		}
+	})
+}

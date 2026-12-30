@@ -104,7 +104,7 @@ func (r *Reports) Leaves(aside func(id string) bool) {
 		if archived(copied) { // what a person wrote in a page can be there alone
 			r.edited(e.Name(), r.kept.at(e.Name()), copied)
 		}
-		if token := tokenOf(copied); aside == nil || token == "" || !aside(e.Name()) {
+		if token := TokenOf(copied); aside == nil || token == "" || !aside(e.Name()) {
 			dropKept(copied)
 		} else {
 			DropApart(token) // an earlier one of the same attempt
@@ -121,7 +121,8 @@ func (r *Reports) Leaves(aside func(id string) bool) {
 	}
 }
 
-func tokenOf(folder string) string {
+// TokenOf is what tells the attempt in this folder from any other one of its name.
+func TokenOf(folder string) string {
 	return util.S(util.ReadMap(folder + "/state.json")["run_token"])
 }
 
@@ -130,7 +131,7 @@ func ApartOf(out string) []string {
 	k := KeptFor(out)
 	return slices.DeleteFunc(util.GlobIn(k.dir, "apart/*/runs/*"), func(copied string) bool {
 		there := k.at(filepath.Base(copied))
-		return tokenOf(copied) == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied)
+		return TokenOf(copied) == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied)
 	})
 }
 
@@ -138,7 +139,7 @@ func ApartOf(out string) []string {
 func DropApart(token string) {
 	eachStore(func(store, _ string) {
 		for _, copied := range util.GlobIn(store, "apart/*/runs/*") {
-			if tokenOf(copied) == token {
+			if TokenOf(copied) == token {
 				dropKept(copied)
 				if runs := filepath.Dir(copied); os.Remove(runs) == nil {
 					dropKept(filepath.Dir(runs))

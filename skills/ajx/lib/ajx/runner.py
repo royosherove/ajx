@@ -6211,7 +6211,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if newer and os.path.isdir(newer):   # the cleanup of an attempt that is gone there: it can reach what a newer one works with
             of = acquire_lock(Path(newer))
             for name, _ in project_files.attempts_of(out):
-                if project_files.owes_in(newer, name, Path(newer) / "runs" / name):
+                there = Path(newer) / "runs" / name
+                if (only_runs is None or name in only_runs) and kept_reports.token_of(there) != kept_reports.token_of(out / "runs" / name) and project_files.owes_in(newer, name, there):
                     raise specmod.SpecError(f"a newer {name} stands in `{newer}`, and its own cleanup is not confirmed. Finish that first: `ajx status {shlex.quote(newer)}`")
         util.note_originals(spec)
         specmod.note_secrets(spec)

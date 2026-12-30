@@ -634,7 +634,7 @@ func attemptParts(ids []string, states []M, live bool, asked *spec.Asked) (parts
 // stages would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds
 // the lock of out.
 func looksAgain(sp M, out string, log func(string)) {
-	locked := map[string]bool{spec.Resolve(out): true}
+	locked := map[string]bool{spec.Resolve(out): true, spec.ApartFrom(out): true} // of a copy: RunMatrix has both
 	owed := spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir")))
 	for _, path := range util.SortedKeys(owed) {
 		dir, of := filepath.Dir(path), owed[path]

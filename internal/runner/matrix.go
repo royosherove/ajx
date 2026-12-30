@@ -29,6 +29,7 @@ type MatrixOpts struct {
 	Stages        []string
 	KeepWorkspace bool
 	DryRun        bool
+	Anew          bool // new attempts are ordered: what a killed ajx still has is not asked about
 	CleanedByHand bool // the person says the named attempts are cleaned up: teardown runs no command
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
@@ -87,7 +88,8 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		defer of.Close()
 		for _, id := range AttemptsOf(out) {
-			if owesIn(filepath.Join(from, "runs", id)) {
+			mine, there := filepath.Join(out, "runs", id), filepath.Join(from, "runs", id)
+			if (len(o.OnlyRuns) == 0 || slices.Contains(o.OnlyRuns, id)) && spec.TokenOf(there) != spec.TokenOf(mine) && owesIn(there) {
 				return nil, spec.Errorf("a newer %s stands in `%s`, and its own cleanup is not confirmed. Finish that first: `ajx status %s`", id, from, util.ShellQuote(from))
 			}
 		}
@@ -759,7 +761,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
-		if another = spec.AnotherTrials(out); !another {
+		if another = o.Anew || spec.AnotherTrials(out); !another {
 			if err := Question(out, true); err != nil {
 				return nil, err
 			}

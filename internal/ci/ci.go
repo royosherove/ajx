@@ -400,7 +400,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	// Result files a person keeps beside the trial are ajx's own, not inputs of a check.
 	sp["_ajx_files"] = []any{s.paths.result, s.paths.junit}
-	matrixOpts := runner.MatrixOpts{OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
+	matrixOpts := runner.MatrixOpts{Anew: !o.AllowReuse, OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
 	// Refuse incompatible or damaged saved attempts before publishing anything.
 	// The same held lock covers this read-only check, execution and final writes.
 	// A worker that may still run is no fault of the settings: the run below says it, and the result names it.
@@ -517,9 +517,6 @@ func (s *Session) run(ctx context.Context) int {
 		}
 	}
 	before := runner.InputsSince(sp).Refused()
-	if !o.AllowReuse { // new attempts are ordered, and nothing refuses them any more: what a killed ajx still has is named in the result
-		spec.ReportsOf(out, func(string) {}).Leaves(func(string) bool { return true })
-	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1

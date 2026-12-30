@@ -800,7 +800,7 @@ def looks_again(spec, out, log):
             if stored and not of.is_dir():
                 if runner.at_work(of):   # the lock itself would make the folder again
                     continue
-            elif str(of) != os.path.realpath(out):
+            elif str(of) not in (os.path.realpath(out), kept_reports.apart_from(out)):   # of a copy: run_matrix has both
                 lock = runner.acquire_lock(of)
             state = json.loads((folder / "state.json").read_text())
             place = {"place": state.pop("place")} if stored and "place" in state else {}   # it is no copy that a person made
