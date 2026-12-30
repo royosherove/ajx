@@ -822,7 +822,7 @@ func (r *Run) begin(stage string) error {
 	}
 	if stage != "execute" {
 		r.keepOutput(false)
-	} else { // what a setup made by `sudo docker` or a full path is on no list yet
+	} else if r.dockerKnown == nil { // the ajx before this one prepared the attempt
 		r.seeDocker()
 	}
 	if err := r.hasRoom(); err != nil && util.Contains(needRoom, stage) {

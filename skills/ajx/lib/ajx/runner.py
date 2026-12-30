@@ -2303,7 +2303,7 @@ class Run(held_sign_in.Holder):
             raise
         if stage != "execute":
             self.keep_output()
-        else:   # what a setup made by `sudo docker` or a full path is on no list yet
+        elif self.docker_known is None:   # the ajx before this one prepared the attempt
             docker_guard.see(self)
         try:
             self._has_room()
