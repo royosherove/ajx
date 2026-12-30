@@ -198,6 +198,8 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 	planned := true
 	if refused != "" {
 		planned, again = false, refused+" changed since, so it cannot be finished: "
+	} else if ajxsCopy(filepath.Join(out, "runs", runID)) { // a report made there would go with it
+		planned, again = false, "This is ajx's copy, for its cleanup only: "
 	}
 	for _, it := range Unplanned(sp, out) {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {

@@ -650,7 +650,7 @@ def put_back_reports(folder):
     if gone:
         return "\n".join([*said, "Not all is back."]), (f"{inputfiles.listing(sorted(gone, key=os.fsencode))} cannot be put back: something else stands in the place, the disk is full, "
                                                         f"or the trial was moved. ajx still has it in `{folder}`")
-    return "\n".join([*said, f"All that ajx had is back in `{out}`."]), ""
+    return "\n".join([*said, f"All that ajx had is back in `{out}`, as it was then. If you took a secret out of it since, do it again."]), ""
 
 
 def sees_reports(out):

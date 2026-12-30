@@ -526,7 +526,7 @@ func PutBackReports(folder string) (said string, err error) {
 	if len(gone) > 0 {
 		return said + "Not all is back.", spec.Errorf("%s cannot be put back: something else stands in the place, the disk is full, or the trial was moved. ajx still has it in `%s`", spec.InputList(util.SortedKeys(gone)), folder)
 	}
-	return said + "All that ajx had is back in `" + out + "`.", nil
+	return said + "All that ajx had is back in `" + out + "`, as it was then. If you took a secret out of it since, do it again.", nil
 }
 
 // SeesReports is for a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done.

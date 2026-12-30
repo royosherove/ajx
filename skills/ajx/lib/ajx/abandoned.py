@@ -158,6 +158,8 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     cell = next((c for c, r in (runner.unplanned(spec, out)) if f"{c['id']}-r{r}" == run_id), None)
     if refused:
         again = f"{refused} changed since, so it cannot be finished: "
+    elif runner._ajxs_copy(f"{out}/runs/{run_id}"):   # a report made there would go with it
+        again = "This is ajx's copy, for its cleanup only: "
     elif cell:
         again = "The trial file no longer plans it: "
     if cell and "harness" not in cell:
