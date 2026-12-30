@@ -5172,7 +5172,7 @@ class Run(held_sign_in.Holder):
         if self.status("teardown") == "running" and (self.state.get("teardown") or {}).get("status") == "ok":
             self.mark("teardown", "done")  # every command had passed; only the mark of its end is missing
         if self.status("execute") == "running":
-            works = worker_owner.worker_left(self.process_record)
+            works = worker_owner.recorded_worker(self.process_record) in (worker_owner.RUNS, worker_owner.CHILD_RUNS)
             self._end_worker(recovery=True)
             if works:   # until now: what docker got meanwhile can be its own
                 self.state["worker_until"] = util.now()

@@ -245,7 +245,7 @@ func (r *Run) detectInterrupted() error {
 		}
 	}
 	if r.Status("execute") == "running" {
-		works := len(util.RecordedWorkerLeft(r.processRecordPath())) > 0
+		works := slices.Contains([]string{util.WorkerRuns, util.WorkerChildRuns}, util.RecordedWorker(r.processRecordPath()))
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
 		}
