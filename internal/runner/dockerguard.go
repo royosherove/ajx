@@ -531,7 +531,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	known := r.dockerKnown
 	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
 	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at"))) // not known when ajx was killed and the worker did not end by itself: what came then can be the person's
-	byWorker := func(made time.Time, bad error) bool { // docker tells whole seconds
+	byWorker := func(made time.Time, bad error) bool {                             // docker tells whole seconds
 		return err1 == nil && err2 == nil && bad == nil && made.Add(time.Second).After(start) && !made.After(stop)
 	}
 	from, _ := util.ParseTS(r.dockerFrom) // of the commands of this ajx: docker can have been off before them
