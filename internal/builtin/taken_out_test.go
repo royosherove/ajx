@@ -58,16 +58,25 @@ func TestTheAgentsOwnLogGivesOnlyWhatTheRecordedOutputStillHas(t *testing.T) {
 
 func TestARecordedOutputIsKnownAsAjxLeftIt(t *testing.T) {
 	raw := filepath.Join(t.TempDir(), "execute.raw.jsonl")
-	is := func(want bool, pages any) {
+	is := func(want bool, state M) {
 		t.Helper()
-		if util.StreamChanged(raw, pages) != want {
+		if util.StreamChanged(raw, state) != want {
 			t.Fatal("changed, not", want)
 		}
 	}
-	noted := func(text string) any { return M{"execute.raw.jsonl": []any{util.Sha256Bytes([]byte(text))}} }
+	noted := func(text string) M { return M{"pages": M{"execute.raw.jsonl": []any{util.Sha256Bytes([]byte(text))}}} }
 	is(true, nil)
 	is(false, noted("")) // a plugin recorded nothing
-	writeRaw(t, raw, []any{ccInit()}, `{"at": "2026-`)
+	if err := os.WriteFile(raw, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	is(false, M{"execute": M{"started_at": util.Now()}}) // killed before the first line
+	is(true, M{"execute": M{"started_at": "2026-01-01T00:00:00Z"}})
+	writeRaw(t, raw, []any{ccInit()}, `{"at": "2026-01-01T00:20:00.000Z", "li`)
+	at, _ := util.ParseTS("2026-01-01T00:20:00.500Z")
+	if err := os.Chtimes(raw, at, at); err != nil {
+		t.Fatal(err)
+	}
 	is(false, nil) // a kill cut the last line
 	data, _ := os.ReadFile(raw)
 	is(false, noted(string(data)))

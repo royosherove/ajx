@@ -19,7 +19,7 @@ from ajx import plugins  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
 from ajx.taken_out import stream_changed  # noqa: E402
-from ajx.util import parse_ts, sha256_bytes  # noqa: E402
+from ajx.util import now, parse_ts, sha256_bytes  # noqa: E402
 
 FIX = HERE / "fixtures"
 SID = "00000000-0000-4000-8000-000000000011"
@@ -217,13 +217,16 @@ class MultiResultNormalizeTest(unittest.TestCase):
             raw = Path(tmp) / "execute.raw.jsonl"
 
             def noted(data):
-                return {raw.name: [sha256_bytes(data)]}
+                return {"pages": {raw.name: [sha256_bytes(data)]}}
             self.assertEqual((stream_changed(raw, None), stream_changed(raw, noted(b""))), (True, False))   # a plugin recorded nothing
-            _write_raw(raw, [_init()], trailing='{"at": "2026-')   # a kill cut the last line
+            raw.touch()   # killed before the first line
+            self.assertEqual([stream_changed(raw, {"execute": {"started_at": at}}) for at in (now(), "2026-01-01T00:00:00Z")], [False, True])
+            _write_raw(raw, [_init()], trailing='{"at": "2026-01-01T00:20:00.000Z", "li')   # a kill cut the last line
+            os.utime(raw, (parse_ts("2026-01-01T00:20:00.500Z").timestamp(),) * 2)
             data = raw.read_bytes()
             self.assertEqual((stream_changed(raw, None), stream_changed(raw, noted(data))), (False, False))
             raw.write_bytes(data)   # later than its last line
-            self.assertEqual([stream_changed(raw, pages) for pages in (None, noted(data), noted(b"another"))], [True, False, True])
+            self.assertEqual([stream_changed(raw, state) for state in (None, noted(data), noted(b"another"))], [True, False, True])
 
     def test_single_result_session_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:

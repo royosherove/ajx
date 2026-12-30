@@ -278,7 +278,7 @@ class ClaudeCode(Harness):
         sid = self.stage_state(ctx, stage).get("session_id")
         out = empty_telemetry(session_id=sid, timestamp_source="transcript event timestamps (harness clock)")
         stream_tool_ids, results = set(), []
-        printed = InStream() if stream_changed(raw, (ctx.get("state") or {}).get("pages")) else None
+        printed = InStream() if stream_changed(raw, ctx.get("state")) else None
         for _, ev, _ in stream_records(raw):
             if not ev:
                 continue
@@ -347,9 +347,11 @@ class ClaudeCode(Harness):
         messages, order, pending, events = {}, [], {}, []
         excluded = set(exclude_message_ids)
         for row in read_jsonl(hits[0]):
-            if row.get("isSidechain"):
-                continue
             msg = row.get("message") if isinstance(row.get("message"), dict) else None
+            if row.get("isSidechain"):
+                for block in msg["content"] if printed and msg and isinstance(msg.get("content"), list) else ():
+                    printed.now(msg.get("id"), block)   # counted only
+                continue
             ts = row.get("timestamp")
             if row.get("type") == "assistant" and msg and msg.get("id"):
                 mid = msg["id"]
@@ -383,8 +385,9 @@ class ClaudeCode(Harness):
                                 content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
                             call.update(end=ts, is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
                                         output=excerpt(content, 1500))
-        if printed and printed.left_out:
+        if printed:
             out["left_out"] = printed.left_out
+        if printed and printed.left_out:
             out["limitations"].append(f"{stage}: {STREAM_WAS_CHANGED}; {printed.left_out} texts that only the agent's own log has were left out")
         out["events"], out["message_ids"] = events, order
         out["usage"] = [{"id": m, "at": messages[m]["at"], "output_tokens": messages[m]["output_tokens"]}
