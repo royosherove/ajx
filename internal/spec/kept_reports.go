@@ -126,28 +126,39 @@ func TokenOf(folder string) string {
 	return util.S(util.ReadMap(folder + "/state.json")["run_token"])
 }
 
-// ApartOf are the attempts in copies apart that the output folder does not hold.
+// ApartOf are the attempts in copies apart that the output folder does not hold, and that no question names. After a kill the copies of another
+// trial are as good as apart: nobody asks about them.
 func ApartOf(out string) []string {
-	k := KeptFor(out)
-	return slices.DeleteFunc(util.GlobIn(k.dir, "apart/*/runs/*"), func(copied string) bool {
-		there := k.at(filepath.Base(copied))
-		return TokenOf(copied) == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied)
+	k, asked, last := KeptFor(out), ReportsLeft(out), []string(nil)
+	if AnotherTrials(out) {
+		last = util.GlobIn(k.Reports(), "runs/*")
+	}
+	copies := append(util.GlobIn(k.dir, "apart/*/runs/*"), last...)
+	return slices.DeleteFunc(copies, func(copied string) bool {
+		id, token := filepath.Base(copied), TokenOf(copied)
+		there := k.at(id)
+		return token == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied) ||
+			!slices.Contains(last, copied) && (last != nil || slices.Contains(asked, id)) && TokenOf(k.Reports()+"/runs/"+id) == token // named there
 	})
 }
 
 // DropApart: the cleanup of the attempt with this token is confirmed.
 func DropApart(token string) {
-	eachStore(func(store, _ string) {
-		for _, copied := range util.GlobIn(store, "apart/*/runs/*") {
-			if TokenOf(copied) == token {
-				dropKept(copied)
-				if runs := filepath.Dir(copied); os.Remove(runs) == nil {
-					dropKept(filepath.Dir(runs))
-					dropEmptyKept(store)
-				}
+	for _, copied := range AllApart() {
+		if TokenOf(copied) == token {
+			dropKept(copied)
+			if runs := filepath.Dir(copied); os.Remove(runs) == nil {
+				dropKept(filepath.Dir(runs))
+				dropEmptyKept(filepath.Dir(filepath.Dir(filepath.Dir(runs))))
 			}
 		}
-	})
+	}
+}
+
+// AllApart are the attempts in the copies apart of all output folders.
+func AllApart() (copies []string) {
+	eachStore(func(store, _ string) { copies = append(copies, util.GlobIn(store, "apart/*/runs/*")...) })
+	return copies
 }
 
 // ApartFrom is the output folder of a copy that has the shape of one, "" for any other folder.

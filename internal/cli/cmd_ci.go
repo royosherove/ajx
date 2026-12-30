@@ -121,7 +121,10 @@ func cmdCI(ns *Namespace) (int, error) {
 			code, lines, _, err := Doctor(ctx, trial, true, splitList(ns.Str("cells"))...)
 			return code, lines, err
 		},
-		Run: runner.RunMatrixLocked,
+		Run: func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
+			defer runner.CleansUp(util.S(util.Get(sp, "trial", "output_dir")))()
+			return runner.RunMatrixLocked(ctx, sp, o, lock)
+		},
 	})
 	grace := ns.IntPtr("timeout_grace")
 	var stepOnce sync.Once // the abort path and the normal path may both get here
