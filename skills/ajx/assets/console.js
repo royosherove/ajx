@@ -232,7 +232,7 @@
     if (!box || box.dataset.sig === sig) return;  // the same as before: a selection in it stays
     box.dataset.sig = sig;
     box.hidden = !folders.length && !own.length && !gone.length;
-    box.replaceChildren(...gone.map((part) => h("div", { class: "errbox left-cleanup" }, h("b", { text: `Reports of ${part.who} are gone` }), part.things.map((text) => spokenWords(text[0].toUpperCase() + text.slice(1))))), ...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
+    box.replaceChildren(...gone.map((part) => h("div", { class: "errbox left-cleanup" }, h("b", { text: part.owed ? part.who.replaceAll("`", "") : `Reports of ${part.who} are gone` }), part.things.map((text) => spokenWords(text[0].toUpperCase() + text.slice(1))))), ...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
       h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
       h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
       h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map(cleanupLeft)))));
