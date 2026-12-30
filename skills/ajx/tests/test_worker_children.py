@@ -8,6 +8,7 @@ down itself, and every test stops its own leftovers by pid."""
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 from test_worker_stop import _alive, _gone, _pids, _stop_own_file, _trial  # noqa: E402
 
-from ajx import console, runner, spec as specmod, util, worker_owner  # noqa: E402
+from ajx import console, kept_reports, runner, spec as specmod, util, worker_owner  # noqa: E402
 from ajx.util import read_json, run_streaming, write_json  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -726,6 +727,7 @@ class RerunTest(unittest.TestCase):
         run_dir = self.kill_ajx_while_the_worker_runs()
         worker_owner.stop_recorded(run_dir / "execute.process.json")
         (run_dir / "execute.process.json").unlink()  # the state as it is before the record is written
+        shutil.rmtree(kept_reports.place(run_dir.parents[1]))   # and no copy knows more
         subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, cwd=self.tmp, env=self.env, timeout=120)
         state = read_json(run_dir / "state.json")
         self.assertEqual(state["worker_cleanup"]["status"], util.UNPROVEN)
@@ -738,6 +740,7 @@ class RerunTest(unittest.TestCase):
         self.addCleanup(worker_owner.stop_recorded, self.tmp / "good.json")
         (run_dir / "execute.process.json").rename(self.tmp / "good.json")
         worker_owner.forget_left(read_json(self.tmp / "good.json")["token"])   # an older ajx kept no copy
+        shutil.rmtree(kept_reports.place(run_dir.parents[1]))
         del state["execute"]["process_record"]
         write_json(run_dir / "state.json", {**state, "execute": {**state["execute"], "pid": owner}})
         done = subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, text=True, cwd=self.tmp,
