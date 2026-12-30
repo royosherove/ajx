@@ -43,8 +43,9 @@ func (n *streamNote) add(data []byte) {
 	if n.file != nil {
 		n.size += int64(len(data))
 		n.sum.Write(data)
-		Streams.Store(n.path, fmt.Sprintf("%x", n.sum.Sum(nil)))
-		_, _ = n.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%x\"}\n", n.size, n.sum.Sum(nil)), 0) // it can be behind on a full disk, never before
+		sum := fmt.Sprintf("%x", n.sum.Sum(nil))
+		Streams.Store(n.path, sum)
+		_, _ = n.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%s\"}\n", n.size, sum), 0) // it can be behind on a full disk, never before
 	}
 }
 

@@ -681,7 +681,7 @@ class _StreamNote:
             self.sum.update(data)
             STREAMS[self.path] = self.sum.hexdigest()
             with suppress(OSError, ValueError):   # it can be behind on a full disk, never before
-                os.pwrite(self.file.fileno(), b'{"bytes": %20d, "sha256": "%s"}\n' % (self.size, self.sum.hexdigest().encode()), 0)
+                os.pwrite(self.file.fileno(), b'{"bytes": %20d, "sha256": "%s"}\n' % (self.size, STREAMS[self.path].encode()), 0)
 
 
 class _Recording:
