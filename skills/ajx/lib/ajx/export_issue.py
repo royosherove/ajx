@@ -728,6 +728,42 @@ def _mask_here_documents(text, found):
     return "".join(out)
 
 
+# A private key that a tool prints as plain text (openssl pkey -text, certtool -k): a label, then rows of hex pairs.
+_HEX = "[0-9A-Fa-f]{2}(?::[ \\t]*[0-9A-Fa-f]{2})"
+_KEY_LABEL = ("((?:" + "|".join((_ci("priv"), _ci("private") + "[ _-]?" + _ci("key"), _ci("private") + " ?" + _ci("exponent"), _ci("prime") + "[0-9]{1,3}",
+              _ci("exp") + "(?:" + _ci("onent") + ")?[0-9]{1,3}", _ci("coefficient") + "[0-9]{0,3}", _ci("dk"))) + ")[\"' \\t]*:")
+_KEY_START = re.compile("(?:^|[^A-Za-z0-9_]|\\\\t)" + _KEY_LABEL + "[\"'`, \\t]*)$")
+_KEY_INLINE = re.compile("(^|\\n|[^A-Za-z0-9_])" + _KEY_LABEL + ")[\"' \\t]*(" + _HEX + "{7,})")
+_LINE_END = re.compile("(\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)")   # also written out, as in a JSON text
+# A row: behind signs only, or behind a log's prefix when it is indented, goes on or is long. What follows a quote stays.
+_KEY_ROW = re.compile("(?:(?:[^0-9A-Za-z]{0,200}|.{0,200}(?:[ \\t]{2}|\\t|\\\\t))" + _HEX + "*:?|.{0,200}[^0-9A-Za-z:=](?:(?:[0-9A-Fa-f]{2}:)+|" + _HEX + "{7,}:?))"
+                      "[ \\t]*((?:[\"'`,;)\\]}<\\\\].*)?)|[^0-9A-Za-z]{0,200}" + _HEX + "{7,}:?([ \\t].*)")
+# May stand between two rows: an empty line, what `shorten` cut out, the seed of a key whose label came before.
+_KEY_BETWEEN = re.compile("[ \\t]*(?:\\[\\.\\.\\. [0-9]+ characters cut by ajx \\.\\.\\.\\])?|(?:.{0,200}[^A-Za-z0-9_])?seed:[ \\t]*")
+
+
+def _hide_printed_keys(text, counts):
+    """The text with one marker for each run of private parts, from its first label to its last row. One row must be long: exp1: 42 is no key."""
+    lines, out, i = _LINE_END.split(_KEY_INLINE.sub("\\1\n\\2\n\\3", text)), [], 0
+    while i < len(lines):
+        start, end, at, long = _KEY_START.search(lines[i]), 0, i + 2, False
+        while start and at < len(lines):
+            row = _KEY_ROW.fullmatch(lines[at])
+            if row:
+                end, rest, long = at, "".join(row.groups("")), long or lines[at].count(":") > 6
+            elif not _KEY_START.search(lines[at]) and not _KEY_BETWEEN.fullmatch(lines[at]):
+                break
+            at += 2
+        if long:
+            out.append(lines[i][:start.start(1)] + "<private key removed>" + rest)
+            i = end + 1
+            if counts is not None:
+                counts["private key"] = counts.get("private key", 0) + 1
+        out += lines[i:at]
+        i = at
+    return "".join(out)
+
+
 def mask(text, counts=None, found=None, named=False, known=()):
     """Replace what the patterns find with markers; count hits per kind in `counts`, and collect the values
     taken for a secret in `found`. `named`: the text is what a command that names a secret printed.
@@ -758,7 +794,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
         start = match.start() + len(groups[0])
         found.extend(_values(match.string, start, start + len(groups[1])))
         return groups[0] + _S + "".join(groups[2:])
-    text = shorten(text)
+    text = _hide_printed_keys(shorten(text), counts)
     before = text.count(_S)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
     text = _OUR_SIGN.sub("\ufffd", text)
