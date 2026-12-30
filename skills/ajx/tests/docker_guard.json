@@ -723,6 +723,13 @@
    "held": ""
   },
   {
+   "name": "the same, and its setup leads docker to another server",
+   "run": "mkdir HERE/d2; echo AAAA >HERE/d/id; echo BBBB >HERE/d2/id; touch HERE/d2/c HERE/d2/v; sed -i.bak -e 's/down -v/down/' -e 's/docker compose -p shop up/docker context use 2; &/' trial.toml; ajx run trial.toml --no-synthesis; sed -i.bak -e 's/compose -p shop down/& -v/' -e 's/^output_dir = .*/output_dir = \"own2\"/' trial.toml; ajx run trial.toml --no-synthesis; cat HERE/d2/v >>HERE/d/v",
+   "volume": false,
+   "left": [],
+   "held": ""
+  },
+  {
    "name": "a network that another trial left",
    "run": "sed 's/^run = .docker compose -p shop up.*/run = \"docker network create devnet\"/; s/^run = .*down -v.*/run = \"true\"/' trial.toml >t0.toml; sed -i.bak 's/^output_dir = .*/output_dir = \"c\\/own\"/' t0.toml; ajx run t0.toml --no-synthesis; sed -i.bak 's/down -v/down -v; docker network rm devnet/' trial.toml; ajx run trial.toml --no-synthesis",
    "volume": false,

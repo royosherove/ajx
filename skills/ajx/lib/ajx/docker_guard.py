@@ -482,7 +482,7 @@ def _setup_switched(run):
 
 
 def _take(run, ident):
-    run.state["docker_seen"], run.docker_known = {"late": True, "server": ident, "at": _where(run, ident), "used": True, "theirs": [], "ours": []}, None
+    run.state["docker_seen"], run.docker_known = {"trial": docker_notes.trial_key(run), "late": True, "server": ident, "at": _where(run, ident), "used": True, "theirs": [], "ours": []}, None
 
 
 _hung = False

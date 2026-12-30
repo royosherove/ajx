@@ -146,5 +146,5 @@ func (r *Run) setupSwitched(docker string, env []string) {
 }
 
 func (r *Run) takeDocker(docker string, env []string, id string) {
-	r.State["docker_seen"], r.dockerKnown = M{"late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
+	r.State["docker_seen"], r.dockerKnown = M{"trial": r.trialKey(), "late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
 }
