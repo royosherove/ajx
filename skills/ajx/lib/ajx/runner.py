@@ -4313,7 +4313,7 @@ class Run(held_sign_in.Holder):
         if tel.get("left_out"):
             self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the report has only what stands there now, and {tel['left_out']} texts "
                      "of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
-                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`")
+                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)

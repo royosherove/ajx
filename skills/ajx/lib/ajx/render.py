@@ -8,7 +8,7 @@ import shlex
 import stat
 import statistics
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -800,8 +800,9 @@ def as_on_disk(run_dir, changed):
     run = records[0]
     if (run.get("changed_since_this_run") or "") != changed:
         said += ". They do not say what changed in the trial since"
-    if _refresh_verdict(*records):
-        said += f". They can show an older verdict: it is {run.get('task_outcome_verified')} now"
+    with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
+        if _refresh_verdict(*records):
+            said += f". They can show an older verdict: it is {run.get('task_outcome_verified')} now"
     return said
 
 

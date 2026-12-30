@@ -368,7 +368,7 @@ class ClaudeCode(Harness):
                                 "at": ts, "end": None, "is_error": None, "output": "", "message_id": mid}
                         pending[block.get("id")] = call
                         events.append(call)
-                    elif block.get("type") == "text" and block.get("text", "").strip():
+                    elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
                         events.append({"kind": "text", "text": excerpt(block["text"], 1200), "at": ts,
                                        "message_id": mid})
             elif row.get("type") == "user" and msg and isinstance(msg.get("content"), list):
@@ -380,7 +380,7 @@ class ClaudeCode(Harness):
                         if call and block:
                             content = block.get("content")
                             if isinstance(content, list):
-                                content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+                                content = "\n".join(c["text"] if isinstance(c.get("text"), str) else "" for c in content if isinstance(c, dict))
                             call.update(end=ts, is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
                                         output=excerpt(content, 1500))
         if printed and printed.left_out:

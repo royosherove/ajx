@@ -200,6 +200,8 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 (None, 0, ["I look for S", "Bash echo S S", "done"]),
                 (lambda text: text.replace(secret, "gone"), 3, ["I look for gone", "Bash echo gone gone", "done"]),
                 (lambda text: "".join(text.splitlines(True)[::2]), 2, ["Bash echo S ", "done"]),
+                (lambda text: text.replace(f'\\"I look for {secret}\\"', "null").replace(f'\\"content\\": \\"{secret}\\"', '\\"content\\": [{\\"text\\": 5}]').replace(secret, "gone"),
+                 3, ["Bash echo gone ", "done"]),
                 (lambda text: "", 4, [])):
             with self.subTest(left=left), tempfile.TemporaryDirectory() as tmp:
                 ctx = _execute_ctx(tmp)

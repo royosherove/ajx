@@ -2764,7 +2764,7 @@ func (r *Run) stageNormalize() error {
 	r.noteWorkerError(tel)
 	if util.Truthy(tel["left_out"]) {
 		r.Log(fmt.Sprintf("[%s] NOTE %s. So the report has only what stands there now, and %s texts of the agent's own log were left out. That log still has them, "+
-			"and ajx does not clean it. To delete it: `rm %s`", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"]))))
+			"and ajx does not clean it. To delete it: `rm %s`. Keep these report files then: without that log ajx cannot make them again", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"]))))
 	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {

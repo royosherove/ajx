@@ -27,6 +27,9 @@ func TestTheAgentsOwnLogGivesOnlyWhatTheRecordedOutputStillHas(t *testing.T) {
 			lines := strings.SplitAfter(text, "\n")
 			return lines[0] + lines[2] + lines[4]
 		}, 2, "Bash echo S ,done"},
+		{"no text any more", func(text string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(text, `\"I look for `+secret+`\"`, "null"), `\"content\": \"`+secret+`\"`, `\"content\": [{\"text\": 5}]`), secret, "gone")
+		}, 3, "Bash echo gone ,done"},
 		{"all", func(string) string { return "" }, 4, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

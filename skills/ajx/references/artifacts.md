@@ -435,7 +435,7 @@ of the finished attempts has a second name in the store.
   `grep -rlF 'part-of-it' <output folder> ~/.claude/projects ~/.codex ~/.kiro ~/.local/share/kiro-cli ~/.local/state/ajx`.
 - **The agent keeps a log of its own outside of ajx**, and ajx never cleans it: Claude Code in `~/.claude/projects` (but with `config = "clean"` in `harness-config` of the attempt), Codex in `~/.codex/sessions`, Kiro CLI
   below `~/.kiro` or `~/.local/share/kiro-cli`. Where it lies can change with the agent's version; for other agents see their own documentation. With Claude Code ajx makes the report from that log. When you changed or deleted `execute.raw.jsonl`,
-  a report takes from the log only what that file still has, a line names the log with the command that deletes it, and the agent is not asked for its journey, as its session can still have what you took out: the reporter tells it from the digest.
+  a report takes from the log only what that file still has, a line names the log with the command that deletes it (then keep the report files: `--stages normalize` cannot make them again without it), and the agent is not asked for its journey, as its session can still have what you took out: the reporter tells it from the digest.
   After a kill ajx sees such a change by the time of the file, so one within a second after the last line, one that keeps the old time, or a file emptied within 5 seconds after the start is not seen.
   A copy (`cp -r`) of an attempt that was killed looks changed too: its report is whole when nothing was taken out, but the reporter tells the journey.
   ajx cannot keep a secret away that the agent reads again by itself in a new attempt.
