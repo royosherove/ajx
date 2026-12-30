@@ -55,6 +55,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	r.dockerIs = ""
 	r.dockerIsRight(docker, env)
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
+	if seen := util.Map(r.State["docker_seen"]); at == "prepare" && !answered && seen != nil { // the list of a try before does not know what came since: the age tells
+		seen["late"] = true
+	}
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
 			if at == "prepare" && r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown") {
@@ -448,7 +451,7 @@ func (r *Run) heldDocker(names string) M {
 		look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
 	}
 	return M{"why": why,
-		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
+		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or left by `ajx doctor`, by the worker of an earlier attempt of this trial, or by an earlier try of this one (that was killed, or left work in the background)", "own": own,
 		"or": look + "remove it with `docker rm -f" + containers + rest + "`"}
 }
 
@@ -457,13 +460,8 @@ func dockersOwn(name string) bool {
 	return slices.Contains([]string{"bridge", "host", "none", "docker_gwbridge", "ingress"}, name)
 }
 
-// dockerTime reads the time that docker tells of a container or a network.
-func dockerTime(text string) (time.Time, error) {
-	return time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(text), "", "", "")[:3], " "))
-}
-
 // lookAtDocker lists what docker has and gives what of it is not of the attempt: "container NAME", "volume NAME", "network NAME". first: before the first command
-// of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
+// of the attempt, also when it is prepared again: what came since the try before is not its own. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
 func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []string, answered bool) {
 	if r.dockerHangs {
 		return nil, false
@@ -511,7 +509,6 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 	}
 	brought, grown := r.guardDid("brought"), false
-	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
 	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))
@@ -589,7 +586,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			}
 		}
 		used = used || inAttempt
-		made, bad := dockerTime(row[4])
+		made, bad := spec.DockerTime(row[4])
 		grown = grown || !known[id]
 		if fresh(id, made, bad) && !theirs[key] && !inAttempt {
 			ours[id] = true
@@ -648,7 +645,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	for _, row := range networks {
 		if !dockersOwn(row[1]) {
-			made, err := dockerTime(row[3])
+			made, err := spec.DockerTime(row[3])
 			look("network", row[1], row[2], guardKey("network", row[1], row[0]), made, err)
 		}
 	}

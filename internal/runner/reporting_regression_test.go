@@ -107,6 +107,78 @@ func TestTheWorkerTellsNothingWhenItsOutputWasChanged(t *testing.T) {
 	}
 }
 
+type toldHarness struct {
+	narrationFailureHarness
+	tell func()
+}
+
+func (h *toldHarness) Narrate(*plugin.Ctx, string) (M, error) {
+	h.tell()
+	return M{"exit_code": 0}, nil
+}
+
+func TestAChangeWhileTheJourneyIsToldIsSaid(t *testing.T) {
+	saved := reporter.Call
+	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
+		return M{"text": "# Journey: synthetic", "proc": M{"exit_code": 0}}, nil
+	}
+	defer func() { reporter.Call = saved }()
+	for _, change := range []bool{false, true} {
+		r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+		said := ""
+		r.Log = func(line string) { said += line + "\n" }
+		write := func(name, text string) {
+			if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, text := range map[string]string{"telemetry.execute.json": "{}", "digest.md": "Synthetic evidence.", "execute.raw.jsonl": "all of it"} {
+			write(name, text)
+		}
+		r.Harness = &toldHarness{narrationFailureHarness{fakeHarness: fakeHarness{BaseHarness: plugin.BaseHarness{CanResume: true}}, tel: M{"final_text": "# Journey: synthetic"}}, func() {
+			if change {
+				write("execute.raw.jsonl", "a part")
+			}
+			write("narrate.raw.jsonl", "")
+		}}
+		r.State["execute"], r.State["pages"] = M{"session_id": "synthetic-session"}, M{"execute.raw.jsonl": spec.PageSums(filepath.Join(r.RunDir, "execute.raw.jsonl"))}
+		if err := errors.Join(r.mark("execute", "done", nil), r.stageNarrate()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(said, "changed while the agent told its journey") != change || strings.Contains(said, "narrate.raw.jsonl, telemetry.narrate.json can have") != change {
+			t.Error(change, said)
+		}
+	}
+}
+
+type leftOutHarness struct{ fakeHarness }
+
+func (*leftOutHarness) Normalize(*plugin.Ctx, string, []string) (M, error) {
+	return plugin.EmptyTelemetry(M{"left_out": int64(2), "transcript_path": "/log"}), nil
+}
+
+// Hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid.
+func TestWhatNormalizeDidNotMakeAnewIsNamed(t *testing.T) {
+	for _, there := range [][]string{nil, {"journey.md", "report.html"}} {
+		r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+		var said []string
+		r.Harness, r.Log = &leftOutHarness{}, func(line string) { said = append(said, line) }
+		for _, name := range there {
+			if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte("of before"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.stageNormalize(); err != nil || len(said) != 1 {
+			t.Fatal(err, said)
+		}
+		for _, want := range []string{"This stage did not make journey.md, report.html anew: they can still have what was taken out", "--runs " + r.RunID + " --stages render"} {
+			if strings.Contains(said[0], want) != (there != nil) {
+				t.Error(there, said)
+			}
+		}
+	}
+}
+
 func TestNarrationFailureSurvivesReconstruction(t *testing.T) {
 	saved := reporter.Call
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {

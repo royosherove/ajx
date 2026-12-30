@@ -241,6 +241,7 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			os.RemoveAll(filepath.Join(out, "runs"))
 			os.RemoveAll(filepath.Join(filepath.Dir(out), ".ajx-console"))
 		},
+		"only a copy of ajx has it": func(out string) { os.RemoveAll(out) }, // its cleanup is owed
 		"another tool": func(out string) {
 			os.MkdirAll(filepath.Join(out, "runs", "exp-r1"), 0o755)
 			os.WriteFile(filepath.Join(out, "runs", "exp-r1", "state.json"), []byte(`{"given": {"train": {"lr": 0.1, "opt": "adam"}}}`), 0o644)
@@ -251,7 +252,10 @@ func TestParityALostStateStillHidesTheKey(t *testing.T) {
 			told := map[string]string{}
 			for _, then := range []string{"go", "py"} {
 				dir := realpath(t.TempDir())
-				log, today := "client key="+key+"\n", other
+				log, today, cleanup := "client key="+key+"\n", other, "true"
+				if strings.HasPrefix(form, "only a copy") {
+					cleanup = "false"
+				}
 				if form == "another tool" || form == "settings.key too" {
 					log, today = "nothing\n", key
 				}
@@ -274,12 +278,12 @@ type = "openai-api"
 name = "seen"
 run = "cat %[1]s/app.log"
 [[teardown]]
-run = "true"
+run = "%[2]s"
 [[cells]]
 id = "s"
 harness = "w"
 auth = "k"
-`, dir)), 0o644)
+`, dir, cleanup)), 0o644)
 				var call func(which, key string, args ...string) string
 				call = func(which, key string, args ...string) string {
 					cmd := exec.Command(goBin, args...)
@@ -304,6 +308,13 @@ auth = "k"
 				harm(out)
 				said := call(then, today, "doctor", "trial.toml")
 				ran := call(then, today, "run", "trial.toml", "--runs", "s-r2", "--stages", stages)
+				if cleanup == "false" { // an attempt of the same name
+					ran += call(then, today, "run", "trial.toml", "--runs", "s-r1", "--stages", stages)
+					data, _ := os.ReadFile(filepath.Join(out, "runs", "s-r1", "verify.json"))
+					if ran += string(data); !strings.Contains(string(data), "not kept: an earlier run") {
+						t.Errorf("%s, %s then %s: %s", form, first, then, data)
+					}
+				}
 				checks, _ := readJSON(filepath.Join(out, "runs", "s-r2", "verify.json"))["checks"].([]any)
 				if len(checks) != 1 {
 					t.Fatalf("%s, %s then %s: no checks\n%s\n%s", form, first, then, said, ran)

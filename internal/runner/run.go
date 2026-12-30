@@ -1179,6 +1179,7 @@ func (r *Run) stagePrepare() error {
 				if err != nil {
 					interruptedCmd = true
 				}
+				r.afterDocker() // on record before the next one: a kill in that one, and this attempt is prepared again
 				return res
 			},
 		})
@@ -1644,7 +1645,11 @@ func (r *Run) stageExecute() error {
 		r.keepOutput(true)
 		proc, executeErr = r.Harness.Execute(ctx)
 		pages := util.MapOr(r.State["pages"])
-		pages["execute.raw.jsonl"] = spec.PageSums(filepath.Join(r.RunDir, "execute.raw.jsonl"))
+		raw := filepath.Join(r.RunDir, "execute.raw.jsonl")
+		pages["execute.raw.jsonl"] = spec.PageSums(raw)
+		if printed, ok := util.Streams.Load(raw); ok { // not what lies there: a person can have changed it
+			pages["execute.raw.jsonl"] = []any{printed}
+		}
 		r.State["pages"] = pages
 	}
 	if proc == nil {
@@ -2763,9 +2768,13 @@ func (r *Run) stageNormalize() error {
 		return err
 	}
 	r.noteWorkerError(tel)
+	still := r.canHaveIt("This stage did not make %s anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
 	if util.Truthy(tel["left_out"]) {
-		r.Log(fmt.Sprintf("[%s] NOTE %s. So the report has only what stands there now, and %s texts of the agent's own log were left out. That log still has them, "+
-			"and ajx does not clean it. To delete it: `rm %s`. Keep these report files then: without that log ajx cannot make them again", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"]))))
+		still = fmt.Sprintf(", and %s texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "+
+			"`rm %s`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again%s", pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still)
+	}
+	if still != "" && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
+		r.Log(fmt.Sprintf("[%s] NOTE %s. So the events and the digest have only what stands there now%s", r.RunID, util.StreamWasChanged, still))
 	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
@@ -2795,6 +2804,16 @@ func (r *Run) stageNormalize() error {
 	}
 	return r.writePlain("digest.narrator.md",
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{OmitVerification: true}))
+}
+
+// canHaveIt: of these files, those that are there can have what a person took out of the recorded output. ajx does not look for it.
+func (r *Run) canHaveIt(said string, names ...string) string {
+	names = slices.DeleteFunc(names, func(name string) bool { return !lexists(filepath.Join(r.RunDir, name)) })
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". "+said+", and so can an export. `grep -rlF 'part-of-it' %s` (a part of it in the place of `part-of-it`) names each file of these reports that has it. Take it out there first, then %s makes the pages anew",
+		strings.Join(names, ", "), util.ShellQuote(r.OutDir), spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
 }
 
 // writePlain writes a page without a mark. What a person wrote in the one of before is kept beside it.
@@ -2928,6 +2947,10 @@ func (r *Run) stageNarrate() error {
 			}
 			narrateTel = ntel
 			text = strings.TrimSpace(util.S(ntel["final_text"]))
+			if util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
+				r.Log(fmt.Sprintf("[%s] NOTE execute.raw.jsonl was changed while the agent told its journey, and its session still had all of it%s", r.RunID,
+					r.canHaveIt("The journey, the pages made from it, and %s can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json")))
+			}
 		}
 	}
 	rejected := ""

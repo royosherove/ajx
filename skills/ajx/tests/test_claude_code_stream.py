@@ -6,6 +6,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +21,7 @@ from ajx import plugins  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
 from ajx.taken_out import stream_changed  # noqa: E402
-from ajx.util import now, parse_ts, sha256_bytes  # noqa: E402
+from ajx.util import now, parse_ts, run_streaming, sha256_bytes, stream_note  # noqa: E402
 
 FIX = HERE / "fixtures"
 SID = "00000000-0000-4000-8000-000000000011"
@@ -229,6 +231,34 @@ class MultiResultNormalizeTest(unittest.TestCase):
             self.assertEqual((stream_changed(raw, None), stream_changed(raw, noted(data))), (False, False))
             raw.write_bytes(data)   # later than its last line
             self.assertEqual([stream_changed(raw, state) for state in (None, noted(data), noted(b"another"))], [True, False, True])
+
+    def test_a_change_while_the_worker_works_is_known(self):
+        """Fault S18-1: what ajx printed is on record at each line, so neither the end nor the time of a later line hides the change."""
+        for change, want in ((None, False), (lambda data: data.replace(b"S3CRET", b"XXXXXX"), True), (lambda data: data.replace(b"S3CRET", b""), True),
+                             (lambda data: data.replace(b"S3CRET", b"taken out by me"), True), (lambda data: b"", True)):
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+                raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
+                worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", f"echo S3CRET; while [ ! -e {go} ]; do sleep 0.05; done; echo b; echo c"],
+                                                                      tmp, raw, Path(tmp) / "err", 30))
+                worker.start()
+                while b"S3CRET" not in (raw.read_bytes() if raw.exists() else b""):
+                    time.sleep(0.02)
+                if change:
+                    time.sleep(0.1)
+                    data = raw.read_bytes()
+                    with raw.open("r+b") as handle:   # in place, as nano and vim do it
+                        handle.truncate(0)
+                        handle.write(change(data))
+                killed = stream_changed(raw, None)   # as a kill would leave it
+                go.touch()
+                worker.join(30)
+                self.assertEqual((killed, stream_changed(raw, None), stream_changed(raw, {"pages": {raw.name: [sha256_bytes(raw.read_bytes())]}})), (want,) * 3)
+                note = json.loads(stream_note(raw).read_text())
+                if not change:
+                    self.assertEqual(note, {"bytes": raw.stat().st_size, "sha256": sha256_bytes(raw.read_bytes())})
+                    with raw.open("ab") as handle:   # a kill between the line and its note
+                        handle.write(b'{"at": "2026')
+                    self.assertFalse(stream_changed(raw, None))
 
     def test_single_result_session_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:

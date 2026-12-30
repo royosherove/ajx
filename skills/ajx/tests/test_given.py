@@ -328,6 +328,22 @@ auth = "k"
                 self.assertEqual("cannot read which keys and passwords c-r1 was given" in said, form == "both", said)
                 self.assertEqual((self.key in said + stdout, stdout.startswith("not kept: an earlier run")), (form == "both", form != "both"), (said, stdout))
 
+    def test_an_attempt_that_only_a_copy_still_has(self):
+        """Fault B1 of hunt 18: a cleanup is owed, or ajx was killed, and the reports are deleted. ajx's own copy tells which key was given."""
+        self.ajx("prepare,execute,verify,teardown", OPENAI_API_KEY=self.key)
+        (self.root / "app.log").write_text(f"client key={self.key}\n")
+        shutil.rmtree(self.root / "out")
+        self.trial.write_text(self.trial.read_text() + f"""[[preflight]]\nname = "p"\nrun = "cat '{self.root}/app.log'; exit 1"\nlocation = "host"\n""")
+        for key, line in ((self.new, "not kept: an earlier run"), (self.key, "client key=<redacted>")):
+            said = self.command("doctor", str(self.trial), OPENAI_API_KEY=key)
+            self.assertIn(line, said)
+            self.assertNotIn(self.key, said)
+        self.trial.write_text(self.trial.read_text().partition("[[preflight]]")[0].replace("cat dev.log", f"cat '{self.root}/app.log'"))
+        said = self.ajx("prepare,execute,verify", OPENAI_API_KEY=self.new)   # an attempt of the same name
+        text = (self.run_dir / "verify.json").read_text()
+        self.assertIn("not kept: an earlier run", text)
+        self.assertNotIn(self.key, said + text)
+
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()
         for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "<redacted> [hidden part ")):

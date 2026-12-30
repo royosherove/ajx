@@ -2653,7 +2653,7 @@ class Run(held_sign_in.Holder):
             self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
-                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
+                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx), docker_guard.after(self))[2])   # after: on record before the next one
             for rec in preflight:
                 kept, rec["auth_errors"] = given.keep_back(self, rec, rec["auth_errors"])
                 rec.update(stdout=kept["stdout"], stderr=kept["stderr"])
@@ -2892,7 +2892,8 @@ class Run(held_sign_in.Holder):
                          "attempt raise repetitions, or use a new output_dir")
             raise
         finally:
-            self.state.setdefault("pages", {})["execute.raw.jsonl"] = kept_reports.page_sums(self.run_dir / "execute.raw.jsonl")
+            printed = util.STREAMS.get(str(raw := self.run_dir / "execute.raw.jsonl"))   # not what lies there: a person can have changed it
+            self.state.setdefault("pages", {})[raw.name] = [printed] if printed else kept_reports.page_sums(raw)
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
                                  **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
@@ -3934,7 +3935,7 @@ class Run(held_sign_in.Holder):
             look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
         off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
-                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left",
+                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or left by `ajx doctor`, by the worker of an earlier attempt of this trial, or by an earlier try of this one (that was killed, or left work in the background)",
                 "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{look}remove it with `docker rm -f{containers}{rest}`"}
 
     def _others_stack(self, ctx):
@@ -4326,10 +4327,12 @@ class Run(held_sign_in.Holder):
         if self.status("execute") != "done":
             tel["limitations"].append(f"execute stage status {self.status('execute')}: evidence may be partial")
         write_json(self.run_dir / "telemetry.execute.json", tel)
+        still = self._can_have_it("This stage did not make {} anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
         if tel.get("left_out"):
-            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the report has only what stands there now, and {tel['left_out']} texts "
-                     "of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
-                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again")
+            still = (f", and {tel['left_out']} texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
+                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again{still}")
+        if still and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
+            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4339,6 +4342,14 @@ class Run(held_sign_in.Holder):
         environment = read_json(self.run_dir / "environment.json", {})
         self._write_plain("digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
         self._write_plain("digest.narrator.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
+
+    def _can_have_it(self, said, *names):
+        """Of these files, those that are there can have what a person took out of the recorded output. ajx does not look for it."""
+        if not (names := [name for name in names if os.path.lexists(self.run_dir / name)]):
+            return ""
+        render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
+        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` (a part of it in the place of `part-of-it`) names each file "
+                f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
 
     def _write_plain(self, name, text):
         """Writes a page without a mark. What a person wrote in the one of before is kept beside it."""
@@ -4419,6 +4430,9 @@ class Run(held_sign_in.Holder):
                 ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
+                if taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
+                    self.log(f"[{self.run_id}] NOTE execute.raw.jsonl was changed while the agent told its journey, and its session still had all of it"
+                             + self._can_have_it("The journey, the pages made from it, and {} can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json"))
         rejected = narration_rejection(text, ntel) if proc else None
         if proc and not rejected:
             restriction = proc.get("tools_disabled")
