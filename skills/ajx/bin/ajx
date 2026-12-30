@@ -1517,7 +1517,7 @@ def _run(args):
                                 "(with an environment profile: --stages teardown,release,render,archive)")
     if not args.dry_run and (not stages or "execute" in stages):
         _lost_outside(spec)
-    with project_files.cleans_up(spec["trial"]["output_dir"]):
+    with contextlib.nullcontext() if args.dry_run else project_files.cleans_up(spec["trial"]["output_dir"]):
         return _starts(args, spec, stages, only_runs, log)
 
 

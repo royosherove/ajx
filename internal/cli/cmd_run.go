@@ -224,7 +224,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 			return 2, err
 		}
 	}
-	defer runner.CleansUp(util.S(util.Get(sp, "trial", "output_dir")))()
+	if !ns.Bool("dry_run") {
+		defer runner.CleansUp(util.S(util.Get(sp, "trial", "output_dir")))()
+	}
 	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), OnlyRuns: onlyRuns, Stages: stages,
 		KeepWorkspace: ns.Bool("keep_workspace"), CleanedByHand: ns.Bool("cleaned_by_hand"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
 	if err != nil {

@@ -825,6 +825,9 @@ func TestParityACopyGoesAfterItsCleanupAlsoLater(t *testing.T) {
 		}
 		_ = os.RemoveAll(found[1])
 		copyTree(t, notes(dir)+"store", found[1])
+		if runCLI(t, other, dir, append(runTrial, "--dry-run")...); !here(found[1] + "/apart") {
+			t.Fatal("a dry run deletes")
+		}
 		runCLI(t, other, dir, runTrial...)
 		if err := os.RemoveAll(dir + "own"); err != nil {
 			t.Fatal(err)
