@@ -2959,6 +2959,53 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertNotRegex(report + journey + matrix, r'<(?:script|link)[^>]+(?:src|href)="https?://')
             self.assertEqual(demo.generate(out), out)  # refresh only its own example
 
+    def test_a_page_is_known_by_what_is_in_it(self):
+        from ajx import render
+        from ajx.util import mark_page
+        page = ("# AJX matrix: p / t\n\nTask prompt sha256 `0123456789abcdef…`; 2 run(s) across 1 cell(s); order seed 1.\n\n## Runs\n\n"
+                "| Run | Harness | Model |\n|---|---|---|\n")
+        for text, own in ((page, True), (page.replace("# AJX matrix: p / t", "# mine"), True), (page.replace("\n", "\r"), True),   # of v1.2.3: without a mark
+                          (mark_page("# mine\n"), True), ("# AJX matrix: mine\n", False),
+                          ('# My notes\nthe first line is `# AJX matrix: x`, then "Task prompt sha256 `" and so on\n', False)):
+            self.assertEqual(render._own_matrix_md(text.encode()), own, text)
+
+    def test_a_changed_page_is_kept_and_does_not_stop_the_next_report(self):
+        # faults CA17-3 and CA17-4: a note above the first line of matrix.md or index.html, or other line ends, made it a file "that ajx did not
+        # write", and nothing went on. And the example wrote over notes in its own files without a word
+        from ajx import demo
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            tmp = Path(tmp).resolve()
+            out = tmp / "example"
+            for _ in range(2):
+                demo.generate(out)
+            self.assertEqual(list(out.rglob("*.earlier*")), [])   # nobody changed anything
+            run = Path("runs/baseline-codex-r1")
+            for name in ("matrix.md", "index.html", "README.md", "task-prompt.md", run / "journey.md", run / "digest.md"):
+                page = out / name
+                mine = b"\xef\xbb\xbfmy note\r\n\r\n" + page.read_bytes().replace(b"\n", b"\r\n")
+                page.write_bytes(mine)
+                demo.generate(out)
+                self.assertEqual((page.with_name(f"{page.stem}.earlier{page.suffix}").read_bytes(), b"my note" in page.read_bytes()), (mine, False), name)
+            for name in ("matrix.md", "index.html"):   # the page lies elsewhere, and a link leads there
+                page, elsewhere = out / name, tmp / name
+                was = page.read_bytes()
+                page.rename(elsewhere)
+                page.symlink_to(elsewhere)
+                demo.generate(out)
+                self.assertEqual((page.is_symlink(), os.readlink(page.with_name(f"{page.stem}.earlier-2{page.suffix}")), elsewhere.read_bytes()),
+                                 (False, str(elsewhere), was))
+                page.write_text("mine\n")
+                with self.assertRaisesRegex(specmod.SpecError, f"ajx did not write {page}"):
+                    demo.generate(out)
+                self.assertEqual(page.read_text(), "mine\n")
+                page.unlink()
+                elsewhere.write_text("mine\n")
+                page.symlink_to(elsewhere)
+                with self.assertRaisesRegex(specmod.SpecError, f"ajx did not write {page}"):
+                    demo.generate(out)
+                self.assertEqual(elsewhere.read_text(), "mine\n")
+                page.unlink()
+
     def test_example_refuses_an_existing_unrelated_directory(self):
         from ajx.demo import generate
         with tempfile.TemporaryDirectory() as tmp:

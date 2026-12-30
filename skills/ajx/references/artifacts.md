@@ -428,7 +428,7 @@ Good to know:
   A copy (`cp -r`) of an attempt that was killed looks changed too: its report is whole when nothing was taken out, but the reporter tells the journey.
   ajx cannot keep a secret away that the agent reads again by itself in a new attempt.
 - **What you took out of one page only:** `ajx run` and `ajx ci` leave a page of a finished attempt as it is, unless its verdict changed. `ajx report`, or a stage that you name, makes it anew from the files above: yours is kept as `<name>.earlier.*`, and the line says so.
-  `ajx export` copies the page that is there, and says so (when the checks have another verdict now than such a page, it writes nothing and names `ajx report`); `export --ask ... --format issue` is made from `asks.json` and `telemetry.execute.json`, never from `asks.md`.
+  `ajx export` copies the page that is there, and says so (when the checks have another verdict now than such a page, it writes nothing and names the command that makes the pages of this attempt anew); `export --ask ... --format issue` is made from `asks.json` and `telemetry.execute.json`, never from `asks.md`.
 - When you change them during a run, what you wrote stays; when git also puts another verdict there in that run, ajx's reports come back as they were, with the secret, and the line that says so tells you to do it again. A copy apart has the reports as they were, and so has the store after a kill until the next run: `~/.local/state/ajx/kept/<id>/apart` and `.../reports`. Delete them when the secret has to go at once, after the cleanup that is named there.
 - `runs/` in the output folder can be a link, for example to a larger disk. ajx puts reports back through it when it was there before the run began. It never goes through a link that came later.
 - `index.html` and `matrix.md` are written at the end only, so while ajx works they can show what git put there. There is no copy of your notes in them.
@@ -468,6 +468,10 @@ beside it (`state.json` and `run.json` of a `runs/<run_id>`): new ones stay
 open to git as before. A file of your own that git tracks there, or a page such as
 `index.html`, opens nothing: git keeps what it tracks, and new attempts stay out.
 To commit one file more, use `git add -f`.
+
+Many of your own test tools do not read that `.gitignore`. `pytest`, `node --test`, `vitest`, `jest`, `mypy .`, `eslint .`, `tsc` or a formatter such as `prettier`, started without
+a path, can also take the files of the workspaces that AJX saved under the reports, and go red for them. Leave the report folder (`ajx-reports`) out in
+the tool's own settings, or set `output_dir` to a folder outside your project.
 
 Where git takes new attempts, `validate`, `doctor` and `run` say so before the
 start, with the command that keeps new ones out. It changes nothing that git

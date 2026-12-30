@@ -367,6 +367,10 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     _need(prompt_path.exists(), f"task prompt not found: {prompt_path}{'' if prompt_path.exists() else _way_back(prompt_path)}")
     prompt_bytes = _read(prompt_path, "task prompt")
     _need(prompt_bytes.strip(), "task prompt is empty")
+    if saved_profiles is not None and sha256_bytes(prompt_bytes) != saved_plan.get("task_prompt_sha256"):   # an editor or a formatter changed the copy: the prompt itself will do
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            own = (base / task["prompt_file"]).read_bytes()
+            prompt_bytes = own if sha256_bytes(own) == saved_plan.get("task_prompt_sha256") else prompt_bytes
     if saved_profiles is not None:
         _need(sha256_bytes(prompt_bytes) == saved_plan.get("task_prompt_sha256"),
               "saved task prompt does not match the original matrix plan")
