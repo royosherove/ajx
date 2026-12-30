@@ -3925,7 +3925,7 @@ class Run(held_sign_in.Holder):
                 look += f"look with `docker ps -a{uses}` what uses it, then "
                 containers, rest = f"{containers} $(docker ps -aq{uses})", f"{rest}; docker {of} rm {' '.join(named)}"
         if docker_notes.did(self, "named"):
-            look = "give each docker command here the `--context`, `-H` or variable of the cleanup command that names this, when it has one, " + look
+            look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
         off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
                 "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left",

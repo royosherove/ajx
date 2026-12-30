@@ -445,7 +445,7 @@ func (r *Run) heldDocker(names string) M {
 		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name"
 	}
 	if r.guardDid("named") {
-		look = "give each docker command here the `--context`, `-H` or variable of the cleanup command that names this, when it has one, " + look
+		look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
 	}
 	return M{"why": why,
 		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
@@ -531,7 +531,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		return into
 	}
-	met := util.Strings(seen["met"]) // in the stack of another attempt: not this one's, but its note says nothing against that one
+	met := set(map[string]bool{}, seen["met"]) // in the stack of another attempt: not this one's, but its note says nothing against that one
 	theirs, ours := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"])
 	r.noteDocker(false)                                           // a disk that is full by now shows only so
 	r.notesOff = util.OrStr(util.S(seen["notes"]), r.notesFail()) // what was missed meanwhile stays unknown when it is right again
@@ -614,6 +614,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			return
 		}
 		others, there := whose[project]
+		if !there || others || killed[project] {
+			delete(met, key)
+		}
 		if fresh(key, made, err) && !theirs[key] && !others { // also when another attempt saw it first, half made: its next look sees whose it is
 			ours[key] = true
 		}
@@ -632,7 +635,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
 			if isTheirs = isTheirs || others || !busy[project]; first && !others && !killed[project] && !theirs[key] {
-				met = append(met, key)
+				met[key] = true
 			}
 		} else if project != "" {
 			isTheirs = first || !byWorker
@@ -663,9 +666,6 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	if blind {
 		record["notes"] = r.notesOff
 	}
-	if len(met) > 0 {
-		record["met"] = anyList(met)
-	}
 	if used = used || brought; used {
 		record["used"] = true
 	}
@@ -677,10 +677,10 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		record["server"], record["at"] = r.dockerIs, r.whereDocker(docker, env, r.dockerIs)
 	}
-	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours} {
+	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours, "met": met} {
 		record[name] = anyList(slices.Sorted(maps.Keys(keys)))
 	}
-	if seen == nil || record["server"] != seen["server"] || record["used"] != seen["used"] || record["notes"] != seen["notes"] || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) {
+	if seen == nil || record["server"] != seen["server"] || record["used"] != seen["used"] || record["notes"] != seen["notes"] || len(met) != len(util.List(seen["met"])) || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) {
 		r.State["docker_seen"] = record
 		_ = r.save()
 	}

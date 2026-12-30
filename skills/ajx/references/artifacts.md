@@ -62,7 +62,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
 | `state.json` | `teardown.of_earlier` | The confirmed cleanup is from before the attempt was prepared again, and says nothing about what was made since |
 | `state.json` | `preflight_made` | A `[[preflight]]` that uses `$AJX_RUN_TOKEN` was started, and no `[[setup]]`: once its cleanup is confirmed the attempt can be prepared again |
-| `state.json` | `docker_seen` | Which containers and volumes were not this attempt's (`theirs`), which its commands made (`ours`), and of which trial it is (`trial`): digests, no names |
+| `state.json` | `docker_seen` | Which containers and volumes were not this attempt's (`theirs`), which its commands made (`ours`), what it met in the stack of another attempt (`met`), and of which trial it is (`trial`): digests, no names; `notes`: why the folder for its notes could not be used |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |

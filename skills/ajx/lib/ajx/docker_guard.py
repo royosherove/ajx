@@ -277,7 +277,7 @@ def _look(run, first=False):
 
     def fresh(key, made):
         return brought and (key not in known if known is not None else begins is not None and made is not None and not old(made))
-    met = list(seen.get("met") or ())   # in the stack of another attempt: not this one's, but its note says nothing against that one
+    met = set(seen.get("met") or ())   # in the stack of another attempt: not this one's, but its note says nothing against that one
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     docker_notes.write(run)   # a disk that is full by now shows only so
     run.notes_off = blind = seen.get("notes") or docker_notes.fail(run)   # then only what is surely the attempt's is not held. What was missed meanwhile stays unknown when it is right again
@@ -336,6 +336,8 @@ def _look(run, first=False):
             used = True
             return
         others = whose.get(project)
+        if others is not False or project in killed:
+            met.discard(key)
         # fresh: also when another attempt saw it first, half made: its next look sees whose it is. mine: the worker can have made it
         if key not in theirs and not others and fresh(key, made):
             ours.add(key)
@@ -352,7 +354,7 @@ def _look(run, first=False):
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
             is_theirs = is_theirs or others or project not in busy
             if first and not others and project not in killed and key not in theirs:
-                met.append(key)
+                met.add(key)
         elif project:
             is_theirs = first or not by_worker
         tell(kind, name, key, bool(key in theirs or is_theirs or key in not_its or blind))   # more than one attempt met it, and ajx did not see this one make it
@@ -364,7 +366,7 @@ def _look(run, first=False):
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not docker_notes.did(run, "later")):   # an `up` in the background can have made no container yet
         docker_notes.forget(run, "brought", "later")
     run.docker_known = new
-    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {}), **({"notes": blind} if blind else {}), **({"met": met} if met else {})}
+    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {}), **({"notes": blind} if blind else {}), "met": sorted(met)}
     run.docker_noted = run.docker_noted or used or first and compose_name.speaks_of_docker(run.spec)
     if "server" not in seen and not run.environment_profile and (used or first and run.docker_noted):   # a trial without docker is asked nothing
         began = time.monotonic()
