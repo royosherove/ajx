@@ -107,6 +107,34 @@ func TestTheWorkerTellsNothingWhenItsOutputWasChanged(t *testing.T) {
 	}
 }
 
+type leftOutHarness struct{ fakeHarness }
+
+func (*leftOutHarness) Normalize(*plugin.Ctx, string, []string) (M, error) {
+	return plugin.EmptyTelemetry(M{"left_out": int64(2), "transcript_path": "/log"}), nil
+}
+
+// Hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid.
+func TestWhatNormalizeDidNotMakeAnewIsNamed(t *testing.T) {
+	for _, there := range [][]string{nil, {"journey.md", "report.html"}} {
+		r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+		var said []string
+		r.Harness, r.Log = &leftOutHarness{}, func(line string) { said = append(said, line) }
+		for _, name := range there {
+			if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte("of before"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.stageNormalize(); err != nil || len(said) != 1 {
+			t.Fatal(err, said)
+		}
+		for _, want := range []string{"This stage did not make journey.md, report.html anew: they can still have what was taken out", "--runs " + r.RunID + " --stages render"} {
+			if strings.Contains(said[0], want) != (there != nil) {
+				t.Error(there, said)
+			}
+		}
+	}
+}
+
 func TestNarrationFailureSurvivesReconstruction(t *testing.T) {
 	saved := reporter.Call
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {

@@ -13,7 +13,7 @@ from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
-from test_ajx import _cli, render, runner, specmod, read_json, write_json
+from test_ajx import _cli, base, render, runner, specmod, read_json, write_json
 
 
 class ReportingLifecycleTest(unittest.TestCase):
@@ -113,6 +113,20 @@ harness = "fake"
             failure = run.state["narration_failure"]
             self.assertEqual(failure["category"], "session_unavailable")
             self.assertIn(runner.taken_out.STREAM_WAS_CHANGED, failure["message"])
+
+    def test_what_normalize_did_not_make_anew_is_named(self):
+        # hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid
+        for there in ((), ("journey.md", "report.html")):
+            with self.subTest(there=there), tempfile.TemporaryDirectory() as tmp:
+                run, said = self.make_run(tmp), []
+                run.log = said.append
+                for name in there:
+                    (run.run_dir / name).write_text("of before")
+                with mock.patch.object(run.harness, "normalize", return_value={**base.empty_telemetry(), "left_out": 2, "transcript_path": "/log"}):
+                    run.stage_normalize()
+                self.assertEqual(len(said), 1, said)
+                self.assertEqual("This stage did not make journey.md, report.html anew: they can still have what was taken out" in said[0], bool(there), said)
+                self.assertEqual("--runs fake-r1 --stages render" in said[0], bool(there), said)
 
     def test_final_record_failure_does_not_prevent_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:

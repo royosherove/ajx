@@ -2764,8 +2764,14 @@ func (r *Run) stageNormalize() error {
 	}
 	r.noteWorkerError(tel)
 	if util.Truthy(tel["left_out"]) {
-		r.Log(fmt.Sprintf("[%s] NOTE %s. So the report has only what stands there now, and %s texts of the agent's own log were left out. That log still has them, "+
-			"and ajx does not clean it. To delete it: `rm %s`. Keep these report files then: without that log ajx cannot make them again", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"]))))
+		before := slices.DeleteFunc([]string{"journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html"}, func(name string) bool { return !lexists(filepath.Join(r.RunDir, name)) })
+		still := ""
+		if len(before) > 0 {
+			still = fmt.Sprintf(". This stage did not make %s anew: they can still have what was taken out, and so can an export. `grep -rlF 'part-of-it' %s` names each file that has it. Take it out there first, then %s makes the pages anew",
+				strings.Join(before, ", "), util.ShellQuote(r.RunDir), spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
+		}
+		r.Log(fmt.Sprintf("[%s] NOTE %s. So the events and the digest have only what stands there now, and %s texts of the agent's own log were left out. That log still has them, "+
+			"and ajx does not clean it. To delete it: `rm %s`. Keep these report files then: without that log ajx cannot make them again%s", r.RunID, util.StreamWasChanged, pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still))
 	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
