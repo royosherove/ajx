@@ -658,12 +658,39 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
 WAITING_BYTES = 16 << 20  # how much of a worker's output may wait for a full disk
 
 
+STREAMS = {}   # of each such file that this process printed: the digest of what it wrote, also when the note is gone with its folder
+
+
+def stream_note(path):
+    """Beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that (taken_out.stream_changed)."""
+    return Path(path).with_name(f"runner.printed.{Path(path).name.partition('.')[0]}.json")
+
+
+class _StreamNote:
+    """Writes that note: a person can change the other file while the worker works, and a kill leaves no end. Only of the worker's own words."""
+
+    def __init__(self, path):
+        self.path, self.size, self.sum, self.file = str(path), 0, hashlib.sha256(), None
+        with suppress(OSError):
+            self.file = stream_note(path).open("wb", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
+        self.add(b"")
+
+    def add(self, data):
+        if self.file:
+            self.size += len(data)
+            self.sum.update(data)
+            STREAMS[self.path] = self.sum.hexdigest()
+            with suppress(OSError, ValueError):   # it can be behind on a full disk, never before
+                os.pwrite(self.file.fileno(), b'{"bytes": %20d, "sha256": "%s"}\n' % (self.size, STREAMS[self.path].encode()), 0)
+
+
 class _Recording:
     """The file for what a worker prints. What a full disk does not take waits in memory and is tried again. What is
     lost in the end is counted: a recording with a hole must never pass for a whole one."""
 
     def __init__(self, path, room=None):
         """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here."""
+        self.note = _StreamNote(path)   # before the other is emptied
         self.file, self.room = path.open("wb", buffering=0), room
         self.size = 0  # whole lines only once a write failed: half a record is cut off again
         self.waiting = bytearray()
@@ -688,6 +715,7 @@ class _Recording:
         except OSError as exc:
             self.tried, self.error = time.monotonic(), exc
             done = self.waiting.rfind(b"\n", 0, done) + 1
+            self.note.add(self.waiting[:done])
             del self.waiting[:done]
             self.size += done
             try:
@@ -696,6 +724,7 @@ class _Recording:
                 pass
             return
         self.size += done
+        self.note.add(self.waiting)
         self.waiting.clear()
         self.tried = None
 
@@ -713,6 +742,7 @@ class _Recording:
         try:
             _printed_all(self.file)
             self.file.close()
+            self.note.file and self.note.file.close()
         except OSError as exc:
             self.error = self.error or exc
 

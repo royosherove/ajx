@@ -13,11 +13,15 @@ _STAMPED = re.compile(rb'(?m)^\{"at": ?"([^"]+)"')
 
 
 def stream_changed(path, state):
-    """A *.raw.jsonl is not as ajx left it. state: of the attempt; it has a digest, but not after a kill, or from an older ajx. Then the time
-    tells: ajx stamps each line as it comes, so a later time of the file is somebody else's. An empty one is as old as the start."""
+    """A *.raw.jsonl is not as ajx left it: what ajx printed into it is on record beside it (util.stream_note). A plugin that writes the file
+    itself has a digest in the state of the attempt instead. An older ajx has neither after a kill, then the time tells: ajx stamps each line as
+    it comes, so a later time of the file is somebody else's. An empty one is as old as the start."""
     changed, data, state = float("inf"), b"", state or {}   # one that is not there is as an empty one: a plugin can record nothing
     with suppress(OSError):
         changed, data = os.lstat(path).st_mtime, Path(path).read_bytes()
+    with suppress(OSError, ValueError, KeyError, TypeError):
+        note = util.read_json(util.stream_note(path))
+        return util.sha256_bytes(data[:note["bytes"]]) != note["sha256"]
     if sums := (state.get("pages") or {}).get(Path(path).name):
         return sums[0] != util.sha256_bytes(data)
     last, room = ("", 1) if data else ((state.get("execute") or {}).get("started_at"), 5)

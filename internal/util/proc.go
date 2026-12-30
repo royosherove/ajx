@@ -170,7 +170,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
-	record := &recording{file: out}
+	record := &recording{file: out, note: newStreamNote(outPath)}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -1695,7 +1695,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	copyLaunch(path, rec, o.Container)
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path)}, &recording{file: errFile, room: filepath.Dir(path)}
+	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path), note: newStreamNote(outPath)}, &recording{file: errFile, room: filepath.Dir(path)}
 	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err

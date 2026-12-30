@@ -144,7 +144,7 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	files := map[string]string{}
 	store := filepath.Dir(spec.KeptFor(filepath.Dir(runs)).Reports())
 	for _, path := range append(util.GlobIn(store, "reports/runs/*/state.json"), util.GlobIn(store, "apart/*/runs/*/state.json")...) { // ajx still has it
-		files[path] = path
+		files[filepath.Join(runs, strings.ReplaceAll("copy of "+strings.TrimPrefix(path, store+"/"), "/", " "), "state.json")] = path
 	}
 	for _, path := range util.GlobIn(runs, "*/state.json") {
 		files[path] = path
@@ -152,13 +152,16 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	for at, path := range files {
 		st, err := os.Stat(path)
 		id := filepath.Base(filepath.Dir(path))
-		if err != nil || id == filepath.Base(r.RunDir) {
+		if err != nil || filepath.Dir(path) == r.RunDir {
 			continue
 		}
 		dev, ino := util.FileID(path)
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
 		if givenElsewhere.runs[at].stamp != stamp {
 			state, found := util.ReadMap(path), givenThere{} // a damaged one is told elsewhere
+			if at != path { // with settings.key gone, nobody can tell whether it is another key, and nothing would ever end that
+				state, _ = readable(state, givenElsewhere.keys)
+			}
 			if at != path || !spec.OfPerson(filepath.Dir(runs), r.Spec, id) {
 				found = lookGiven(state, known, filepath.Join(runs, id))
 				found.tokens = tokensOf(state)
