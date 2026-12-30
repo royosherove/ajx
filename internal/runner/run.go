@@ -40,6 +40,7 @@ type Run struct {
 	Rep        int
 	Log        func(string)
 	RunID      string
+	token      string // the run_token that it is to get
 	OutDir     string
 	RunDir     string
 	StatePath  string
@@ -1008,7 +1009,7 @@ func (r *Run) stagePrepare() error {
 	if len(r.goneValues()) > 0 { // given to the [[preflight]] of a try before; its marks are made with that token
 		r.State["given_before"] = pick(r.State, "run_token", "given", "given_before")
 	}
-	r.State["run_token"] = randHex()
+	r.State["run_token"], r.token = cmp.Or(r.token, randHex()), ""
 	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	r.State["given"] = M{}
 	r.State["compose_project"] = strings.ToLower(filepath.Base(util.S(paths["workspace"]))) // its absence marks an older ajx (olderCompose)

@@ -1901,6 +1901,7 @@ class Run(held_sign_in.Holder):
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
+    token = ""  # the run_token that it is to get
     _unsaved = False  # state.json is older than self.state: the last write of it failed
     _changed = ""  # recovery: what changed since the attempt, so its checks cannot be asked
     _pages = staticmethod(lambda run: None)  # makes the report pages again, offline
@@ -2572,8 +2573,8 @@ class Run(held_sign_in.Holder):
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
         if given.gone(self):   # given to the [[preflight]] of a try before; its marks are made with that token
             self.state["given_before"] = {key: self.state[key] for key in ("run_token", "given", "given_before") if key in self.state}
-        self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
-        self.state["given"] = {}
+        self.state["run_token"] = self.state["prepare_token"] = self.token or _rand()   # see older.key_known
+        self.token, self.state["given"] = "", {}
         self.state["compose_project"] = os.path.basename(str(paths["workspace"])).lower()   # its absence marks an older ajx (compose_left.older)
         self._note_ports()
         self.save()
@@ -6264,16 +6265,16 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
-            project_files.renamed(spec, out)
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
-            if not (another := kept_reports.another_trials(out)):
-                try:
-                    project_files.question(out, mine=True)
-                except specmod.SpecError:   # what still works has no time limit, whatever the answer is
-                    left_worker._end([one for one in left_worker.look(out, named, every=True) if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
-                                      and kept_reports._record(out / "runs" / one["run"] / "state.json").get("stages", {}).get("execute", {}).get("status") == "running"], log)
-                    raise
+            another = kept_reports.another_trials(out)
+            try:
+                project_files.question(out, mine=True)
+            except specmod.SpecError:   # what still works has no time limit, whatever the answer is
+                left_worker._end([one for one in left_worker.look(out, named, every=True) if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
+                                  and kept_reports._record(out / "runs" / one["run"] / "state.json").get("stages", {}).get("execute", {}).get("status") == "running"], log)
+                raise
+            if not another:
                 project_files.looks_again(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         def looks():
@@ -6350,6 +6351,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {why}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at"), meta.get("task_prompt_sha256")
+            made_in = {key: meta[key] for key in ("trial_file", "output_dir") if dry_run and meta.get(key) is not None}   # a look does not say that a renamed folder was made here
             here = met(spec)
             if dry_run:   # it says nothing of marks that it would drop
                 here["given"] = inputfiles._dict(meta.get("met")).get("given") or []
@@ -6382,8 +6384,15 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if inputs.started and not inputs.record and meta_before[0]:
                 meta.setdefault(inputfiles.OLDER_TRIAL, meta_before[0])
                 meta.setdefault(inputfiles.OLDER_PLAN, meta_before[1])
+            if not dry_run:   # of all attempts made here, for project_files._asks_elsewhere: a rename or a copy takes them along
+                made = kept_reports.run_tokens(out / "matrix-plan.json") + [kept_reports.token_of(folder) for _, folder in project_files.attempts_of(out)]
+                for run in runs:
+                    if run._can_start(stages) and not run.done("prepare"):
+                        run.token = _rand()
+                        made.append(run.token)
+                meta["run_tokens"] = [token for token in dict.fromkeys(made) if token]
             meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
-            write_json(out / "matrix-plan.json", meta)
+            write_json(out / "matrix-plan.json", {**meta, **made_in})
             if not dry_run:
                 _record_inputs(inputs, spec, log)
                 inputs.note_start(spec)
@@ -6434,6 +6443,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 look()
 
         reports.begin()
+        project_files.settles(out)
         try:
             if parallel == 1:
                 for run in runs:

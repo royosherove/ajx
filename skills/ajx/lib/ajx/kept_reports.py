@@ -51,7 +51,7 @@ def left(out):
     runs, there = f"{place(out)}/runs", kept.store(out).runs()
     with suppress(OSError):
         if kept.home():
-            names = [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}")]
+            names = [name for name in sorted(os.listdir(runs), key=os.fsencode) if miss(f"{runs}/{name}", f"{there}/{name}")]
             return [] if names and another_trials(out) else names
     return []
 
@@ -92,13 +92,20 @@ def apart_of(out):
 
 def drop_apart(token):
     """The cleanup of the attempt with this token is confirmed."""
-    for store, copy in all_apart():
+    for _, copy in all_apart():
         if token_of(copy) == token:
-            kept._drop(copy)
-            with suppress(OSError):   # another attempt lies there
-                os.rmdir(os.path.dirname(copy))
-                kept._drop(os.path.dirname(os.path.dirname(copy)))
-                kept._drop_empty(store)
+            drop_copy(copy)
+
+
+def drop_copy(copy):
+    """Drops one, and what lies beside the last one."""
+    kept._drop(copy)
+    with suppress(OSError):   # another attempt lies there
+        os.rmdir(os.path.dirname(copy))
+        folder = os.path.dirname(os.path.dirname(copy))
+        kept._drop(folder)
+        store = os.path.dirname(folder)
+        kept._drop_empty(os.path.dirname(store) if os.path.basename(store) == "apart" else store)
 
 
 def all_apart():
@@ -106,11 +113,18 @@ def all_apart():
     return [(store, copy) for store, _ in kept._outputs() for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*")]
 
 
-def waits_at(was, out):
-    """The copies of the output folder was that out, the same folder under another name, does not have: (what a question is about, what is apart)."""
-    old, now = glob.escape(kept.store(was).dir), kept.store(out)
-    return ([copy for copy in sorted(glob.glob(f"{old}/reports/runs/*")) if _miss(copy, now.at(os.path.basename(copy)))],
-            [copy for copy in sorted(glob.glob(f"{old}/apart/*/runs/*")) if token_of(copy) != token_of(now.at(os.path.basename(copy)))])
+def elsewhere(out):
+    """The copies of attempts that ajx has for other output folders than out, apart or not: [(copy, its output folder)]. None for a copy of ajx's."""
+    here = os.path.realpath(out)
+    if apart_from(here):
+        return []
+    return [(copy, of) for store, of in kept._outputs() if of != here for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(store)}/{part}/runs/*")]
+
+
+def run_tokens(plan):
+    """Those of all attempts that were made in this folder, as its matrix-plan.json says."""
+    made = _record(plan).get("run_tokens")
+    return [token for token in made if isinstance(token, str)] if isinstance(made, list) else []
 
 
 def apart_from(folder):
@@ -227,7 +241,7 @@ def _cut_off(folder):
     return False
 
 
-def _miss(copy, there):
+def miss(copy, there):
     """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
     if other_reports(there, copy):
         return True
@@ -555,7 +569,7 @@ class Reports:
                     continue
                 if has and mark and _archived(copy) and os.path.realpath(there) == there:
                     self._edited(name, there, copy)
-                if has and (not mark or _miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
+                if has and (not mark or miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
                         os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
                         made = self._second(copy, there)
@@ -564,7 +578,7 @@ class Reports:
                     self.again = True
                     if missed:
                         _made_here(there)
-                elif mark and has and _miss(copy, there):
+                elif mark and has and miss(copy, there):
                     gone[name], stays = copy, True
                 elif mark and missed:
                     gone[name] = ""

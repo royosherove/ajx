@@ -586,7 +586,7 @@ def _asks(out):
         ask(f"runs/{name}", how, owed)
     for file in kept_reports.older_beside(out):
         ask(file, f"it is gone from `{out}`, or an older one stands there.", "")
-    return said
+    return said + _asks_elsewhere(out)
 
 
 def _made_at(folder):
@@ -685,7 +685,7 @@ def _record(state):
 def _looks_owed(project):
     """The first looks at this project of attempts that an ajx was killed in: [(the file, the output folder)]."""
     found = []
-    for _, out in kept._outputs():
+    for _, out in kept._outputs() if project else ():   # no starting files is not the current folder
         for path in kept.store(out).looks():
             with suppress(OSError, ValueError, RecursionError):
                 if read(path).folder == os.path.realpath(project):
@@ -704,21 +704,54 @@ def killed_elsewhere(trial, here):
     return found
 
 
-def renamed(spec, out):
-    """Refuses a run in a folder that had another name when something of it waits for a person: ajx knows its copies by the old name. It cannot take them
-    over, for a copy (`cp -r`) whose original is away looks the same."""
-    from . import left_worker   # it imports this module
-    was = str(kept_reports._record(f"{out}/matrix-plan.json").get("output_dir") or "")
-    if not was or was == os.path.realpath(out) or os.path.lexists(was):
-        return
-    waits, apart = kept_reports.waits_at(was, out)
-    names = [os.path.basename(copy) for copy in waits + [copy for copy in apart if owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))]]
-    if names:
-        left = left_worker.texts(was, None, str(spec["path"]), False)[0]
-        left = left and f"Also {left}"
-        raise specmod.SpecError(f"the attempts in this folder were made in `{was}`, which is not there now. ajx still has reports or an owed cleanup of {inputfiles.listing(list(dict.fromkeys(names)))} from there, "
-                                "and not all of that is in this folder. Nothing was started. If you renamed or moved this folder, move it back (and what stands there now aside), type `ajx status` and `ajx run` "
-                                f"there, do what they say, and rename it then. If it is a copy, use a new output_dir, where all attempts are paid again. {left}".strip())
+def _asks_elsewhere(out):
+    """Questions about attempts that were made in this folder under another path, or in the one that it is a copy of: ajx knows its copies by the path, and
+    has one, or an owed cleanup, of an attempt that neither folder holds. It cannot take it over, for a copy (`cp -r`) whose original is away looks the same.
+    left: what a killed ajx left at work there."""
+    from . import left_worker, runner   # they import this module
+    plan, waits, said = kept_reports._record(f"{out}/matrix-plan.json"), {}, []
+    made, was, order = kept_reports.run_tokens(f"{out}/matrix-plan.json"), str(plan.get("output_dir") or ""), plan.get("order")
+    if not made and was in ("", os.path.realpath(out)):
+        return []
+    copied = any(runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")) for _, folder in attempts_of(out))
+    for copy, of in kept_reports.elsewhere(out):
+        folder, name, token = os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), kept_reports.token_of(copy)
+        here, whole, own = _holds(out, copy)
+        if token not in made and not (of == was and not here and isinstance(order, list) and name in order and not os.path.lexists(of)) or runner.at_work(of):   # git can bring back a plan from before that attempt
+            continue
+        if copied and all(_holds(of, copy)[1:]) or here == token and (whole or not own or os.path.basename(folder) != "reports") or here and here != token and not owes_in(folder, name, Path(copy)):
+            continue   # the first folder has it (after a rename, only `ajx put-back` made one there), it is here, or was made anew
+        waits.setdefault(of, set()).add(name)
+    for of, names in sorted(waits.items(), key=lambda one: os.fsencode(one[0])):
+        now, names, trial = kept.Now(), inputfiles.listing(sorted(names, key=os.fsencode)), str(plan.get("trial_file") or "")
+        if was and trial and os.path.isfile(at := os.path.normpath(os.path.join(out, os.path.relpath(trial, was)))):
+            trial = at
+        left = left_worker.texts(of, None, trial, False)[0]
+        now.lines = [f"made in `{of}`, and this folder does not have all of it. ajx still has its reports or an owed cleanup for that path, so nothing is started or handed out here. "
+                     f"Settle it there: if that folder was renamed, moved or deleted since, move this one to its place first (and what stands there now aside). Then type `ajx status {shlex.quote(of)}`, do what it says of {names}, and move this folder here again. "
+                     f"Or set a new output_dir, where all attempts are paid again. {left}".strip()]
+        said.append(_part(names, "", now, [], False, False) | {"reports": True, "left": left})
+    return said
+
+
+def left_elsewhere(out):
+    """What a killed ajx left at work for this folder under another path, "" for nothing."""
+    return "\n".join(part["left"] for part in _asks_elsewhere(out)).strip()
+
+
+def _holds(out, copy):
+    """(The token of the attempt in out that has the name of this copy, whether that is the copied one with all its files, whether it was made there.)"""
+    from . import runner   # it imports this module
+    folder = kept.store(out).at(os.path.basename(copy))
+    token = kept_reports.token_of(folder)
+    return token, token == kept_reports.token_of(copy) and not kept_reports.miss(copy, folder), not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json"))
+
+
+def settles(out):
+    """Drops the copies for other paths of attempts that this folder holds: it was renamed, and goes on with them."""
+    for copy, _ in kept_reports.elsewhere(out):
+        if os.path.basename(os.path.dirname(os.path.dirname(copy))) == "reports" and all(_holds(out, copy)[1:]):
+            kept_reports.drop_copy(copy)
 
 
 def attempts_of(out):

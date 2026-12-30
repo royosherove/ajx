@@ -58,7 +58,7 @@ func ReportsLeft(out string) (ids []string) {
 	k := KeptFor(out)
 	entries, _ := os.ReadDir(k.Reports() + "/runs")
 	for _, e := range entries {
-		if reportsMiss(k.Reports()+"/runs/"+e.Name(), k.at(e.Name())) {
+		if ReportsMiss(k.Reports()+"/runs/"+e.Name(), k.at(e.Name())) {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -146,12 +146,21 @@ func ApartOf(out string) []string {
 func DropApart(token string) {
 	for _, copied := range AllApart() {
 		if TokenOf(copied) == token {
-			dropKept(copied)
-			if runs := filepath.Dir(copied); os.Remove(runs) == nil {
-				dropKept(filepath.Dir(runs))
-				dropEmptyKept(filepath.Dir(filepath.Dir(filepath.Dir(runs))))
-			}
+			DropCopy(copied)
 		}
+	}
+}
+
+// DropCopy drops one, and what lies beside the last one.
+func DropCopy(copied string) {
+	dropKept(copied)
+	if runs := filepath.Dir(copied); os.Remove(runs) == nil {
+		place := filepath.Dir(runs)
+		dropKept(place)
+		if place = filepath.Dir(place); filepath.Base(place) == "apart" {
+			place = filepath.Dir(place)
+		}
+		dropEmptyKept(place)
 	}
 }
 
@@ -161,21 +170,24 @@ func AllApart() (copies []string) {
 	return copies
 }
 
-// WaitsAt are the copies of the output folder was that out, the same folder under another name, does not have: what a question is about, and what is apart.
-func WaitsAt(was, out string) (asked, apart []string) {
-	old, now := KeptFor(was), KeptFor(out)
-	for _, copied := range util.GlobIn(old.Reports(), "runs/*") {
-		if reportsMiss(copied, now.at(filepath.Base(copied))) {
-			asked = append(asked, copied)
-		}
+// Elsewhere are the copies of attempts that ajx has for other output folders than out, apart or not, and the folder of each. None for a copy of ajx's.
+func Elsewhere(out string) map[string]string {
+	copies, out := map[string]string{}, Resolve(out)
+	if ApartFrom(out) != "" {
+		return copies
 	}
-	for _, copied := range util.GlobIn(old.dir, "apart/*/runs/*") {
-		if TokenOf(copied) != TokenOf(now.at(filepath.Base(copied))) {
-			apart = append(apart, copied)
+	eachStore(func(store, of string) {
+		if of != out {
+			for _, copied := range append(util.GlobIn(store, "reports/runs/*"), util.GlobIn(store, "apart/*/runs/*")...) {
+				copies[copied] = of
+			}
 		}
-	}
-	return asked, apart
+	})
+	return copies
 }
+
+// AttemptAt is the folder of an attempt in out.
+func AttemptAt(out, id string) string { return KeptFor(out).at(id) }
 
 // ApartFrom is the output folder of a copy that has the shape of one, "" for any other folder.
 func ApartFrom(place string) (of string) {
@@ -194,8 +206,8 @@ func (r *Reports) PutBack() (back []string, gone map[string]string) {
 	return back, gone
 }
 
-// reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
-func reportsMiss(copied, there string) bool {
+// ReportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
+func ReportsMiss(copied, there string) bool {
 	if OtherReports(there, copied) {
 		return true
 	}
@@ -765,7 +777,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if has && mark != "" && archived(copied) && Resolve(there) == there {
 			r.edited(id, there, copied)
 		}
-		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			made, err = r.second(copied, there)
 		}
@@ -776,7 +788,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			if missed {
 				madeHere()
 			}
-		case has && reportsMiss(copied, there):
+		case has && ReportsMiss(copied, there):
 			stays, gone[id] = true, copied
 		case missed:
 			gone[id] = ""

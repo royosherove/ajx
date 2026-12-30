@@ -259,52 +259,211 @@ func TestParityCompareTellsOneAttemptFromOnePlace(t *testing.T) {
 	})
 }
 
+var apartCleanup = regexp.MustCompile("`(ajx run [^`]+/apart/[^`]+ --runs a-r1 --stages [^`]+)`")
+
+// renamedTrial is copiesTrial after a kill, or with a cleanup owed, without its first attempt, in a folder with another name now.
+func renamedTrial(t *testing.T, which string, killed bool) (dir, away, putBack string) {
+	t.Helper()
+	dir = copiesTrial(t)
+	if killed {
+		killedAtTheSecond(t, which, dir, runTrial...)
+	} else {
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, which, dir, runTrial...)
+		if err := os.Remove(notes(dir) + "bad"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	away = filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+	moved(t, dir+"own/runs/a-r1", notes(dir)+"a-r1")
+	if way := aCopy.FindStringSubmatch(runCLI(t, which, dir, "status", "trial.toml").stdout); way != nil {
+		putBack = way[1]
+	}
+	moved(t, dir, away)
+	return dir, away, putBack
+}
+
+func moved(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settleThere: the run in away starts nothing and names the command for the old path. The project goes back there for it.
+func settleThere(t *testing.T, which, dir, away string) string {
+	t.Helper()
+	paid := starts(dir)
+	r := runCLI(t, which, away, runTrial...)
+	said := r.stdout + r.stderr
+	way := regexp.MustCompile("`(ajx status [^`]+)`, do what it says of a-r1,").FindStringSubmatch(said)
+	if r.code != 2 || way == nil || starts(dir) != paid {
+		t.Fatal(which, r.code, starts(dir), said)
+	}
+	return way[1]
+}
+
 // TestParityARenamedProjectStartsNothingWhileSomethingWaits: what ajx has goes by the output folder. After a kill, or with a cleanup owed, a deleted
-// attempt would be paid again and its cleanup never named. Moved back, all is as before. A rename alone stops nobody, nor does a copy.
+// attempt would be paid again and its cleanup never named. No look and nothing that stands at the old path changes that. A rename alone stops nobody.
 func TestParityARenamedProjectStartsNothingWhileSomethingWaits(t *testing.T) {
 	for _, killed := range []bool{true, false} {
 		bothWays(t, func(t *testing.T, first, other string) {
-			dir := copiesTrial(t)
-			away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
-			move := func(from, to string) {
-				t.Helper()
-				if err := os.Rename(from, to); err != nil {
+			dir, away, early := renamedTrial(t, first, killed)
+			trial := readFile(away + "trial.toml")
+			for _, look := range [][]string{{"run", "trial.toml", "--dry-run"}, {"validate", "trial.toml"}, {"status", "trial.toml"}, {"doctor", "trial.toml", "--offline"}} {
+				runCLI(t, other, away, look...)
+				if way := settleThere(t, first, dir, away); way != settleThere(t, other, dir, away) {
+					t.Fatal(look, way)
+				}
+			}
+			if r := runCLI(t, other, away, "doctor", "trial.toml", "--offline"); r.code == 0 || !strings.Contains(r.stdout+r.stderr, "do what it says of a-r1") {
+				t.Fatal("ready", r.stdout, r.stderr)
+			}
+			if killed { // typed too early: it makes the old folder again
+				typed(t, other, away, early)
+				settleThere(t, first, dir, away)
+				if err := os.RemoveAll(dir); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if killed {
-				killedAtTheSecond(t, first, dir, runTrial...)
-			} else {
-				put(t, notes(dir)+"bad", "")
-				runCLI(t, first, dir, runTrial...)
-				if err := os.Remove(notes(dir) + "bad"); err != nil {
-					t.Fatal(err)
-				}
+			copyTree(t, away, dir) // a clone
+			if err := os.RemoveAll(dir + "own"); err != nil {
+				t.Fatal(err)
 			}
-			paid := starts(dir)
-			move(dir+"own/runs/a-r1", notes(dir)+"a-r1")
-			move(dir, away)
-			var said []string
-			for _, which := range []string{first, other} {
-				r := runCLI(t, which, away, runTrial...)
-				if said = append(said, r.stdout+r.stderr); r.code != 2 || !strings.Contains(said[len(said)-1], "an owed cleanup of a-r1 from there") || starts(dir) != paid {
-					t.Fatal(which, r.code, r.stdout, r.stderr)
-				}
-			}
-			diff(t, "refusal", said[0], said[1])
-			move(away, dir)
-			if killed {
-				asked(t, other, dir, runTrial...)
-			} else if r := runCLI(t, other, dir, "status", "trial.toml"); !regexp.MustCompile("/apart/[^ ]+ --runs a-r1 --stages ").MatchString(r.stdout) {
+			way := settleThere(t, first, dir, away)
+			settleThere(t, other, dir, away)
+			moved(t, dir, notes(dir)+"clone")
+			moved(t, away, dir)
+			if r := runCLI(t, other, dir, "status", "trial.toml"); strings.Contains(r.stdout+r.stderr, "different trial") {
 				t.Fatal(r.stdout, r.stderr)
 			}
-			move(notes(dir)+"a-r1", dir+"own/runs/a-r1")
-			move(dir, away)
-			if r := runCLI(t, other, away, runTrial...); strings.Contains(r.stdout+r.stderr, "Nothing was started") || starts(dir) != paid {
-				t.Fatal(r.code, r.stdout, r.stderr)
+			said, command := typed(t, other, dir, way), aCopy
+			if !killed {
+				command = apartCleanup
+			}
+			named := command.FindStringSubmatch(said)
+			if named == nil {
+				t.Fatal(said)
+			}
+			paid, made := starts(dir), things(dir)
+			if putBack(t, typed(t, first, dir, named[1])) {
+				typed(t, first, dir, named[1])
+			}
+			if starts(dir) != paid || !killed && things(dir) != made-1 {
+				t.Fatal(named, starts(dir), things(dir))
+			}
+			moved(t, dir, away)
+			if r := runCLI(t, other, away, runTrial...); strings.Contains(r.stdout+r.stderr, "nothing is started") || killed == (starts(dir) != paid) || readFile(away+"trial.toml") != trial {
+				t.Fatal(r.code, starts(dir), r.stdout, r.stderr)
 			}
 		})
 	}
+}
+
+// TestParityAWholeFolderIsNeverAskedAboutAnother: it was kept elsewhere, and a later run at its old path was killed. Nor is a clone at the old path of
+// a renamed project asked about an attempt that was finished under the new name.
+func TestParityAWholeFolderIsNeverAskedAboutAnother(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), dir+"ws", notes(dir)+"ws", 1)) // it stays where it is
+		runCLI(t, first, dir, runTrial...)
+		copyTree(t, dir+"own", notes(dir)+"cache")
+		if err := errors.Join(os.RemoveAll(dir+"own"), os.Remove(notes(dir)+"starts")); err != nil {
+			t.Fatal(err)
+		}
+		killedAtTheSecond(t, first, dir, runTrial...)
+		moved(t, dir, away)
+		moved(t, away+"own", notes(dir)+"killed")
+		moved(t, notes(dir)+"cache", away+"own")
+		for _, args := range [][]string{runTrial, {"ci", "trial.toml", "--allow-reuse", "--no-synthesis", "--skip-doctor"}} {
+			if r := runCLI(t, "go", away, args...); !passed(r) && args[0] == "run" || r.code == 2 || starts(dir) != 2 {
+				t.Fatal(args, r.code, starts(dir), r.stdout, r.stderr)
+			}
+		}
+		if r := runCLI(t, "py", away, runTrial...); !passed(r) || starts(dir) != 2 {
+			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+
+		if err := os.RemoveAll(away + "own"); err != nil {
+			t.Fatal(err)
+		}
+		moved(t, notes(dir)+"killed", away+"own")
+		if r := runCLI(t, other, away, runTrial...); r.code == 2 {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		copyTree(t, away, dir)
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		for _, which := range []string{first, other} {
+			if r := runCLI(t, which, dir, "status", "trial.toml"); strings.Contains(r.stdout+r.stderr, "still has") {
+				t.Fatal(which, r.stdout, r.stderr)
+			}
+		}
+		if r := runCLI(t, first, dir, runTrial...); r.code == 2 {
+			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityTwoOwedCleanupsDoNotWaitForEachOther: both reports were deleted, and ajx has a copy of each.
+func TestParityTwoOwedCleanupsDoNotWaitForEachOther(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		put(t, notes(dir)+"bad", "")
+		for range 2 {
+			runCLI(t, first, dir, append(runTrial, "--runs", "a-r1")...)
+			if err := os.RemoveAll(dir + "own"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Remove(notes(dir) + "bad"); err != nil {
+			t.Fatal(err)
+		}
+		r := runCLI(t, other, dir, "status", "trial.toml")
+		ways := apartCleanup.FindAllStringSubmatch(r.stdout, -1)
+		for _, way := range ways {
+			if putBack(t, typed(t, other, dir, way[1])) {
+				typed(t, other, dir, way[1])
+			}
+		}
+		if len(ways) != 2 || things(dir) != 0 || starts(dir) != 2 {
+			t.Fatal(len(ways), things(dir), starts(dir), r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityASecondTrialWithoutStartingFiles: an ajx was killed in the first one, whose starting files are the current folder.
+func TestParityASecondTrialWithoutStartingFiles(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		trial := readFile(dir + "trial.toml")
+		put(t, dir+"fixture/task-prompt.md", "x\n")
+		copyTree(t, dir+"plugins", dir+"fixture/plugins")
+		put(t, dir+"fixture/two.toml", strings.NewReplacer(`"own"`, `"own2"`, "fixture_dir = \"fixture\"\n", "").Replace(trial))
+		killedAtTheSecond(t, first, dir, runTrial...)
+		if r := runCLI(t, other, dir+"fixture/", "run", "two.toml", "--no-synthesis"); !passed(r) || strings.Contains(r.stderr, "panic") {
+			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityARefusedRunAgainLeavesTheTrial: an attempt more would be paid later.
+func TestParityARefusedRunAgainLeavesTheTrial(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		_, away, _ := renamedTrial(t, first, true)
+		trial := readFile(away + "trial.toml")
+		r := runCLI(t, other, away, "console", "since", "trial.toml")
+		plan := regexp.MustCompile(`plan"?:? "?([0-9a-f]{12})`).FindStringSubmatch(r.stdout)
+		if plan == nil {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		r = runCLI(t, other, away, "console", "again", "trial.toml", "--same-folder", "--plan", plan[1], "--quote", "again", "--accept-warnings")
+		if r.code == 0 || !strings.Contains(r.stdout+r.stderr, "do what it says of a-r1") || readFile(away+"trial.toml") != trial {
+			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+	})
 }
 
 // TestParityARunInTheQuestionEndsTheWorkerThatIsLeft: it has no time limit, so it does not wait for the answer. Nothing else starts.

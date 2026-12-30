@@ -331,28 +331,70 @@ func KilledElsewhere(trial, here string) []string {
 	})
 }
 
-// renamed refuses a run in a folder that had another name when something of it waits for a person: ajx knows its copies by the old name. It cannot take
-// them over, for a copy (`cp -r`) whose original is away looks the same.
-func renamed(sp M, out string) error {
-	was := util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["output_dir"])
-	if was == "" || was == spec.Resolve(out) || lexists(was) {
+// askElsewhere asks about attempts that were made in this folder under another path, or in the one that it is a copy of: ajx knows its copies by the path, and
+// has one, or an owed cleanup, of an attempt that neither folder holds. It cannot take it over, for a copy (`cp -r`) whose original is away looks the same.
+// left: what a killed ajx left at work there.
+func askElsewhere(out string) (parts []M) {
+	plan, waits, copy := util.ReadMap(filepath.Join(out, "matrix-plan.json")), map[string][]string{}, false
+	made, order, was := util.Strings(plan["run_tokens"]), util.Strings(plan["order"]), util.S(plan["output_dir"])
+	if len(made) == 0 && (was == "" || was == spec.Resolve(out)) {
 		return nil
 	}
-	waits, apart := spec.WaitsAt(was, out)
-	var ids []string
-	for _, copied := range append(waits, slices.DeleteFunc(apart, func(copied string) bool { return !owesIn(copied) })...) {
-		ids = append(ids, filepath.Base(copied))
+	for _, id := range AttemptsOf(out) {
+		dir := spec.AttemptAt(out, id)
+		copy = copy || MadeElsewhere(dir, util.ReadMap(filepath.Join(dir, "state.json")))
 	}
-	if len(ids) == 0 {
-		return nil
+	for copied, of := range spec.Elsewhere(out) {
+		id, token := filepath.Base(copied), spec.TokenOf(copied)
+		here, whole, own := holds(out, copied)
+		if !slices.Contains(made, token) && !(of == was && here == "" && slices.Contains(order, id) && !lexists(of)) || LockError(of) != nil { // git can bring back a plan from before that attempt
+			continue
+		} else if _, there, theirs := holds(of, copied); copy && there && theirs {
+			continue // the first folder has it; after a rename, only `ajx put-back` made one there
+		} else if here == token && (whole || !own || filepath.Base(filepath.Dir(filepath.Dir(copied))) != "reports") || here != token && here != "" && !owesIn(copied) {
+			continue // it is here, or was made anew
+		}
+		waits[of] = append(waits[of], id)
 	}
-	left, _ := LeftTexts(was, "", util.S(sp["path"]), false)
-	if left != "" {
-		left = "Also " + left
+	for _, of := range util.SortedKeys(waits) {
+		slices.Sort(waits[of])
+		ids, trial := spec.InputList(slices.Compact(waits[of])), util.S(plan["trial_file"])
+		if rel, err := filepath.Rel(was, trial); err == nil && isFile(filepath.Join(out, rel)) {
+			trial = filepath.Join(out, rel)
+		}
+		left, _ := LeftTexts(of, "", trial, false)
+		part := partOf(ids, "", spec.Now{Lines: []string{strings.TrimSpace(fmt.Sprintf("made in `%s`, and this folder does not have all of it. ajx still has its reports or an owed cleanup for that path, so nothing is started or handed out here. "+
+			"Settle it there: if that folder was renamed, moved or deleted since, move this one to its place first (and what stands there now aside). Then type `ajx status %s`, do what it says of %s, and move this folder here again. "+
+			"Or set a new output_dir, where all attempts are paid again. %s", of, util.ShellQuote(of), ids, left))}}, nil, false, false)
+		part["reports"], part["left"] = true, left
+		parts = append(parts, part)
 	}
-	return spec.Errorf("%s", strings.TrimSpace(fmt.Sprintf("the attempts in this folder were made in `%s`, which is not there now. ajx still has reports or an owed cleanup of %s from there, "+
-		"and not all of that is in this folder. Nothing was started. If you renamed or moved this folder, move it back (and what stands there now aside), type `ajx status` and `ajx run` "+
-		"there, do what they say, and rename it then. If it is a copy, use a new output_dir, where all attempts are paid again. %s", was, spec.InputList(util.Uniq(ids)), left)))
+	return parts
+}
+
+// LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing.
+func LeftElsewhere(out string) string {
+	var left []string
+	for _, part := range askElsewhere(out) {
+		left = append(left, util.S(part["left"]))
+	}
+	return strings.TrimSpace(strings.Join(left, "\n"))
+}
+
+// holds: the token of the attempt in out that has the name of this copy, whether that is the copied one with all its files, and whether it was made there.
+func holds(out, copied string) (token string, whole, own bool) {
+	dir := spec.AttemptAt(out, filepath.Base(copied))
+	token = spec.TokenOf(dir)
+	return token, token == spec.TokenOf(copied) && !spec.ReportsMiss(copied, dir), !MadeElsewhere(dir, util.ReadMap(filepath.Join(dir, "state.json")))
+}
+
+// settles drops the copies for other paths of attempts that this folder holds: it was renamed, and goes on with them.
+func settles(out string) {
+	for copied := range spec.Elsewhere(out) {
+		if _, whole, own := holds(out, copied); whole && own && filepath.Base(filepath.Dir(filepath.Dir(copied))) == "reports" {
+			spec.DropCopy(copied)
+		}
+	}
 }
 
 // AttemptsOf are the attempts in out.
@@ -479,7 +521,7 @@ func asks(out string) (parts []M) {
 	for _, name := range spec.OlderBeside(out) {
 		ask(name, "it is gone from `"+out+"`, or an older one stands there.", "")
 	}
-	return parts
+	return append(parts, askElsewhere(out)...)
 }
 
 // madeAt is when the attempt in this folder was begun.
