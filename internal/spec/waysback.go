@@ -76,7 +76,8 @@ var (
 	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
 	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
-	configures  = regexp.MustCompile("(?m)(?:^|[;&|({\"'`]|!|\\b(?:if|then|do|else|eval|exec|env|time|nice|nohup|sudo|command|(?:ba|z)?sh(?:[ \\t]+-\\w+)*|\\w+=\\S*)[ \\t])[ \\t]*[\"']?(?:[\\w./${}-]*/)?configure(?:[\\s\"';&|)]|$)|config\\.status[ \\t]+--recheck|\\bgit[ \\t]+clean[ \\t]+-\\w*x") // not cat configure.log
+	subFolder   = regexp.MustCompile(`\(cd (?:[^()]|\([^()]*\))*\)`)
+	subConfigs  = regexp.MustCompile(`(?m)^S\["subdirs"\]="(.*)"$`)
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
@@ -336,7 +337,10 @@ type waysBack struct {
 	healthy        []configure       // of those where nothing leads back for sure
 }
 
-type configure struct{ rel, place, source, status, options, build string } // the folder in the project, its place then, and the rest as seen from there
+type configure struct {
+	rel, place, source, status, options, build string   // the folder in the project, its place then, and the rest as seen from there
+	parts                                      []string // the folders that its configure sets up too
+}
 
 // look walks dir. The copy has what is behind a link as its own.
 func (b *waysBack) look(dir string) {
@@ -620,7 +624,7 @@ func (b *waysBack) build(dir, rel string) bool {
 		}
 		if b.texts && tool.file == "config.status" && (len(at) > 0 || strings.Contains(text, "CONFIG_FILES")) { // an autoconf of before 2006 does not write its place
 			b.configured[dir] = true
-			c := configure{rel, append(at, dir)[0], append(source, ".")[0], "./config.status", "", ""}
+			c := configure{rel, append(at, dir)[0], append(source, ".")[0], "./config.status", "", "", nil}
 			for _, root := range []string{b.fixture, filepath.Clean(b.typed)} {
 				if place, err := filepath.Rel(root, c.place); err == nil && inside(c.place, root) { // CONFIG_STATUS=auto/config.status
 					status, _ := filepath.Rel(c.place, filepath.Join(root, rel, tool.file))
@@ -631,9 +635,16 @@ func (b *waysBack) build(dir, rel string) bool {
 				c.options = " $(" + c.status + " --config)"
 			}
 			if isFile(filepath.Join(b.root, c.rel, "Makefile")) {
-				c.build = " && make"
+				c.build = " && make clean && make"
 			}
-			nested := slices.ContainsFunc(b.healthy, func(above configure) bool { return inside(filepath.Join("/", c.rel), filepath.Join("/", above.rel)) }) // that one's configure sets it up too
+			for _, m := range subConfigs.FindAllStringSubmatch(text, -1) {
+				for _, name := range strings.Fields(m[1]) {
+					c.parts = append(c.parts, filepath.Join("/", c.rel, name))
+				}
+			}
+			nested := slices.ContainsFunc(b.healthy, func(above configure) bool {
+				return slices.ContainsFunc(above.parts, func(part string) bool { return inside(filepath.Join("/", c.rel), part) })
+			})
 			if n < 0 && !part && !nested && b.persons(c.place, made) && (len(at) > 0 || strings.Contains(smallText(filepath.Join(dir, "Makefile")), dir)) {
 				b.healthy = append(b.healthy, c)
 			}
@@ -708,13 +719,20 @@ func (b *waysBack) sayConfigured() {
 		texts += util.S(cmd["run"]) + "\n"
 	}
 	wrapper := func(n [2]string) bool { return isDir(filepath.Join(b.root, filepath.Dir(n[0]), ".libs")) } // libtool's: that is a warning already
-	if configures.MatchString(comment.ReplaceAllString(texts, "")) || slices.ContainsFunc(b.naming, wrapper) {
+	texts = comment.ReplaceAllString(texts, "")
+	if slices.ContainsFunc(b.naming, wrapper) {
 		return
 	}
 	var files, places, runs []string
 	with := "with your own options"
 	for _, h := range b.healthy {
-		if h.rel != "." && b.cured(h.rel) {
+		in, before := otherFolder.ReplaceAllString(subFolder.ReplaceAllString(texts, ""), ""), `(?:^|;|&&)[ \t]*`
+		if h.rel != "." {
+			in, before = texts, `\bcd[ \t]+["']?(?:\./)?`+literal(h.rel)+`/?["']?[ \t]*(?:;|&&)[ \t]*`
+		}
+		// Only the plain form counts: `[ -f Makefile ] || ./configure` does nothing in a copy that has one.
+		plain := regexp.MustCompile("(?m)" + before + `(?:eval[ \t]+")?(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])*[ \t]+)*` + literal(h.source) + `/configure(?:[\s"';&]|$)`)
+		if plain.MatchString(in) || h.rel != "." && b.cured(h.rel) {
 			continue
 		}
 		run := `eval "` + h.source + `/configure` + h.options + `"` + h.build

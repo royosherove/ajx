@@ -44,7 +44,8 @@ _STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|el
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
-CONFIGURES = re.compile(r"""(?:^|[;&|({"'`]|!|\b(?:if|then|do|else|eval|exec|env|time|nice|nohup|sudo|command|(?:ba|z)?sh(?:[ \t]+-\w+)*|\w+=\S*)[ \t])[ \t]*["']?(?:[\w./${}-]*/)?configure(?:[\s"';&|)]|$)|config\.status[ \t]+--recheck|\bgit[ \t]+clean[ \t]+-\w*x""", re.M | re.A)   # not cat configure.log
+SUB_FOLDER = re.compile(r"\(cd (?:[^()]|\([^()]*\))*\)")
+SUB_CONFIGS = re.compile(r'^S\["subdirs"\]="(.*)"$', re.M)
 PATH_NAME = re.compile(r"""^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$""", re.M | re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
 # What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
@@ -447,10 +448,11 @@ class _WaysBack:
                     if _inside(worked, root):   # CONFIG_STATUS=auto/config.status
                         there, status = os.path.relpath(worked, root), "./" + os.path.relpath(f"{root}/{rel}/{file}", worked)
                 options = f" $({status} --config)" if "--config " in text else ""
-                build = " && make" if os.path.isfile(f"{self.root}/{there}/Makefile") else ""
-                nested = any(_inside(os.path.normpath(f"/{there}"), os.path.normpath(f"/{above[0]}")) for above in self.healthy)   # that one's configure sets it up too
+                build = " && make clean && make" if os.path.isfile(f"{self.root}/{there}/Makefile") else ""
+                parts = [os.path.normpath(f"/{there}/{name}") for names in SUB_CONFIGS.findall(text) for name in names.split()]   # the folders that this configure sets up too
+                nested = any(_inside(os.path.normpath(f"/{there}"), part) for above in self.healthy for part in above[-1])
                 if not place and not part and not nested and self.persons(worked, made) and (at or os.path.normpath(folder) in small_text(f"{folder}/Makefile")):
-                    self.healthy.append((there, worked, (*source, ".")[0], status, options, build))
+                    self.healthy.append((there, worked, (*source, ".")[0], status, options, build, parts))
             if not place:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
@@ -487,11 +489,17 @@ class _WaysBack:
         """How a Makefile or a test hands on the path that configure gave it, ajx does not try to know: each project has a way of its own."""
         texts = self.setup + "".join(f"{c.get('run') or ''}\n" for c in (self.spec or {}).get("preflight") or [])
         wrapped = any(os.path.isdir(os.path.join(self.root, os.path.dirname(rel), ".libs")) for rel, _ in self.naming)   # libtool's: that is a warning already
-        healthy = [h for h in self.healthy if h[0] == "." or not self.cured(h[0])]
-        if not healthy or wrapped or CONFIGURES.search(re.sub(r"(?m)^[ \t]*#.*$", "", texts)):
+        texts = re.sub(r"(?m)^[ \t]*#.*$", "", texts)
+
+        def anew(rel, source):
+            """Only the plain form counts: `[ -f Makefile ] || ./configure` does nothing in a copy that has one."""
+            commands, before = (OTHER_FOLDER.sub("", SUB_FOLDER.sub("", texts)), r"(?:^|;|&&)[ \t]*") if rel == "." else (texts, r"""\bcd[ \t]+["']?(?:\./)?""" + re.escape(rel) + r"""/?["']?[ \t]*(?:;|&&)[ \t]*""")
+            return re.search(before + r"""(?:eval[ \t]+")?(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])*[ \t]+)*""" + re.escape(source) + r"""/configure(?:[\s"';&]|$)""", commands, re.M)
+        healthy = [h for h in self.healthy if not anew(h[0], h[2]) and (h[0] == "." or not self.cured(h[0]))]
+        if not healthy or wrapped:
             return
         files, runs, how = [os.path.normpath(f"{h[0]}/{h[3]}") for h in healthy], [], "with your own options"
-        for rel, _, source, status, options, build in healthy:
+        for rel, _, source, status, options, build, _ in healthy:
             run = f'eval "{source}/configure{options}"{build}'
             if not options:
                 run, how = f"{source}/configure{build}", f"once you add the options that `{status} --version` tells"
