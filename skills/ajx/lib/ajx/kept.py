@@ -125,7 +125,7 @@ def _drop(path):
     from .runner import _drop as drop   # it imports this module
     with suppress(OSError):
         if not os.path.islink(path):
-            if os.path.basename(os.path.dirname(path)) == "runs" and not path.endswith(".tmp"):
+            if (os.path.basename(os.path.dirname(path)) == "runs" or os.path.basename(path) == "reports") and not path.endswith(".tmp"):
                 os.rename(path, f"{path}.tmp")   # first: a stop half way leaves nothing that counts
                 path += ".tmp"
             Path(f"{path}/marks").unlink(missing_ok=True)
@@ -315,7 +315,9 @@ def _some(names):
 
 
 def _drop_empty(folder):
-    if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports"):
+    with suppress(OSError):   # a copy apart lies there
+        os.rmdir(f"{folder}/apart")
+    if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports") and not os.path.lexists(f"{folder}/apart"):
         Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
         os.rmdir(f"{folder}/runs")
@@ -331,7 +333,8 @@ def _sweep(place, mine):
             if os.path.islink(folder) or ident != _id(out):
                 continue   # none of ajx's
             for path, reports in [(f"{folder}/{name}", out) for name in [*_alls(folder), *(["reports"] if os.path.isdir(f"{folder}/reports") else [])]] + [
-                    (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)]:
+                    (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)] + [
+                    (path, "") for path in glob.glob(f"{glob.escape(folder)}/apart/*")]:   # of these the days are counted from the start
                 if os.path.islink(path):
                     continue
                 gone = Path(f"{path}/gone")

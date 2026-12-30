@@ -335,7 +335,9 @@ def cmd_docs(args):
 
 def cmd_put_back(args):
     from ajx import kept as kept_files
-    said, problem = kept_files.put_back(args.folder)
+    said, problem = project_files.put_back_reports(args.folder)
+    if not said and not problem:
+        said, problem = kept_files.put_back(args.folder)
     if said:
         print(said)
     if problem:
@@ -1477,7 +1479,7 @@ def _run(args):
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
-        runner.bring_reports(args.output, log)
+        project_files.question(args.output)
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
@@ -1806,7 +1808,7 @@ def cmd_status(args):
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
-    bad = bad or project_files.gone_reports(out)
+    bad = bad or project_files.unsettled(out)
     project_files.sees_reports(out)
     return 1 if bad else 0
 
@@ -1905,15 +1907,14 @@ def _run_state(run_dir, spec=None):
     run, out = path.parent, path.parents[2]
 
     def damaged():
-        if run.name in kept_reports.left(out):
-            return specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
-                                     f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
+        try:
+            project_files.question(out)
+        except specmod.SpecError as exc:
+            return exc
         if not specmod.in_plan(out, spec, run.name):
             return specmod.SpecError(f"missing or invalid run state: {path}; the plan has no {run.name}, and the folder holds files with names that ajx gives. "
                                      f"Keep it, but move `{run}` out of `runs/` and repeat this: the other attempts stay as they are, and none is run again for it")
-        return specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
-                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
-                                 "another attempt")
+        return specmod.SpecError(f"missing or invalid run state: {path}; {specmod.no_state(run)}")
     for attempt in range(6):
         # List first, read second: a runner saves the state before any other file, so a folder
         # listed with other files had its state by then.
@@ -1932,7 +1933,7 @@ def _run_state(run_dir, spec=None):
             return st
         if st is not None:
             raise damaged()
-        if kept_reports.nothing_began(names):
+        if kept_reports.nothing_began(run_dir):
             return {"stages": {}}
         # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
         if attempt == 5 or any(name not in ("state.json", "state.json.tmp", ".gitignore") for name in names):
@@ -2030,7 +2031,7 @@ def cmd_export(args):
             return _fail("export: --format issue needs --ask with an ask id such as ASK-001")
         if not re.fullmatch("[Aa][Ss][Kk]-[0-9]{1,9}", args.ask):
             return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
-    runner.others_aside(out, lambda line: print(line, file=sys.stderr))
+    project_files.question(out)
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
         known = [p.name for p in specmod.attempts_in(out, spec)] if (out / "runs").is_dir() else []
@@ -2112,7 +2113,7 @@ def _report(args):
         except OSError:
             pass  # nobody reads the notes: the pages are still written
 
-    runner.others_aside(out, log)
+    project_files.question(out)
     changed = runner.inputs_since(spec).since()
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])

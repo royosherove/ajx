@@ -2005,6 +2005,12 @@ def _looks_like_attempt(folder, own):
     return own > 2 or own > 0 and _REPEAT.search(folder) is not None
 
 
+def no_state(folder):
+    """The way out when the state of an attempt is gone: nobody knows whether it ran. The cheap one first."""
+    return (f"its state is gone or unreadable. If this attempt never ran, or you do not need it: `rm -r {shlex.quote(str(folder))}`. The other attempts stay, and `ajx run` makes this one. "
+            "Or keep the folder as evidence and use a new output folder: all attempts are paid again there")
+
+
 def attempts_in(out, spec=None):
     """The attempts in the output folder, sorted: the folders in runs/, or links to one, without those of the person (notes, exp-r1,
     .idea). Everything that lists runs/ asks here. spec is the trial, None: the one that the folder has on record."""

@@ -56,6 +56,7 @@ class InputCheck:
         self.unknown = ""     # why (some of) the files cannot be compared
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
+        self.earlier = []     # those that began before record was made
         self.now = {}
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
@@ -208,6 +209,8 @@ class InputCheck:
             lines.append(f"ajx cannot tell whether these files matter to the recorded results: {listing(self.unsure)}.")
         if self.unknown:
             lines.append(f"ajx cannot tell whether everything that a check can read is unchanged: {self.unknown}.")
+        if self.earlier:
+            lines.append(f"ajx cannot tell from which files these attempts were made: {listing(self.earlier)}. They are older than its record of the files here, so something put them there.")
         return lines
 
     def save(self, spec):
@@ -264,11 +267,11 @@ def own_record(value):
 
 def _read(path):
     """The record; empty when there is none that ajx wrote."""
-    from .kept_reports import other, over, place   # it imports this module
+    from .kept_reports import other, place   # it imports this module
     copy = f"{place(Path(path).parent)}/{INPUTS_FILE}"
     try:
-        # an older one can stand in its place, and ajx puts the other one back
-        record = _dict(read_json(copy if os.path.isfile(copy) and other(INPUTS_FILE, path, copy) and not over(Path(path).parent) else path, {}))
+        # an older one can stand in its place
+        record = _dict(read_json(copy if os.path.isfile(copy) and other(INPUTS_FILE, path, copy) else path, {}))
     except (OSError, ValueError, RecursionError):
         return {}
     return record if own_record(record) else {}
@@ -761,6 +764,12 @@ def _printed_after(notes, path, info, was, mark):
     return notes.only(path, int(parts[1]), info.st_size) and _grown(was, path)
 
 
+def prepared_at(state):
+    """When this attempt was begun."""
+    prepare = (state.get("stages") or {}).get("prepare") or {}
+    return prepare.get("started_at") or prepare.get("at") or ""
+
+
 def check(spec):
     """Compare today's files with the record in the trial's output folder. Writes nothing there."""
     for stream in (sys.stdout, sys.stderr):   # what is said so far may go into one of the files
@@ -823,6 +832,10 @@ def check(spec):
     if c.record is not None:
         _compare_settings(c, spec)
         _adopted(c)
+        for path in sorted((out / "runs").glob("*/state.json")) if not c.older else ():
+            with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+                if parse_ts(prepared_at(read_json(path))) < parse_ts(record["recorded_at"]):
+                    c.earlier.append(path.parent.name)
     elif c.started:
         c.older, c.unknown = True, _OLDER_ATTEMPTS
     if c.started:

@@ -114,13 +114,14 @@ def _gone_elsewhere(run):
     _take_sign_ins()
     run._salt(False)   # keys has today's then
     known, runs = {*_values, *os.environ.values()}, run.run_dir.parent
-    copies = {runs / f"copy of {path.parent.name}" / "state.json": path for path in Path(kept_reports.place(runs.parent)).glob("runs/*/state.json")}   # an ajx that was killed left them
+    store = Path(kept_reports.place(runs.parent)).parent
+    copies = {path: path for pattern in ("reports/runs/*/state.json", "apart/*/runs/*/state.json") for path in store.glob(pattern)}   # ajx still has them
     for at, path in {**copies, **{path: path for path in runs.glob("*/state.json")}}.items():
         with contextlib.suppress(OSError):
             info, name = os.stat(path), path.parent.name
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if name != run.run_dir.name and _elsewhere.get(at, ("",))[0] != stamp:
-                state = {} if at == path and specmod._of_person(runs.parent, run.spec, name) else _state(path)   # a damaged one is told elsewhere
+                state = {} if path.is_relative_to(runs) and specmod._of_person(runs.parent, run.spec, name) else _state(path)   # a damaged one is told elsewhere
                 _elsewhere[at] = stamp, _look(state, known, runs / name), _tokens(state)
     _look_plan(run, known)
     found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]
@@ -176,7 +177,7 @@ def _holds_attempt(folder):
     """Something of a started attempt is in the folder."""
     from .kept_reports import nothing_began   # it imports this module
     with contextlib.suppress(OSError):
-        return not nothing_began(os.listdir(folder))
+        return os.path.isdir(folder) and not nothing_began(folder)
     return False
 
 
@@ -233,12 +234,12 @@ def marks_to_keep(spec, out):
 
 def marks_lost(spec):
     """What a person must know before the first command when nothing can tell what an attempt was given; "" else."""
-    from . import kept_reports, spec as specmod   # they import this module
+    from . import spec as specmod   # it imports this module
     _keys_now(spec)
     out = Path(spec["trial"]["output_dir"])
     kept, lost, why = _kept(out / "matrix-plan.json"), [], "its state.json is gone or damaged"
     for folder in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
-        state = _state(folder / "state.json") or _state(Path(kept_reports.place(out)) / "runs" / folder.name / "state.json")
+        state = _state(folder / "state.json")
         if _holds_attempt(folder) and not any(isinstance(state.get(key), dict) for key in ("given", "stages")) and not any(marks.get("attempt") == folder.name for marks in kept):
             lost.append(folder.name)
     if not lost and any(_readable(marks)[1] and not _holds_attempt(out / "runs" / str(marks.get("attempt") or "-")) for marks in kept):
