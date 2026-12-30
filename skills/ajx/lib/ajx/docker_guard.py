@@ -50,7 +50,7 @@ def attempt(method):
             return method(run, *args, **words)
         finally:
             after(run)
-            if not run.state["stages"].get("teardown"):   # the next ajx goes on from here
+            if run.done("prepare") and not run.state["stages"].get("teardown"):   # the next ajx goes on from here. A preparation that failed is done anew, with a list of its own
                 see(run)
             _drop(run)   # also those of an ajx that was killed
             run.guard_folder = run.guard_also = None
@@ -243,7 +243,7 @@ def after(run):
 def see(run):
     """Looks where no command of a stage does: before a worker, and at the end. A trial without docker is asked nothing."""
     seen = run.state.get("docker_seen") or {}
-    if seen.get("server") and seen.get("last") is not None:
+    if seen.get("server"):
         run.docker_ctx = run.docker_ctx or run.ctx()
         _look(run)
 
@@ -279,7 +279,7 @@ def _look(run, first=False):
             return None
     brought = docker_notes.did(run, "brought")
     last, known = (run.state.get("docker_seen") or {}).get("last"), run.docker_known
-    first, again = first and last is None, last is not None and known is None   # again: the first look of this ajx at an attempt of the one before
+    again = known is None and (last is not None or not run.began_here)   # the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
     seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command: docker was off then, so only the age of a thing tells
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None

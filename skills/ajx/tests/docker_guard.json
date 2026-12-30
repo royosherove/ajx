@@ -912,6 +912,24 @@
     "network n1"
    ],
    "held": "network n1"
+  },
+  {
+   "name": "what the person made while a preflight waited, which then failed",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/ok || { cat HERE/mine >>HERE/d/v; exit 1; }\"\\n' >>trial.toml; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >HERE/mine; ajx run trial.toml --no-synthesis; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1"
+  },
+  {
+   "name": "docker was off for the whole of the ajx before, and the cleanup names nothing",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker network ls --format \"network {{.Name}}\" | sed s/network.// | xargs docker network rm#' trial.toml; touch HERE/d/off; ajx run trial.toml --stages prepare,execute; rm HERE/d/off; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": "network n1"
   }
  ]
 }

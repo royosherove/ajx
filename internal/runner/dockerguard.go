@@ -344,7 +344,7 @@ func (r *Run) guardEnds() {
 	if r.guardFolder != "" {
 		r.afterDocker()
 	}
-	if r.Status("teardown") == "" { // the next ajx goes on from here
+	if r.done("prepare") && r.Status("teardown") == "" { // the next ajx goes on from here. A preparation that failed is done anew, with a list of its own
 		r.seeDocker()
 	}
 	r.dropGuards() // also those of an ajx that was killed
@@ -463,7 +463,7 @@ func dockersOwn(name string) bool {
 
 // seeDocker looks where no command of a stage does: before a worker, and at the end. A trial without docker is asked nothing.
 func (r *Run) seeDocker() {
-	if seen := util.Map(r.State["docker_seen"]); util.S(seen["server"]) != "" && seen["last"] != nil {
+	if seen := util.Map(r.State["docker_seen"]); util.S(seen["server"]) != "" {
 		docker, env := r.dockerNow()
 		if docker != "" {
 			r.lookAtDocker(docker, env, false)
@@ -521,8 +521,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	brought, grown := r.guardDid("brought"), false
 	last, listed := seen["last"]
-	first, again := first && !listed, listed && r.dockerKnown == nil // again: the first look of this ajx at an attempt of the one before
-	late := !first && (seen == nil || seen["late"] == true)          // no list from before the first command: docker was off then, so only the age of a thing tells
+	again := r.dockerKnown == nil && (listed || !r.beganHere) // the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
+	late := !first && (seen == nil || seen["late"] == true)   // no list from before the first command: docker was off then, so only the age of a thing tells
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
 	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))
 	old := func(made time.Time, bad error) bool {
