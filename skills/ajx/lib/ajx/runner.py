@@ -2892,7 +2892,8 @@ class Run(held_sign_in.Holder):
                          "attempt raise repetitions, or use a new output_dir")
             raise
         finally:
-            self.state.setdefault("pages", {})["execute.raw.jsonl"] = kept_reports.page_sums(self.run_dir / "execute.raw.jsonl")
+            printed = util.STREAMS.get(str(raw := self.run_dir / "execute.raw.jsonl"))   # not what lies there: a person can have changed it
+            self.state.setdefault("pages", {})[raw.name] = [printed] if printed else kept_reports.page_sums(raw)
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
                                  **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
@@ -4326,14 +4327,12 @@ class Run(held_sign_in.Holder):
         if self.status("execute") != "done":
             tel["limitations"].append(f"execute stage status {self.status('execute')}: evidence may be partial")
         write_json(self.run_dir / "telemetry.execute.json", tel)
+        still = self._can_have_it("This stage did not make {} anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
         if tel.get("left_out"):
-            before = [name for name in ("journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html") if os.path.lexists(self.run_dir / name)]
-            render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
-            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the events and the digest have only what stands there now, and {tel['left_out']} texts "
-                     "of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
-                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again"
-                     + (f". This stage did not make {', '.join(before)} anew: they can still have what was taken out, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.run_dir))}` "
-                        f"names each file that has it. Take it out there first, then {render} makes the pages anew" if before else ""))
+            still = (f", and {tel['left_out']} texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
+                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again{still}")
+        if still and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
+            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4343,6 +4342,14 @@ class Run(held_sign_in.Holder):
         environment = read_json(self.run_dir / "environment.json", {})
         self._write_plain("digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
         self._write_plain("digest.narrator.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
+
+    def _can_have_it(self, said, *names):
+        """Of these files, those that are there can have what a person took out of the recorded output. ajx does not look for it."""
+        if not (names := [name for name in names if os.path.lexists(self.run_dir / name)]):
+            return ""
+        render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
+        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` names each file "
+                f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
 
     def _write_plain(self, name, text):
         """Writes a page without a mark. What a person wrote in the one of before is kept beside it."""
@@ -4423,6 +4430,9 @@ class Run(held_sign_in.Holder):
                 ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
+                if taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
+                    self.log(f"[{self.run_id}] NOTE execute.raw.jsonl was changed while the agent told its journey, and its session still had all of it"
+                             + self._can_have_it("The journey, the pages made from it, and {} can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json"))
         rejected = narration_rejection(text, ntel) if proc else None
         if proc and not rejected:
             restriction = proc.get("tools_disabled")

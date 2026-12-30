@@ -120,7 +120,7 @@ def _gone_elsewhere(run):
         with contextlib.suppress(OSError):
             info, name = os.stat(path), path.parent.name
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
-            if name != run.run_dir.name and _elsewhere.get(at, ("",))[0] != stamp:
+            if path.parent != run.run_dir and _elsewhere.get(at, ("",))[0] != stamp:
                 state = {} if path.is_relative_to(runs) and specmod._of_person(runs.parent, run.spec, name) else _state(path)   # a damaged one is told elsewhere
                 _elsewhere[at] = stamp, _look(state, known, runs / name), _tokens(state)
     _look_plan(run, known)

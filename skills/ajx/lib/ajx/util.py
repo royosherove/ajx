@@ -658,6 +658,9 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
 WAITING_BYTES = 16 << 20  # how much of a worker's output may wait for a full disk
 
 
+STREAMS = {}   # of each such file that this process printed: the digest of what it wrote, also when the note is gone with its folder
+
+
 def stream_note(path):
     """Beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that (taken_out.stream_changed)."""
     return Path(path).with_name(f"runner.printed.{Path(path).name.partition('.')[0]}.json")
@@ -667,7 +670,7 @@ class _StreamNote:
     """Writes that note: a person can change the other file while the worker works, and a kill leaves no end. Only of the worker's own words."""
 
     def __init__(self, path):
-        self.size, self.sum, self.file = 0, hashlib.sha256(), None
+        self.path, self.size, self.sum, self.file = str(path), 0, hashlib.sha256(), None
         with suppress(OSError):
             self.file = stream_note(path).open("wb", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
         self.add(b"")
@@ -676,6 +679,7 @@ class _StreamNote:
         if self.file:
             self.size += len(data)
             self.sum.update(data)
+            STREAMS[self.path] = self.sum.hexdigest()
             with suppress(OSError, ValueError):   # it can be behind on a full disk, never before
                 os.pwrite(self.file.fileno(), b'{"bytes": %20d, "sha256": "%s"}\n' % (self.size, self.sum.hexdigest().encode()), 0)
 

@@ -152,7 +152,7 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	for at, path := range files {
 		st, err := os.Stat(path)
 		id := filepath.Base(filepath.Dir(path))
-		if err != nil || id == filepath.Base(r.RunDir) {
+		if err != nil || filepath.Dir(path) == r.RunDir {
 			continue
 		}
 		dev, ino := util.FileID(path)

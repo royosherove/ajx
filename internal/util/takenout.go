@@ -8,10 +8,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
+
+// Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
+var Streams sync.Map // path -> string
 
 // StreamNote lies beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that.
 func StreamNote(path string) string {
@@ -20,6 +24,7 @@ func StreamNote(path string) string {
 
 // streamNote writes it: a person can change the other file while the worker works, and a kill leaves no end.
 type streamNote struct {
+	path string
 	size int64
 	sum  hash.Hash
 	file *os.File
@@ -27,7 +32,7 @@ type streamNote struct {
 
 func newStreamNote(path string) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
-		n.sum = sha256.New()
+		n.path, n.sum = path, sha256.New()
 		n.file, _ = os.Create(StreamNote(path))
 		n.add(nil)
 	}
@@ -38,6 +43,7 @@ func (n *streamNote) add(data []byte) {
 	if n.file != nil {
 		n.size += int64(len(data))
 		n.sum.Write(data)
+		Streams.Store(n.path, fmt.Sprintf("%x", n.sum.Sum(nil)))
 		_, _ = n.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%x\"}\n", n.size, n.sum.Sum(nil)), 0) // it can be behind on a full disk, never before
 	}
 }
