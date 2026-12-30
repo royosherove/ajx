@@ -437,7 +437,7 @@ func asks(out string) (parts []M) {
 	}
 	for _, id := range spec.ReportsLeft(out) {
 		at, copied := filepath.Join(out, "runs", id), filepath.Join(store, "runs", id)
-		how := "of its reports are gone from `" + out + "`: " + spec.InputList(spec.Missing(copied, at)) + "."
+		how := "reports of it are gone from `" + out + "`: " + spec.InputList(spec.Missing(copied, at)) + "."
 		if spec.OtherReports(at, copied) {
 			how = fmt.Sprintf("another attempt stands in its place in `%s`, of %s; the one of ajx is of %s.", at, madeAt(at), madeAt(copied))
 		}

@@ -207,6 +207,7 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 						r := runCLI(t, which, dir, "console", "since", "trial.toml")
 						var doc struct {
 							Output struct{ Blocker string }
+							Plan   struct{ Sha string }
 							Runs   []struct {
 								ID       string
 								Verified any
@@ -215,6 +216,7 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 						if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || !aCopy.MatchString(doc.Output.Blocker) || len(doc.Runs) > 0 && doc.Runs[0].Verified != nil {
 							t.Fatal(which, err, doc, r.stdout, r.stderr)
 						}
+						asked(t, which, dir, "console", "again", "trial.toml", "--same-folder", "--plan", doc.Plan.Sha, "--quote", "yes", "--accept-warnings")
 					}
 					if chosen(t, other, dir, then == "put back"); then == "put back" {
 						if !here(file) {

@@ -1057,7 +1057,7 @@ class KeptTests(unittest.TestCase):
         kill("true")
         project_files.question(self.out)   # nothing is missing
         kill(f"mkdir else; rm -rf {self.out}/runs/a-r1; ln -s ../../../../../else {self.out}/runs/a-r1")
-        self.assertTrue(self.gone().startswith(f"a-r1: of its reports are gone from `{self.out}`: "), self.gone())
+        self.assertTrue(self.gone().startswith(f"a-r1: reports of it are gone from `{self.out}`: "), self.gone())
         self.assertTrue(project_files.put_back_reports(kept_reports.place(self.out))[1])
         self.assertEqual(os.listdir(self.root / "else"), [])   # no link is followed
         self.sh(f"rm {self.out}/runs/a-r1; mv trial/trial.toml aside")
@@ -1087,7 +1087,7 @@ class KeptTests(unittest.TestCase):
                     runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], log=log)
                 except KeyboardInterrupt:
                     self.assertTrue(stopped)
-                says = f"a-r1: of its reports are gone from `{self.out}`: "
+                says = f"a-r1: reports of it are gone from `{self.out}`: "
                 self.assertTrue(self.gone().startswith(says), self.gone())
                 self.assertEqual(says in "\n".join(self.said), stopped)
                 self.assertEqual(self.sh(f"cat {self.out}/runs/a-r1").stdout, "mine\n")
@@ -1224,7 +1224,7 @@ class KeptTests(unittest.TestCase):
         kept_reports.Reports(self.out, self.said.append).begin()
         kept.store(self.out).finish()
         self.sh(f"rm -rf {self.out}/runs/a-r1")
-        self.assertTrue(self.gone().startswith("a-r1: of its reports are gone from"), self.gone())
+        self.assertTrue(self.gone().startswith("a-r1: reports of it are gone from"), self.gone())
         self.assertNotIn("/kept/", str(project_files.state_folder(self.out, "a-r1")))   # of an attempt that is not there nothing counts
         self.puts_back()
         self.run_all(["verify", "teardown", "render", "archive"])
@@ -1263,7 +1263,7 @@ class KeptTests(unittest.TestCase):
         self.reports_trial('[ -e n ] && { chmod -R u+w @/runs/a-r1; rm -rf @/runs/a-r1/verify.json @/runs/a-r1/workspace; echo mine > @/runs/a-r1/workspace; }; '
                            'mkdir -p "$OLDPWD/s"; echo a > "$OLDPWD/s/a"; touch n', 2)
         self.run_reports()
-        self.assertTrue(self.gone().startswith(f"a-r1: of its reports are gone from `{self.out}`: "), self.gone())
+        self.assertTrue(self.gone().startswith(f"a-r1: reports of it are gone from `{self.out}`: "), self.gone())
         self.sh(f"rm {self.out}/runs/a-r1/workspace")
         self.puts_back()
         self.run_all(["render"])

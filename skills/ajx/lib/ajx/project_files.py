@@ -576,7 +576,7 @@ def _asks(out):
         said.append(_part(os.path.basename(who), "", now, [], False, False) | {"reports": True})
     for name in kept_reports.left(out):
         there, copy = f"{out}/runs/{name}", f"{store}/runs/{name}"
-        how = f"of its reports are gone from `{out}`: {inputfiles.listing(kept_reports.missing(copy, there))}."
+        how = f"reports of it are gone from `{out}`: {inputfiles.listing(kept_reports.missing(copy, there))}."
         if kept_reports.other_reports(there, copy):
             how = f"another attempt stands in its place in `{there}`, of {_made_at(there)}; the one of ajx is of {_made_at(copy)}."
         if owed := cleanup_owed(_trial_file(store), store, name, Path(copy)):   # who deletes the copy now would lose that

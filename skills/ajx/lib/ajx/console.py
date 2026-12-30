@@ -2566,7 +2566,7 @@ def _again_preflight(trial, mode, plan):
     if mode == "same-folder":
         out = output_dir(trial, spec)
         view = _output(spec, out, _runs(spec, out, 0))
-        if view["blocker_kind"] == "changed":
+        if view["blocker_kind"] in ("changed", "question"):
             raise ConsoleError(view["blocker"])
         # with the attempt that is asked for
         reps = _again_runs(spec, out, mode, [])[0]

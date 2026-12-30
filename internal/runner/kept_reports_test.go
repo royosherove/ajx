@@ -563,7 +563,7 @@ func TestReportsThatAKilledRunStillHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	kill("mkdir else; rm -rf " + out + "/runs/a-r1; ln -s ../../../../../else " + out + "/runs/a-r1")
-	says := "a-r1: of its reports are gone from `" + out + "`: "
+	says := "a-r1: reports of it are gone from `" + out + "`: "
 	if said := k.gone(out); !strings.HasPrefix(said, says) {
 		t.Fatal(said)
 	}
@@ -600,7 +600,7 @@ func TestReportsThatCannotComeBackStayInTheStore(t *testing.T) {
 			}
 		}})
 		stop()
-		says := "a-r1: of its reports are gone from `" + out + "`: "
+		says := "a-r1: reports of it are gone from `" + out + "`: "
 		if util.Interrupted(err) != sig || !strings.HasPrefix(k.gone(out), says) || sig != strings.Contains(strings.Join(k.said, "\n"), says) || k.sh("cat "+out+"/runs/a-r1") != "mine\n" {
 			t.Fatal(sig, err, k.said, k.gone(out))
 		}
@@ -660,7 +660,7 @@ func TestAReportFileThatCannotComeBackIsTold(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	path := k.trial("[ -e n ] && { chmod -R u+w "+out+"/runs/a-r1; rm -rf "+out+"/runs/a-r1/verify.json "+out+"/runs/a-r1/workspace; echo mine > "+out+"/runs/a-r1/workspace; }; mkdir -p \"$OLDPWD/s\"; echo a > \"$OLDPWD/s/a\"; touch n", 2)
 	k.run(path, false, withArchive...)
-	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: of its reports are gone from `"+out+"`: ") {
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from `"+out+"`: ") {
 		t.Fatal(said)
 	}
 	k.sh("rm " + out + "/runs/a-r1/workspace")
@@ -814,7 +814,7 @@ func TestAnUnfinishedAttemptThatAKilledRunStillHas(t *testing.T) {
 	r.Begin()
 	spec.KeptFor(out).Finish()
 	k.sh("rm -rf " + out + "/runs/a-r1")
-	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: of its reports are gone from") || strings.Contains(StateOf(out, "a-r1"), "/kept/") {
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from") || strings.Contains(StateOf(out, "a-r1"), "/kept/") {
 		t.Fatal(said, StateOf(out, "a-r1")) // of an attempt that is not there nothing counts
 	}
 	k.putsBack(out)
