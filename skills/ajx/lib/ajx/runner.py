@@ -1892,7 +1892,7 @@ class Run(held_sign_in.Holder):
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     not_begun = False   # a stop came before the first command of the stage
-    began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
+    began_here = False  # this process prepared the attempt, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = docker_from = None   # see docker_guard.py
@@ -2280,7 +2280,7 @@ class Run(held_sign_in.Holder):
 
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
-        self.began_here = self.began_here or stage in ("prepare", "execute")
+        self.began_here = self.began_here or stage == "prepare"
         try:
             if stage in project_files.COMMAND_STAGES:
                 was = self.state["stages"].get(stage)

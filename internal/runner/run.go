@@ -58,7 +58,7 @@ type Run struct {
 	explicitRelease bool
 	olderOwes       bool     // an older ajx left the mark preflight_made to this one
 	workerRan       bool     // by this process
-	beganHere       bool     // this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
+	beganHere       bool     // this process prepared the attempt, so this cleanup is not one that was owed
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
