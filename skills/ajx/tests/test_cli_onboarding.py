@@ -79,10 +79,16 @@ class OnboardingTest(unittest.TestCase):
                     named = ajx(command[0], folder / "trial.toml", *command[1:])
                     self.assertEqual(named[0], 0, named)
                     self.assertEqual(ajx(command[0], folder, *command[1:]), named)
+            (folder / "runs").mkdir()
+            self.assertIn("No runs yet", ajx("status", folder)[1])   # an output folder, with or without a trial.toml
+            self.assertNotIn("start with: ", ajx("status", folder)[1])
             (folder / "trial.toml").unlink()
-            code, _, said = ajx("validate", folder)
-            self.assertEqual(code, 2)
-            self.assertIn(f"cannot read trial file {folder}: ", said)
+            for trial in ("missing", "a folder"):
+                with self.subTest(trial=trial):
+                    code, _, said = ajx("validate", folder)
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"cannot read trial file {folder}: ", said)
+                (folder / "trial.toml").mkdir(exist_ok=True)
 
     def test_root_help_entry_points_share_banner(self):
         cli = load_cli()

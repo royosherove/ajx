@@ -21,9 +21,9 @@ The Go CLI adds:
 - `ajx version` and `ajx completion bash|zsh|fish`;
 - `ajx update`, with separate CLI and skill choices and a read-only update check.
 
-Both CLIs take a trial folder where a trial file is expected: `ajx validate trials/my-cli`,
-`ajx run trials/my-cli`, `ajx status trials/my-cli` and `ajx console trials/my-cli`
-read its `trial.toml`.
+In both CLIs `validate`, `doctor`, `run`, `report` and `console` also take a trial
+folder: `ajx validate trials/my-cli` reads its `trial.toml`. So does `ajx status`,
+unless the folder has a `runs` folder: then it is read as an output folder.
 
 ## Download and install
 
