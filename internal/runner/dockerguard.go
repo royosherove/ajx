@@ -426,11 +426,18 @@ func (r *Run) heldDocker(names string) M {
 		own = "`docker compose -p " + own + " down -v`"
 	}
 	var remove []string
+	users := ""
 	for _, each := range strings.Split(names, ", ") {
+		if volume, is := strings.CutPrefix(each, "volume "); is {
+			users += " --filter volume=" + volume
+		}
 		remove = append(remove, "`docker "+strings.NewReplacer("container ", "rm -f ", "volume ", "volume rm ", "network ", "network rm ").Replace(each)+"`")
 	}
+	if users != "" { // the attempt's own container can have it, and nothing else names that one
+		users = " (docker keeps a volume that a container uses: `docker ps -a" + users + "` names it, remove that one first)"
+	}
 	return M{"why": "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names,
-		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
+		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ") + users}
 }
 
 // dockersOwn: docker has this network by itself.
@@ -517,7 +524,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	// earlier: what those of this trial made; left: what any made; notIts: what was there before another one
 	earlier, left, notIts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for name, each := range notes {
-		if set(left, each["ours"]); each["beside"] == true {
+		if set(left, each["ours"]); each["same"] == true {
 			set(earlier, each["ours"])
 		}
 		if name != util.S(r.State["compose_project"]) {
@@ -592,8 +599,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			ours[key] = true
 		}
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
-		if byWorker && !theirs[key] && !others && slices.ContainsFunc(homes, func(home string) bool { return home != "" && strings.Contains(name, home) }) {
-			return // its worker named it after its workspace: another attempt that began meanwhile can have met it
+		if byWorker && !theirs[key] && !others && slices.ContainsFunc(append(homes, util.S(r.State["run_token"])), func(home string) bool { return home != "" && strings.Contains(name, home) }) {
+			return // its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
 		}
 		// An attempt made it. A volume that was there without a container the person can have used since.
 		if ours[key] || earlier[key] || left[key] && !notIts[key] && (kind == "network" || there && !others && !theirs[key]) {

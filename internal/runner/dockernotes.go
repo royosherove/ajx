@@ -77,14 +77,17 @@ func (r *Run) noteDocker(over bool) {
 	_ = util.WriteJSON(path, M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
 }
 
-// dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's ("beside") count where no note is.
+// dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very
+// trial.
 func (r *Run) dockerNotes(first bool) map[string]M {
 	notes, home := map[string]M{}, dockerHome(false)
-	if first || home == "" {
-		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
+	if trial := util.MapOr(r.Spec["trial"]); first || home == "" {
+		for _, folder := range util.GlobIn(filepath.Dir(util.S(trial["output_dir"])), "*") {
+			plan := util.ReadMap(filepath.Join(folder, "matrix-plan.json"))
+			same := plan["trial_file"] == r.Spec["path"] && plan["trial_id"] == trial["id"] && PyEqual(plan["product"], trial["product"])
 			for _, a := range spec.AllAttempts(folder) {
 				if seen := util.Map(a.State["docker_seen"]); seen != nil {
-					notes[util.OrStr(util.S(a.State["compose_project"]), a.Dir)] = M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"], "over": true, "beside": true}
+					notes[util.OrStr(util.S(a.State["compose_project"]), a.Dir)] = M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"], "over": true, "same": same}
 				}
 			}
 		}
@@ -94,7 +97,7 @@ func (r *Run) dockerNotes(first bool) map[string]M {
 		for _, e := range entries {
 			if attemptFolder.MatchString("/" + e.Name()) {
 				if note := util.ReadMap(filepath.Join(home, e.Name())); len(note) > 0 {
-					note["beside"] = notes[e.Name()] != nil
+					note["same"] = notes[e.Name()]["same"] == true
 					notes[e.Name()] = note
 				}
 			}

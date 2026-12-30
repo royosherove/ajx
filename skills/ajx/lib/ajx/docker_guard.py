@@ -278,7 +278,7 @@ def _look(run, first=False):
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     notes = docker_notes.of_all(run, first)   # of all attempts, also of other trials
     left = {key for each in notes.values() for key in each.get("ours") or ()}
-    earlier = {key for each in notes.values() if each.get("beside") for key in each.get("ours") or ()}   # what those of this trial made
+    earlier = {key for each in notes.values() if each.get("same") for key in each.get("ours") or ()}   # what those of this trial made
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
@@ -329,8 +329,8 @@ def _look(run, first=False):
         if key not in theirs and not others and (fresh(key, made) or project in mine and not first and key not in not_its and not old(made)):
             ours.add(key)
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if by_worker and key not in theirs and not others and any(home and home in name for home in homes):
-            return   # its worker named it after its workspace: another attempt that began meanwhile can have met it
+        if by_worker and key not in theirs and not others and any(home and home in name for home in (*homes, run.state.get("run_token"))):
+            return   # its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or key in left - not_its and (kind == "network" or others is False and key not in theirs):
             theirs.discard(key)
@@ -394,6 +394,7 @@ def _where(run, ident):
     """Names it for the person: context (address, server)."""
     lines = _asks(run, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}")
     name, _, address = lines[0].partition("\t") if len(lines) == 1 else ("default", "", "address unknown")
+    address = re.sub(r"(?s)^(\w+://[^/?#]+)[/?#].+", r"\1/...", address)   # what follows the host can be a secret. A socket has no host
     return f"{name} ({address}, server {ident[:8]})"
 
 
