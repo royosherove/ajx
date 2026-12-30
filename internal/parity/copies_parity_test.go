@@ -215,6 +215,19 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 					asked(t, "go", dir, "ci", "trial.toml", "--allow-reuse", "--no-synthesis", "--skip-doctor")
 					asked(t, "go", dir, "results", "trial.toml")
 					asked(t, first, dir, "report", "trial.toml")
+					if how != "all" {
+						asked(t, "go", dir, "compare", "own/runs/a-r1", dir+"fixture/..")
+						if err := os.Symlink("own/runs/a-r1", dir+"latest"); err != nil {
+							t.Fatal(err)
+						}
+						asked(t, "go", dir, "compare", "latest", "latest")
+						asked(t, "go", dir, "compare", "trial.toml", "trial.toml", "--json")
+					}
+					for _, which := range []string{first, other} {
+						if r := runCLI(t, which, dir, "doctor", "trial.toml", "--offline"); r.code == 0 || !aCopy.MatchString(r.stdout+r.stderr) {
+							t.Fatal(which, r.code, r.stdout, r.stderr)
+						}
+					}
 					if r := runCLI(t, first, dir, "status", "trial.toml"); r.code != 1 || !aCopy.MatchString(r.stdout) || how != "all" && !strings.Contains(r.stdout, "in question") || how == "older" && strings.Contains(r.stdout, "succeeded") {
 						t.Fatal(r.code, r.stdout, r.stderr)
 					}
@@ -332,7 +345,7 @@ func TestParityOldAttemptsAreNeverOfTodaysFiles(t *testing.T) {
 func TestParityEmptyFoldersAreNoAttempt(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
 		for how, does := range map[string]string{"branch": "find own/runs/a-r2 ! -type d -delete; mkdir -p own/runs/a-r2/extract.reporter/config",
-			"desktop": "rm -rf own/runs/a-r2/*; touch own/runs/a-r2/.DS_Store", "link": "rm -rf own/runs/a-r2/*; ln -s ../../../fixture own/runs/a-r2/.DS_Store"} {
+			"desktop": "rm -rf own/runs/a-r2/*; touch own/runs/a-r2/.DS_Store own/runs/a-r2/.ajx-room", "link": "rm -rf own/runs/a-r2/*; ln -s ../../../fixture own/runs/a-r2/.DS_Store"} {
 			t.Run(how, func(t *testing.T) {
 				dir := copiesTrial(t)
 				if r := runCLI(t, first, dir, runTrial...); !passed(r) {

@@ -81,22 +81,29 @@ def token_of(folder):
 
 
 def apart_of(out):
-    """The attempts in copies apart that the output folder does not hold."""
-    store = kept.store(out)
-    return [copy for copy in sorted(glob.glob(f"{glob.escape(store.dir)}/apart/*/runs/*")) if kept.home() and token_of(copy)
-            and (not os.path.lexists(f"{(there := store.at(os.path.basename(copy)))}/state.json") or other_reports(there, copy))]
+    """The attempts in copies apart that the output folder does not hold, and that no question names. After a kill the copies of another trial are
+    as good as apart: nobody asks about them."""
+    store, asked = kept.store(out), left(out)
+    last = sorted(glob.glob(f"{glob.escape(store.dir)}/reports/runs/*")) if another_trials(out) else []
+    return [copy for copy in sorted(glob.glob(f"{glob.escape(store.dir)}/apart/*/runs/*")) + last if kept.home() and (token := token_of(copy))
+            and (not os.path.lexists(f"{(there := store.at(name := os.path.basename(copy)))}/state.json") or other_reports(there, copy))
+            and not (copy not in last and (last or name in asked) and token_of(f"{store.dir}/reports/runs/{name}") == token)]   # named there
 
 
 def drop_apart(token):
     """The cleanup of the attempt with this token is confirmed."""
-    for store, _ in kept._outputs():
-        for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*"):
-            if token_of(copy) == token:
-                kept._drop(copy)
-                with suppress(OSError):   # another attempt lies there
-                    os.rmdir(os.path.dirname(copy))
-                    kept._drop(os.path.dirname(os.path.dirname(copy)))
-                    kept._drop_empty(store)
+    for store, copy in all_apart():
+        if token_of(copy) == token:
+            kept._drop(copy)
+            with suppress(OSError):   # another attempt lies there
+                os.rmdir(os.path.dirname(copy))
+                kept._drop(os.path.dirname(os.path.dirname(copy)))
+                kept._drop_empty(store)
+
+
+def all_apart():
+    """The attempts in the copies apart of all output folders: [(store, folder)]."""
+    return [(store, copy) for store, _ in kept._outputs() for copy in glob.glob(f"{glob.escape(store)}/apart/*/runs/*")]
 
 
 def apart_from(folder):
@@ -128,7 +135,7 @@ STAGES = "prepare execute verify teardown normalize narrate release extract meas
 
 
 def nothing_began(folder):
-    """The folder of an attempt holds nothing that only a started one has. ajx makes the folders of all attempts first, and its .gitignore can stand in
+    """The folder of an attempt holds nothing that only a started one has. ajx makes the folders of all attempts first, and its hidden files can stand in
     one before the first stage, or alone after `rm -rf runs/a-r1/*`. A branch switch leaves empty folders, and a desktop its own files."""
     from .project_files import QUIET   # it imports this module
 
@@ -136,7 +143,7 @@ def nothing_began(folder):
         if not isinstance(exc, FileNotFoundError):
             raise exc
     folder = str(folder)
-    return not any(os.path.islink(path) or not os.path.isdir(path) and (file != ".gitignore" and not QUIET.search(path[len(folder) + 1:]) or not os.path.isfile(path))
+    return not any(os.path.islink(path) or not os.path.isdir(path) and (file not in (".gitignore", ".ajx-room") and not QUIET.search(path[len(folder) + 1:]) or not os.path.isfile(path))
                    for at, folders, files in os.walk(folder, onerror=unread) for file in folders + files for path in (f"{at}/{file}",))
 
 

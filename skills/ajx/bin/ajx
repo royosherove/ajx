@@ -685,6 +685,7 @@ def cmd_doctor(args):
                     print(f"    NOTE {call}")
                 try:
                     if not problem:
+                        project_files.question(spec["trial"][key])
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
                         _lost_outside(whole)
@@ -1516,6 +1517,11 @@ def _run(args):
                                 "(with an environment profile: --stages teardown,release,render,archive)")
     if not args.dry_run and (not stages or "execute" in stages):
         _lost_outside(spec)
+    with contextlib.nullcontext() if args.dry_run else project_files.cleans_up(spec["trial"]["output_dir"]):
+        return _starts(args, spec, stages, only_runs, log)
+
+
+def _starts(args, spec, stages, only_runs, log):
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
                              cleaned_by_hand=args.cleaned_by_hand,
                              keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
@@ -1812,7 +1818,6 @@ def cmd_status(args):
     if tail > 0:
         _status_tail(spec, states, tail)
     bad = bad or project_files.unsettled(out)
-    project_files.sees_reports(out)
     return 1 if bad else 0
 
 

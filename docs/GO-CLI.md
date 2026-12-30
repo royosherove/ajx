@@ -496,6 +496,8 @@ calls changed. Each side is a run folder (`<output>/runs/<run_id>`, one
 attempt) or a `trial.toml`, its folder or a trial output folder (every attempt
 in it). It reads saved files only, writes nothing and calls no model, so the
 same two inputs always give the same answer.
+A planned attempt that a side does not hold, because it never began or was deleted, is named in `warnings[]`. While ajx asks
+which reports stay after a kill, `compare` ends with 2 and says that question, as `results` does.
 
 Ask ids belong to one run (`ASK-001` of one run is not `ASK-001` of the next),
 so asks are matched by the words of their title and requested behavior:

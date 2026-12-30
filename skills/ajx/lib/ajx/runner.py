@@ -5983,7 +5983,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
 def _how_back(spec, out):
     """Points at the way back when ajx kept files of the person that are not as before."""
     states = [older.read(path) for path in sorted((out / "runs").glob("*/state.json"))]   # {} for a damaged one
-    if not any(part["kept"] for part in project_files.not_back(spec, [("", state, False) for state in states])):
+    if not any(part["kept"] and not part.get("reports") for part in project_files.not_back(spec, [("", state, False) for state in states])):
         return ""
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
 
@@ -6326,7 +6326,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) + specmod.file_check_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
-                if part["earlier"]:   # the worker gets the folder as it is now
+                if part["earlier"] or part.get("owed"):   # the worker gets the folder, and what still runs, as it is now
                     log(f"NOTE {project_files.line(part)}")
         reported = []   # the attempts whose report calls are still to be made
         if not dry_run:

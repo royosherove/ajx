@@ -400,14 +400,23 @@ when the trial lies in your project. So ajx keeps copies of them, by one rule:
 1. **While `ajx run` or `ajx ci` works**, what it wrote holds: what something else deletes or replaces in the output folder is put back, the other version goes to `replaced/`, and your own words in a page are kept or named.
 2. **When it has ended**, by itself or by a stop, its copies go, but for an owed cleanup, and the folder is yours: every command tells what lies there and nothing else.
 3. **After a kill**, or when something could not be put back, the copies stay until the next run. While something of them is missing in the folder, or another attempt or an older record stands there, ajx asks: no command starts, counts or hands out anything until you chose.
-4. **An attempt that owes its cleanup** leaves a copy apart. When the folder does not hold that attempt any more, every command names the cleanup and the command that does it from that copy.
+4. **An attempt that owes its cleanup** leaves a copy apart. When the folder does not hold that attempt any more, `run`, `ci`, `status`, `results` and the console name the cleanup and the command that does it from that copy.
 5. **A copy apart** gives no verdict, no report and no count, and never comes back into the folder.
+
+A command that only looks (`status`, `results`, `report`, `compare`, `export`, `doctor`, `validate`, the console's page and `since`) deletes and moves nothing in these copies, whatever folder you give it. Only these drop one:
+
+| Who | What goes |
+|---|---|
+| `ajx run`, `ajx ci`, at the start and at the end | the copies for work, by 1 to 3. What still owes its cleanup, or is of another trial, goes apart |
+| `ajx run` or `ajx ci` that confirmed the cleanup of an attempt | the copy apart of that attempt, no other one |
+| the next `ajx run` or `ajx ci` after 90 days | copies apart, and copies whose output folder is gone |
+| you | the folder that a line names |
 
 | You see | What to do |
 |---|---|
 | `reports of it are gone`, `another attempt stands in its place`, `it is gone from ..., or an older one stands there`; exit code 2, of `status` 1 | nobody knows whether you or a command did that, so choose. `ajx put-back <copy>` brings back all that ajx has and moves what stands in the place to `replaced/`. For what you do not need: the printed `rm -r <copy>`. While its cleanup is owed the question names the cleanup first, and waits with the `rm` |
-| `The attempt NAME-r1 of ..., which is not in ... any more: its cleanup is not confirmed` | type the command that stands there. It works in the copy, never in your output folder, and the copy goes when the cleanup is confirmed, or after 90 days. Or remove yourself what the attempt made, and add `--cleaned-by-hand` |
-| `ajx keeps its reports in ... for 90 days` | plain `ajx ci` ordered new attempts in an empty folder, or another trial began there, after an ajx was killed. Nothing to do; delete that folder when you do not need it |
+| `The attempt NAME-r1 of ..., which is not in ... any more: its cleanup is not confirmed` | type the command that stands there. It works in the copy, never in your output folder, and the copy goes when the cleanup is confirmed, or after 90 days. Or remove yourself what the attempt made, and add `--cleaned-by-hand`. When you changed `trial.id` or `trial.product` since, put them back for that command |
+| `ajx keeps its reports in ... for 90 days` | plain `ajx ci` ordered new attempts in an empty folder, or another trial began there, after an ajx was killed. Nothing to do: no command deletes it before. Delete that folder when you do not need it |
 | `NOTE the reports of NAME-r1 are gone ... ajx has no copy` | said once, by the run in which it happened. Later the attempt counts as one that never ran |
 | `ajx cannot tell from which files these attempts were made` | they began before `input-files.json` was made, so git, a copy or a move put them there. They count. To be sure, delete them and run again |
 

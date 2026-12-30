@@ -13,7 +13,7 @@ import re
 import shlex
 import stat
 import unicodedata
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -530,7 +530,7 @@ def not_back(spec, attempts, asked=None):
     for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = [] if kept_reports.left(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
+            now.left = [] if kept_reports.left(out) or kept_reports.apart_of(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
     return said
 
@@ -617,8 +617,8 @@ def apart_parts(out):
     for copy in kept_reports.apart_of(out):
         name, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
         owed = cleanup_owed(_trial_file(folder), folder, name, Path(copy))
-        said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", owed or f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
-                          kept.Now(), [], False, False) | {"owed": bool(owed)})
+        said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
+                          kept.Now(), [], False, False) | {"owed": bool(owed)} | (_in_console(owed) if owed else {}))
     return said
 
 
@@ -653,12 +653,18 @@ def put_back_reports(folder):
     return "\n".join([*said, f"All that ajx had is back in `{out}`, as it was then. If you took a secret out of it since, do it again."]), ""
 
 
-def sees_reports(out):
-    """For a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done."""
+@contextmanager
+def cleans_up(out):
+    """Around a command that can clean up in out. When all is said: a copy apart that owed a cleanup is not needed when that is confirmed in out now.
+    No other command deletes a copy apart, whatever it looks at, and one that owes nothing stays."""
     from . import runner   # it imports this module
-    for name, folder in attempts_of(out):
-        if (token := kept_reports.token_of(folder)) and not owes_in(out, name, folder) and not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")):   # a copy that a person made says nothing of that
-            kept_reports.drop_apart(token)
+    owed = {kept_reports.token_of(copy) for _, copy in kept_reports.all_apart() if owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))}
+    try:
+        yield
+    finally:
+        for name, folder in attempts_of(out):
+            if (token := kept_reports.token_of(folder)) in owed and not owes_in(out, name, folder) and not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")):   # a copy that a person made says nothing of that
+                kept_reports.drop_apart(token)
 
 
 def trial_on_record(out):
@@ -736,13 +742,18 @@ def cleanup_owed(trial, out, name, folder):
     return ""
 
 
+def _in_console(owed):
+    """For a part that names this owed cleanup, when nothing else in the console does."""
+    return {"note": "", "kept": owed, "things": [owed], "owed": True, "reports": True}
+
+
 def _owed_elsewhere(spec):
     """Parts of not_back for the cleanups that they owe."""
     trial, said = str(spec.get("path") or ""), []
     for out in killed_elsewhere(trial, spec["trial"]["output_dir"]):
         said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
         store = kept_reports.place(out)   # those in question there
-        said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
+        said += [_part(_earlier([f"{name} in {out}"]), "", kept.Now(), [], False, True) | _in_console(owed) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
         said += [part for part in apart_parts(out) if part["owed"]]
     return said
 
