@@ -103,6 +103,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	if alone {
 		err = r.guardAlone
 	}
+	if at == "prepare" && r.notesOff != "" && r.dockerNoted { // before the first worker
+		r.Log(fmt.Sprintf("[%s] WARNING %s. Until that is right the cleanup holds each docker container, volume and network that a worker makes under a fixed name, and you remove it yourself", r.RunID, r.notesOff))
+	}
 	if err != nil && at == "teardown" && moved && !alone {
 		r.guardMissing = r.heldDocker(elsewhere)
 	} else if err != nil && at == "teardown" && (!answered || len(theirs) > 0) { // the one place where a docker command can take what is not the attempt's: the person looks first
@@ -425,23 +428,25 @@ func (r *Run) heldDocker(names string) M {
 	if own != "" {
 		own = "`docker compose -p " + own + " down -v`"
 	}
-	var remove []string
-	users, kind := "", map[bool]string{true: "volume", false: "network"}[strings.Contains(names, "volume ")]
+	of, uses := map[string]string{}, map[string]string{}
 	for _, each := range strings.Split(names, ", ") {
-		if name, is := strings.CutPrefix(each, kind+" "); is {
-			users += " --filter " + kind + "=" + name
-		}
-		remove = append(remove, "`docker "+strings.NewReplacer("container ", "rm -f ", "volume ", "volume rm ", "network ", "network rm ").Replace(each)+"`")
+		kind, name, _ := strings.Cut(each, " ")
+		of[kind], uses[kind] = of[kind]+" "+name, uses[kind]+" --filter "+kind+"="+name
 	}
-	if users != "" { // the attempt's own container can have it, and nothing else names that one
-		users = "look with `docker ps -a" + users + "` which container has it and remove that one first, then "
+	look, containers, rest := "", of["container"], ""
+	for _, kind := range []string{"volume", "network"} { // docker removes none that a container uses
+		if of[kind] != "" {
+			look += "look with `docker ps -a" + uses[kind] + "` what uses it, then "
+			containers, rest = containers+" $(docker ps -aq"+uses[kind]+")", rest+"; docker "+kind+" rm"+of[kind]
+		}
 	}
 	why := "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names
 	if r.notesOff != "" {
-		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run"
+		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name"
 	}
 	return M{"why": why,
-		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": users + "remove it with " + strings.Join(remove, " and ")}
+		"step": "Look at it with `docker ps -a` and `docker volume ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
+		"or": look + "remove it with `docker rm -f" + containers + rest + "`"}
 }
 
 // dockersOwn: docker has this network by itself.

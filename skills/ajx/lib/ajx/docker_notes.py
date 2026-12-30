@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import secrets
+import shlex
 import stat
 import tempfile
 import time
@@ -44,14 +45,17 @@ def fail(run):
     """Why this attempt cannot keep its note where the others look, or cannot read theirs, "" when it can. Without them nobody can tell it that a thing is the person's."""
     folder = home(True)
     if not folder or run.note_lost or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        return f"the notes folder {Path(kept.home()).with_name('docker')} cannot be written" if kept.home() else "HOME is no full path, so there is no folder for ajx's notes on docker"
+        if not kept.home():
+            return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
+        place = Path(kept.home()).with_name("docker")
+        return f"the notes folder {place} cannot be written (make it a folder that you can write in: `ls -ld {shlex.quote(str(place))}` shows what is wrong)"
     for each in filter(lambda each: _WORKSPACE.fullmatch(each.name), folder.iterdir()):
         try:
             read = inputfiles._dict(util.read_json(each, {"gone": "just now"}))
         except (OSError, ValueError, RecursionError):
             read = None
         if not read:
-            return f"the note {each} cannot be read"
+            return f"the note {each} cannot be read (make it readable, or delete it)"
     return ""
 
 

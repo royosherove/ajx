@@ -115,6 +115,8 @@ def stands(run, ctx, at):
     script = f" ajx_at={stands_as} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_since={shlex.quote(since)} ajx_began={shlex.quote(_begins(run))} ajx_server={shlex.quote(server)} ajx_usual={shlex.quote(_usual(run))}\n" + _SCRIPT.read_text(encoding="utf-8")
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
+    if at == "prepare" and run.notes_off and run.docker_noted:   # before the first worker
+        run.log(f"[{run.run_id}] WARNING {run.notes_off}. Until that is right the cleanup holds each docker container, volume and network that a worker makes under a fixed name, and you remove it yourself")
     problem = _make(run)
     alone = not problem and run.guard_alone   # the one in the reports can be deleted while the cleanup works
     if not problem and not run.environment_profile:   # for a plugin of the trial that starts its own

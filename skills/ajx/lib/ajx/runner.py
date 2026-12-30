@@ -3915,13 +3915,17 @@ class Run(held_sign_in.Holder):
             return {"why": "the list of what docker had before this attempt was gone while the cleanup ran, or the disk was full, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
                     "step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
         own = self.state.get("compose_project")
-        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))
-        kind = "volume" if "volume " in names else "network"
-        if users := "".join(f" --filter {kind}={each.partition(' ')[2]}" for each in names.split(", ") if each.startswith(kind + " ")):   # the attempt's own container can have it, and nothing else names that one
-            users = f"look with `docker ps -a{users}` which container has it and remove that one first, then "
-        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run" if self.notes_off else ""
+        held = [each.partition(" ")[::2] for each in names.split(", ")]
+        look, containers, rest = "", "".join(f" {name}" for kind, name in held if kind == "container"), ""
+        for of in ("volume", "network"):   # docker removes none that a container uses
+            if named := [name for kind, name in held if kind == of]:
+                uses = "".join(f" --filter {of}={name}" for name in named)
+                look += f"look with `docker ps -a{uses}` what uses it, then "
+                containers, rest = f"{containers} $(docker ps -aq{uses})", f"{rest}; docker {of} rm {' '.join(named)}"
+        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
-                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{users}remove it with {remove}"}
+                "step": "Look at it with `docker ps -a` and `docker volume ls`: it can be yours, or what the worker of an earlier attempt of this trial left",
+                "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{look}remove it with `docker rm -f{containers}{rest}`"}
 
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name

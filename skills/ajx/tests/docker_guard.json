@@ -436,7 +436,7 @@
     "network devnet",
     "volume shop_data"
    ],
-   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run",
+   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/trial.toml/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name",
    "theirs": true
   },
   {
@@ -803,7 +803,7 @@
    "left": [
     "volume w1"
    ],
-   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run"
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/state/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name"
   },
   {
    "name": "the same, and the folder is right again before the cleanup",
@@ -812,7 +812,7 @@
    "left": [
     "volume w1"
    ],
-   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run"
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/state/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name"
   },
   {
    "name": "no folder for the notes: a leftover of the same trial goes",

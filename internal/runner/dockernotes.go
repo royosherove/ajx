@@ -50,14 +50,15 @@ func (r *Run) notesFail() string {
 	home := dockerHome(true)
 	if home == "" || r.noteLost || syscall.Access(home, 7) != nil {
 		if home = spec.KeptHome(); home == "" {
-			return "HOME is no full path, so there is no folder for ajx's notes on docker"
+			return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
 		}
-		return "the notes folder " + filepath.Join(filepath.Dir(home), "docker") + " cannot be written"
+		home = filepath.Join(filepath.Dir(home), "docker")
+		return "the notes folder " + home + " cannot be written (make it a folder that you can write in: `ls -ld " + util.ShellQuote(home) + "` shows what is wrong)"
 	}
 	entries, _ := os.ReadDir(home)
 	for _, e := range entries {
 		if path := filepath.Join(home, e.Name()); attemptFolder.MatchString("/"+e.Name()) && len(util.ReadMap(path)) == 0 && lexists(path) {
-			return "the note " + path + " cannot be read"
+			return "the note " + path + " cannot be read (make it readable, or delete it)"
 		}
 	}
 	return ""
