@@ -902,7 +902,7 @@
    "left": [
     "network n1"
    ],
-   "held": "network n1"
+   "held": ""
   },
   {
    "name": "the same after the worker, and the cleanup names nothing",
