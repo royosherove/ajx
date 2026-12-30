@@ -72,6 +72,7 @@ func ownOrRoots(info os.FileInfo) bool {
 func (r *Run) noteDocker(over bool) {
 	name, home := util.S(r.State["compose_project"]), dockerHome(!over)
 	if home == "" || !attemptFolder.MatchString("/"+name) {
+		r.noteLost = r.noteLost || home == "" && !over
 		return
 	}
 	path, seen := filepath.Join(home, name), util.Map(r.State["docker_seen"])
@@ -99,9 +100,9 @@ func (r *Run) noteDocker(over bool) {
 
 // dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very
 // trial. The plan does not tell: a second trial file and a copy of the project write their own into it.
-func (r *Run) dockerNotes(first bool) map[string]M {
+func (r *Run) dockerNotes(reports bool) map[string]M {
 	notes, home := map[string]M{}, dockerHome(false)
-	if first || home == "" {
+	if reports || home == "" {
 		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
 			for _, a := range spec.AllAttempts(folder) {
 				if seen := util.Map(a.State["docker_seen"]); seen != nil {

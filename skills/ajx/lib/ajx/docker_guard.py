@@ -276,8 +276,9 @@ def _look(run, first=False):
     def fresh(key, made):
         return brought and (key not in known if known is not None else begins is not None and made is not None and not old(made))
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
-    notes = docker_notes.of_all(run, first)   # of all attempts, also of other trials
-    run.notes_off = blind = docker_notes.fail(run)   # then only what is surely the attempt's is not held
+    docker_notes.write(run)   # a disk that is full by now shows only so
+    run.notes_off = blind = seen.get("notes") or docker_notes.fail(run)   # then only what is surely the attempt's is not held. What was missed meanwhile stays unknown when it is right again
+    notes = docker_notes.of_all(run, first or bool(blind))   # of all attempts, also of other trials
     left = {key for each in notes.values() for key in each.get("ours") or ()}
     earlier = {key for each in notes.values() if each.get("same") for key in each.get("ours") or ()}   # what those of this trial made
     not_its = {key for name, each in notes.items() if name != run.state.get("compose_project") for key in each.get("theirs") or ()}   # what was there before another one
@@ -335,7 +336,7 @@ def _look(run, first=False):
         if project in mine and not others and key not in theirs | not_its | ours and not first and not blind and not old(made):
             return   # the worker can have made it, or the person: only this attempt takes it for its own
         by_worker = None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
-        if (by_worker or blind) and key not in theirs and not others and named(name):
+        if (by_worker or blind and key not in not_its) and key not in theirs and not others and named(name):
             return   # its worker named it after its workspace or run token: another attempt that began meanwhile can have met it
         # An attempt made it. A volume that was there without a container the person can have used since.
         if key in ours or key in earlier or not blind and key in left - not_its and (kind == "network" or others is False and key not in theirs):
@@ -343,7 +344,7 @@ def _look(run, first=False):
             return
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
-            is_theirs = others or first or project not in busy
+            is_theirs = is_theirs or others or project not in busy
             if first and not others and project in busy and key not in theirs:
                 run.met = (*run.met, key)
         elif project:
@@ -357,7 +358,7 @@ def _look(run, first=False):
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not docker_notes.did(run, "later")):   # an `up` in the background can have made no container yet
         docker_notes.forget(run, "brought", "later")
     run.docker_known = new
-    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {})}
+    now = {**seen, "theirs": sorted(theirs), "ours": sorted(ours), **({"used": True} if used else {}), **({"notes": blind} if blind else {})}
     run.docker_noted = run.docker_noted or used or first and compose_name.speaks_of_docker(run.spec)
     if "server" not in seen and not run.environment_profile and (used or first and run.docker_noted):   # a trial without docker is asked nothing
         began = time.monotonic()

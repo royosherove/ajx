@@ -436,7 +436,7 @@
     "network devnet",
     "volume shop_data"
    ],
-   "held": "container shop-db-1, volume shop_data",
+   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run",
    "theirs": true
   },
   {
@@ -803,7 +803,23 @@
    "left": [
     "volume w1"
    ],
-   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name"
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run"
+  },
+  {
+   "name": "the same, and the folder is right again before the cleanup",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'w1\\t\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; rm HERE/state/ajx; touch HERE/end; wait; cat a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run"
+  },
+  {
+   "name": "no folder for the notes: a leftover of the same trial goes",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -i.bak 's/down -v/down/' trial.toml; ajx run trial.toml --no-synthesis; sed -i.bak -e 's/compose -p shop up -d/volume ls/' -e 's/compose -p shop down/& -v/' -e 's/^output_dir = .*/output_dir = \"own2\"/' trial.toml; rm HERE/state/ajx; mkdir -p HERE/state/ajx/docker; echo '{' >HERE/state/ajx/docker/0123456789; ajx run trial.toml --no-synthesis",
+   "left": [],
+   "held": ""
   },
   {
    "name": "the same, and its name has the run token",

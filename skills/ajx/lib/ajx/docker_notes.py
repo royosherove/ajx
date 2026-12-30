@@ -60,6 +60,7 @@ def write(run, over=False):
     name, seen = str(run.state.get("compose_project") or ""), run.state.get("docker_seen") or {}
     folder = home(not over) if _WORKSPACE.fullmatch(name) else None
     if not folder:
+        run.note_lost = run.note_lost or not over and bool(_WORKSPACE.fullmatch(name))
         return
     if not (folder / name).exists():
         if over or not seen or not run.docker_noted and not seen.get("used"):
@@ -75,12 +76,12 @@ def write(run, over=False):
         run.note_lost = True
 
 
-def of_all(run, first):
+def of_all(run, reports):
     """Those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very trial.
     The plan does not tell: a second trial file and a copy of the project write their own into it."""
     notes, folder, trial = {}, home(False), trial_key(run)
     out = os.path.dirname(run.spec["trial"].get("output_dir") or "")
-    if (first or not folder) and out and os.path.isdir(out):   # a fresh start has an output folder of its own
+    if (reports or not folder) and out and os.path.isdir(out):   # a fresh start has an output folder of its own
         for each in os.scandir(out):
             for i, (*_, state) in enumerate(inputfiles._attempts(each.path, every=True)):
                 if seen := inputfiles._dict(state.get("docker_seen")):

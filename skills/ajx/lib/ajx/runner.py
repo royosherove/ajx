@@ -3916,11 +3916,12 @@ class Run(held_sign_in.Holder):
                     "step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
         own = self.state.get("compose_project")
         remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))
-        if users := "".join(f" --filter volume={each[7:]}" for each in names.split(", ") if each.startswith("volume ")):   # the attempt's own container can have it, and nothing else names that one
-            remove += f" (docker keeps a volume that a container uses: `docker ps -a{users}` names it, remove that one first)"
-        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
+        kind = "volume" if "volume " in names else "network"
+        if users := "".join(f" --filter {kind}={each.partition(' ')[2]}" for each in names.split(", ") if each.startswith(kind + " ")):   # the attempt's own container can have it, and nothing else names that one
+            users = f"look with `docker ps -a{users}` which container has it and remove that one first, then "
+        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name. Put that right before the next run" if self.notes_off else ""
         return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
-                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
+                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{users}remove it with {remove}"}
 
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
