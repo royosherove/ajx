@@ -288,7 +288,7 @@ def _look(run, first=False):
         return begins is not None and made is not None and made + 1 < begins
 
     execute = inputfiles._dict(run.state.get("execute"))
-    start, stop = map(compose_name._seconds, (execute.get("started_at"), execute.get("stopped_at") or run.state.get("worker_until")))
+    start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))   # the end is not known when ajx was killed and the worker did not end by itself: what came then can be the person's
 
     def by_worker(made):   # docker tells whole seconds
         return None not in (start, stop, made) and start < made + 1 and made <= stop

@@ -245,12 +245,8 @@ func (r *Run) detectInterrupted() error {
 		}
 	}
 	if r.Status("execute") == "running" {
-		works := slices.Contains([]string{util.WorkerRuns, util.WorkerChildRuns}, util.RecordedWorker(r.processRecordPath()))
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
-		}
-		if works { // until now: what docker got meanwhile can be its own
-			r.State["worker_until"] = util.Now()
 		}
 		ex := util.Copy(r.execState())
 		ex["stop_reason"] = "interrupted"
