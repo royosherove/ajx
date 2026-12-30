@@ -105,7 +105,7 @@ func (r *Run) dockerNotes(first bool) map[string]M {
 }
 
 func (r *Run) trialKey() string {
-	return guardKey("trial", util.S(r.Spec["path"]), util.S(util.Get(r.Spec, "trial", "id")), util.S(util.Get(r.Spec, "trial", "product")))
+	return guardKey("trial", util.S(r.Spec["path"]), spec.PyStr(util.Get(r.Spec, "trial", "id")), spec.PyStr(util.Get(r.Spec, "trial", "product")))
 }
 
 // atWork: the attempt of this note can have made what came after its first list.
