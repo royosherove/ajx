@@ -338,6 +338,11 @@ auth = "k"
             said = self.command("doctor", str(self.trial), OPENAI_API_KEY=key)
             self.assertIn(line, said)
             self.assertNotIn(self.key, said)
+        self.trial.write_text(self.trial.read_text().partition("[[preflight]]")[0].replace("cat dev.log", f"cat '{self.root}/app.log'"))
+        said = self.ajx("prepare,execute,verify", OPENAI_API_KEY=self.new)   # an attempt of the same name
+        text = (self.run_dir / "verify.json").read_text()
+        self.assertIn("not kept: an earlier run", text)
+        self.assertNotIn(self.key, said + text)
 
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()

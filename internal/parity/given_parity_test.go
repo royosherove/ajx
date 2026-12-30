@@ -308,6 +308,13 @@ auth = "k"
 				harm(out)
 				said := call(then, today, "doctor", "trial.toml")
 				ran := call(then, today, "run", "trial.toml", "--runs", "s-r2", "--stages", stages)
+				if cleanup == "false" { // an attempt of the same name
+					ran += call(then, today, "run", "trial.toml", "--runs", "s-r1", "--stages", stages)
+					data, _ := os.ReadFile(filepath.Join(out, "runs", "s-r1", "verify.json"))
+					if ran += string(data); !strings.Contains(string(data), "not kept: an earlier run") {
+						t.Errorf("%s, %s then %s: %s", form, first, then, data)
+					}
+				}
 				checks, _ := readJSON(filepath.Join(out, "runs", "s-r2", "verify.json"))["checks"].([]any)
 				if len(checks) != 1 {
 					t.Fatalf("%s, %s then %s: no checks\n%s\n%s", form, first, then, said, ran)

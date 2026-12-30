@@ -56,6 +56,9 @@ func TestAChangeWhileTheWorkerWorksIsKnown(t *testing.T) {
 				if want := tc.change != nil; killed != want || StreamChanged(raw, nil) != want || StreamChanged(raw, noted) != want {
 					t.Error("known while it works", killed, ", after the end", StreamChanged(raw, nil), StreamChanged(raw, noted), ReadMap(StreamNote(raw)))
 				}
+				if sum, _ := Streams.Load(raw); (sum != Sha256Bytes(data)) != (tc.change != nil) { // for the state, when the folder is gone too
+					t.Error("not the digest of what ajx printed", sum)
+				}
 				if tc.change == nil { // a kill can come between the line and its note
 					if err := os.WriteFile(raw, append(data, `{"at": "2026`...), 0o644); err != nil || StreamChanged(raw, nil) {
 						t.Error("a last line without its note counts as changed", err)

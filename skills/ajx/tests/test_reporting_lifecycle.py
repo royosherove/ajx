@@ -114,6 +114,27 @@ harness = "fake"
             self.assertEqual(failure["category"], "session_unavailable")
             self.assertIn(runner.taken_out.STREAM_WAS_CHANGED, failure["message"])
 
+    def test_a_change_while_the_journey_is_told_is_said(self):
+        for change in (False, True):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                run, said = self.make_run(tmp), []
+                run.log, run.harness.can_resume, raw = said.append, True, run.run_dir / "execute.raw.jsonl"
+                raw.write_text("all of it")
+                run.state.update(execute={"session_id": "synthetic-session"}, pages={raw.name: runner.kept_reports.page_sums(raw)})
+                run.mark("execute", "done")
+                write_json(run.run_dir / "telemetry.execute.json", {})
+                (run.run_dir / "digest.md").write_text("Synthetic evidence.")
+
+                def told(*_):
+                    if change:
+                        raw.write_text("a part")
+                    (run.run_dir / "narrate.raw.jsonl").write_text("")
+                    return {"exit_code": 0}
+                with mock.patch.object(run.harness, "narrate", told), mock.patch.object(run.harness, "normalize", return_value={"final_text": "# Journey: synthetic"}), \
+                     mock.patch.object(runner.reporter, "reconstruct", return_value={"text": "# Journey: synthetic", "proc": {"exit_code": 0}}):
+                    run.stage_narrate()
+                self.assertEqual(any("changed while the agent told its journey" in line and "narrate.raw.jsonl, telemetry.narrate.json can have" in line for line in said), change, said)
+
     def test_what_normalize_did_not_make_anew_is_named(self):
         # hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid
         for there in ((), ("journey.md", "report.html")):
