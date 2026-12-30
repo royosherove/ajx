@@ -575,7 +575,7 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
 	for _, r := range reasons { // else only the result files have it
-		if r["code"] == "project_folder_changed" {
+		if r["code"] == "project_folder_changed" || r["code"] == "earlier_attempt" {
 			s.o.Say("ci: " + util.S(r["message"]))
 		}
 	}
@@ -1006,6 +1006,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 	}
 	for _, part := range runner.GoneReports(s.paths.out) {
 		reasons = append(reasons, reason("reports_gone", SevInconclusive, runner.ProjectLine(part), nil))
+	}
+	for _, part := range runner.ApartParts(s.paths.out) {
+		reasons = append(reasons, reason("earlier_attempt", SevWarning, runner.ProjectLine(part), nil))
 	}
 	for _, line := range runner.ProjectLines(nil, ids, looks, false) {
 		reasons = append(reasons, reason("project_folder_changed", SevWarning, line, nil))

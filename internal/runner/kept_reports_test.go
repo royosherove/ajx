@@ -104,7 +104,7 @@ func TestWhatAjxWroteLastHoldsUntilTheEnd(t *testing.T) {
 	run("[a-r2] stage archive: done", "rm -rf "+out+"/runs")
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && grep -A3 '\"archive\"' " + out + "/runs/a-r2/state.json | grep -q done")
 
-	r, _ := spec.ReportsOf(out, func(line string) { said += line })
+	r := spec.ReportsOf(out, func(line string) { said += line })
 	r.Begin()
 	if r.Look(); r.Again {
 		t.Fatal("nothing came")
@@ -166,13 +166,10 @@ func TestASecretTakenOutOfAReportStaysOut(t *testing.T) {
 			_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
 		}
 		if how == "killed" {
-			r, _ := spec.ReportsOf(out, func(string) {})
+			r := spec.ReportsOf(out, func(string) {})
 			r.Begin() // an ajx that is killed now
-			if said := k.gone(out); strings.Contains(said, "still has a copy") {
-				t.Fatal(said)
-			}
 			k.sh(clean)
-			if said := k.gone(out); strings.Count(said, "a-r1: ajx still has a copy of these reports in `") != 1 {
+			if said := k.gone(out); said != "" {
 				t.Fatal(said)
 			}
 		} else {
@@ -227,7 +224,7 @@ func TestAnotherVerdictInThePlaceOfAFinishedAttempt(t *testing.T) {
 		}
 		k.sh("! grep -q 'Verified success' " + out + "/runs/a-r1/report.html && ls " + out + "/replaced/a-r1-*/" + map[bool]string{true: "state.json", false: file}[how == "all, newer"] + " && ! grep -q '\"2098-' " + out + "/*.json && test ! -e state/ajx/kept/*/reports")
 		k.sh("rm " + out + "/runs/a-r1/run.json; rm -r " + out + "/replaced; echo mine > " + out + "/runs/a-r1/verify.json") // ajx has ended: that is the person's own act
-		r, _ := spec.ReportsOf(out, func(line string) { t.Error(line) })
+		r := spec.ReportsOf(out, func(line string) { t.Error(line) })
 		r.End()
 	}
 }
@@ -326,7 +323,7 @@ func TestWordsInAPageWithoutAMarkStayWhenAjxWritesItAgain(t *testing.T) {
 	}
 }
 
-// Fault SC16-2: a stop left a cleanup owed, `git checkout .` put older reports there, and nothing named it any more.
+// Fault SC16-2 and hunt 17: ajx has ended and a cleanup is owed. What stands in the folder counts, and the cleanup is named from the copy apart.
 func TestAnOwedCleanupIsKnownAfterAStopAndGit(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"
@@ -335,33 +332,28 @@ func TestAnOwedCleanupIsKnownAfterAStopAndGit(t *testing.T) {
 	state := util.ReadMap(out + "/runs/a-r1/state.json")
 	util.Map(util.Map(state["stages"])["teardown"])["status"] = "interrupted"
 	_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
-	ends := func() {
-		r, _ := spec.ReportsOf(out, func(string) {})
-		r.Owed = func(id string) bool { return id == "a-r1" }
+	ends := func(owed bool) {
+		r := spec.ReportsOf(out, func(string) {})
+		r.Owed = func(id string) bool { return owed && id == "a-r1" }
 		r.Begin()
 		r.End() // a stop: ajx itself ended
 	}
-	ends()
-	k.sh("rm -r " + out + "/runs/a-r1; cp -r old/runs/a-r1 " + out + "/runs/; test ! -e state/ajx/kept/*/reports/runs/a-r2")
-	if now := StateOf(out, "a-r1"); !strings.Contains(now, "/reports/runs/a-r1/") {
-		t.Fatal(now) // what status shows, and what says that the cleanup is owed
+	ends(true)
+	ends(true) // one copy of an attempt, not two
+	k.sh("test $(ls -d state/ajx/kept/*/apart/*/runs/* | wc -l) = 1 && test ! -e state/ajx/kept/*/reports")
+	if parts := ApartParts(out); len(parts) != 0 {
+		t.Fatal(parts) // the folder tells it itself
 	}
-	_, _ = spec.ReportsOf(out, func(string) {})
-	k.sh("grep -q interrupted " + out + "/runs/a-r1/state.json && rm -r " + out + "/runs/a-r1")
-	if left := spec.ReportsLeft(out); len(left) != 1 {
-		t.Fatal(left)
+	for _, does := range []string{"rm -r " + out + "/runs/a-r1; cp -r old/runs/a-r1 " + out + "/runs/", "rm -r " + out + "/runs/a-r1"} {
+		k.sh(does)
+		if parts := ApartParts(out); len(parts) != 1 || Question(out, false) != nil || strings.Contains(StateOf(out, "a-r1"), "/kept/") {
+			t.Fatal(parts)
+		}
 	}
-	_, _ = spec.ReportsOf(out, func(string) {})
-	util.Map(util.Map(state["stages"])["teardown"])["status"], state["teardown"] = "done", M{"status": "failed"} // it ran to its end and failed: who deletes it now begins anew
-	_ = util.WriteJSON(out+"/runs/a-r1/state.json", state)
-	ends()
-	k.sh("rm -r " + out + "/runs/a-r1")
-	r, back := spec.ReportsOf(out, func(string) {})
-	if len(back)+len(spec.ReportsLeft(out)) != 0 {
-		t.Fatal(back)
-	}
-	r.Begin()
-	k.sh("test ! -e " + out + "/runs/a-r1 && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+	ends(false) // of what is in the folder nothing is owed; the copy apart stays
+	k.sh("test -e state/ajx/kept/*/apart/*/runs/a-r1/state.json && test ! -e " + out + "/runs/a-r1")
+	spec.DropApart(util.S(state["run_token"]))
+	k.sh("test ! -e state/ajx/kept/*/apart")
 }
 
 // What a person does in the reports between two runs is meant so, whatever ajx still has: after a kill, and while a cleanup is owed.
@@ -376,7 +368,7 @@ func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
 		_ = util.WriteJSON(at+"/state.json", state)
 		k.sh("cp -r " + at + " old && sed -i.b 's/exit=0/exit=9/; s/river1234/y/' old/digest.md && rm old/*.b")
 		next := func() *spec.Reports {
-			r, _ := spec.ReportsOf(out, func(line string) { k.said = append(k.said, line) })
+			r := spec.ReportsOf(out, func(line string) { k.said = append(k.said, line) })
 			r.Owed = func(id string) bool { return id == "a-r1" }
 			r.Begin()
 			return r
@@ -391,8 +383,8 @@ func TestWhatAPersonDidSinceIsMeantSo(t *testing.T) {
 		k.sh("rm " + at + "/mine.txt " + at + "/digest.md; cp old/digest.md " + at + "/; ! grep -rl river1234 " + at + " || exit 1")
 		r.End()
 		k.sh("grep -q 'my words' " + out + "/replaced/a-r1-*/digest.md && grep -q mine " + at + "/mine.txt && rm -r " + at)
-		if _, back := spec.ReportsOf(out, func(string) {}); how == "owed" && len(back) != 0 { // its cleanup had run to its end
-			t.Fatal(back)
+		if err := Question(out, false); err != nil {
+			t.Fatal(err)
 		}
 		k.sh("! grep -rl river1234 " + out + " | grep -v /a-r2")
 		if n := strings.Count(strings.Join(k.said, "\n"), "NOTE "); n != 1 {
@@ -407,7 +399,7 @@ func TestAPageOfAnAttemptThatIsNotArchivedIsThePersonsToo(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	k.run(k.trial("echo river1234", 2), false, "prepare", "execute", "verify", "teardown", "normalize", "render")
 	var said []string
-	r, _ := spec.ReportsOf(out, func(line string) { said = append(said, line) })
+	r := spec.ReportsOf(out, func(line string) { said = append(said, line) })
 	r.Begin()
 	at := out + "/runs/a-r1"
 	said = nil
@@ -434,17 +426,6 @@ func TestAnAttemptThatComesInWhileOthersWorkDoesNotCount(t *testing.T) {
 	}
 	k.sh("test -e " + out + "/runs/a-r1/state.json && test -e " + out + "/runs/a-r2/state.json && test ! -e " + out + "/runs/a-r3 && ls " + out + "/replaced/a-r3-*/state.json")
 	if strings.Count(said, "NOTE a-r3 came into the output folder while ajx worked") != 1 || strings.Contains(said, "NOTE other") {
-		t.Fatal(said)
-	}
-	r, _ := spec.ReportsOf(out, log)
-	r.Begin()                                // an ajx that is killed now
-	k.sh("cp -r old/a-r4 " + out + "/runs/") // it can have been finished elsewhere, and is paid for
-	r, _ = spec.ReportsOf(out, log)
-	r.Begin()
-	k.sh("cp -r old/a-r3 " + out + "/runs/a-r3-mine") // a copy that the person makes is not in the plan
-	r.End()
-	k.sh("test -e " + out + "/runs/a-r4/state.json && test -e " + out + "/runs/a-r3-mine")
-	if strings.Count(said, "NOTE a-r4 came into the output folder after an ajx began there that was killed") != 1 {
 		t.Fatal(said)
 	}
 }
@@ -534,11 +515,11 @@ func TestOtherReportsInThePlaceOfAnAttemptThatAKillCut(t *testing.T) {
 	k.run(path, false, withArchive...)
 	k.sh("sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/a-r1/state.json; mv " + out + "/runs old")
 	k.run(path, false, "prepare", "execute")
-	r, _ := spec.ReportsOf(out, func(string) {})
+	r := spec.ReportsOf(out, func(string) {})
 	r.Begin()
 	spec.KeptFor(out).Finish()
 	k.sh("tar -C old -cf - . | tar -C " + out + "/runs -xUf - ; echo made-up > " + out + "/runs/a-r1/auth.json")
-	k.said = nil
+	k.said = []string{k.putsBack(out)}
 	k.run(path, false, withArchive[2:]...)
 	k.sh("grep -c x starts | grep -x 2 && ! grep -q 2009- " + out + "/runs/a-r1/state.json && grep -q 2009- " + out + "/replaced/a-r1-*/state.json && test ! -e " + out + "/replaced/a-r1-*/auth.json")
 	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE other files stood in the place of those of a-r1") != 1 || strings.Contains(said, "were gone") {
@@ -573,30 +554,34 @@ func TestReportsThatAKilledRunStillHas(t *testing.T) {
 	path := k.trial("true", 1)
 	k.run(path, false, withArchive...)
 	kill := func(then string) {
-		r, _ := spec.ReportsOf(out, func(string) {})
+		r := spec.ReportsOf(out, func(string) {})
 		r.Begin()
 		spec.KeptFor(out).Finish()
 		k.sh(then)
 	}
 	kill("true")
-	SeesReports(out) // nothing is missing
-	k.sh("test ! -e state/ajx/kept/*/reports")
+	if err := Question(out, false); err != nil { // nothing is missing
+		t.Fatal(err)
+	}
 	kill("mkdir else; rm -rf " + out + "/runs/a-r1; ln -s ../../../../../else " + out + "/runs/a-r1")
-	SeesReports(out)
-	says := "a-r1: reports of it are gone from `" + out + "`. ajx still has them in `" + spec.KeptFor(out).Reports() + "/runs/a-r1`"
+	says := "a-r1: of its reports are gone from `" + out + "`: "
 	if said := k.gone(out); !strings.HasPrefix(said, says) {
 		t.Fatal(said)
 	}
-	if _, back := spec.ReportsOf(out, func(string) {}); len(back) > 0 || k.sh("ls else") != "" { // no link is followed
-		t.Fatal(back)
+	if _, err := PutBackReports(spec.KeptFor(out).Reports()); err == nil || k.sh("ls else") != "" { // no link is followed
+		t.Fatal("went through the link")
 	}
 	k.sh("rm " + out + "/runs/a-r1; mv trial/trial.toml aside")
-	if _, err := spec.Load(path, spec.LoadOpts{}); err == nil || !strings.Contains(err.Error(), "The reports of a-r1 are gone from `"+out+"` too.") {
+	if _, err := spec.Load(path, spec.LoadOpts{}); err == nil || !strings.Contains(err.Error(), "trial file not found") {
 		t.Fatal(err)
 	}
 	k.sh("mv aside trial/trial.toml")
+	if _, err := RunMatrix(t.Context(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err == nil || !strings.HasPrefix(err.Error(), says) {
+		t.Fatal(err)
+	}
+	k.putsBack(out)
 	k.run(path, false, "render")
-	if said := strings.Join(k.said, "\n"); k.gone(out) != "" || strings.Count(said, "ajx did it now") != 1 || strings.Count(said, "stage execute: running") != 1 {
+	if said := strings.Join(k.said, "\n"); k.gone(out) != "" || strings.Count(said, "stage execute: running") != 1 {
 		t.Fatal(said, k.gone(out))
 	}
 	k.sh("test ! -e state/ajx/kept/*/reports")
@@ -616,14 +601,18 @@ func TestReportsThatCannotComeBackStayInTheStore(t *testing.T) {
 			}
 		}})
 		stop()
-		says := "a-r1: reports of it are gone from `" + out + "`. ajx still has them in `"
+		says := "a-r1: of its reports are gone from `" + out + "`: "
 		if util.Interrupted(err) != sig || !strings.HasPrefix(k.gone(out), says) || sig != strings.Contains(strings.Join(k.said, "\n"), says) || k.sh("cat "+out+"/runs/a-r1") != "mine\n" {
 			t.Fatal(sig, err, k.said, k.gone(out))
 		}
-		if _, err := RunMatrix(t.Context(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err == nil || !strings.Contains(err.Error(), "cannot put them back: something else stands in their place") {
+		if _, err := RunMatrix(t.Context(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err == nil || !strings.HasPrefix(err.Error(), says) {
 			t.Fatal(err)
 		}
+		if _, err := PutBackReports(spec.KeptFor(out).Reports()); err == nil {
+			t.Fatal("something stands in its place")
+		}
 		k.sh("rm " + out + "/runs/a-r1")
+		k.putsBack(out)
 		k.run(path, true, "render")
 		if k.sh("test -e " + out + "/runs/a-r1/verify.json"); k.gone(out) != "" {
 			t.Fatal(k.gone(out))
@@ -636,7 +625,7 @@ func TestTheOldCopyStaysUntilTheNewOneIsWhole(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"
 	k.run(k.trial("true", 2), false, "prepare", "execute", "verify", "teardown")
-	r, _ := spec.ReportsOf(out, func(string) {})
+	r := spec.ReportsOf(out, func(string) {})
 	r.Begin()
 	k.sh("rm -rf " + out + "/runs/a-r1 " + out + "/runs/a-r2/verify.json")
 	r.Keep("a-r1")
@@ -644,14 +633,14 @@ func TestTheOldCopyStaysUntilTheNewOneIsWhole(t *testing.T) {
 	if back, gone := r.End(); fmt.Sprint(back, gone) != "[a-r1 a-r2] map[]" {
 		t.Fatal(back, gone)
 	}
-	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && ls state/ajx/kept/*/reports/whole state/ajx/kept/*/reports/before 2>&1 | grep -c 'No such' | grep -qx 2")
+	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports")
 }
 
 func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"
 	k.run(k.trial("true", 2), false, withArchive...)
-	r, _ := spec.ReportsOf(out, func(string) {})
+	r := spec.ReportsOf(out, func(string) {})
 	for _, name := range []string{"extract.reporter/config", "host-environment"} { // a killed ajx left a copy of a sign-in there
 		k.sh("mkdir -p " + out + "/runs/a-r2/" + name + "; echo x > " + out + "/runs/a-r2/" + name + "/auth.json")
 	}
@@ -672,10 +661,11 @@ func TestAReportFileThatCannotComeBackIsTold(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	path := k.trial("[ -e n ] && { chmod -R u+w "+out+"/runs/a-r1; rm -rf "+out+"/runs/a-r1/verify.json "+out+"/runs/a-r1/workspace; echo mine > "+out+"/runs/a-r1/workspace; }; mkdir -p \"$OLDPWD/s\"; echo a > \"$OLDPWD/s/a\"; touch n", 2)
 	k.run(path, false, withArchive...)
-	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from `"+out+"`. ajx still has them in `") {
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: of its reports are gone from `"+out+"`: ") {
 		t.Fatal(said)
 	}
 	k.sh("rm " + out + "/runs/a-r1/workspace")
+	k.putsBack(out)
 	k.run(path, false, "render")
 	if k.sh("test -s " + out + "/runs/a-r1/verify.json && test -e " + out + "/runs/a-r1/workspace/s/a"); k.gone(out) != "" {
 		t.Fatal(k.gone(out))
@@ -844,13 +834,14 @@ func TestAnUnfinishedAttemptThatAKilledRunStillHas(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	path := k.trial("echo x >> starts", 1)
 	k.run(path, false, "prepare", "execute")
-	r, _ := spec.ReportsOf(out, func(string) {})
+	r := spec.ReportsOf(out, func(string) {})
 	r.Begin()
 	spec.KeptFor(out).Finish()
 	k.sh("rm -rf " + out + "/runs/a-r1")
-	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from") || !strings.Contains(StateOf(out, "a-r1"), "/reports/runs/a-r1/") {
-		t.Fatal(said, StateOf(out, "a-r1"))
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: of its reports are gone from") || strings.Contains(StateOf(out, "a-r1"), "/kept/") {
+		t.Fatal(said, StateOf(out, "a-r1")) // of an attempt that is not there nothing counts
 	}
+	k.putsBack(out)
 	k.run(path, false, withArchive[2:]...)
 	k.sh("grep -c x starts | grep -x 1 && test -e " + out + "/runs/a-r1/execute.raw.jsonl")
 	if k.gone(out) != "" {
@@ -892,43 +883,22 @@ func TestSecondNamesOfAnAttemptThatIsNotFinished(t *testing.T) {
 		t.Fatal(seen)
 	}
 	k.sh("test -s seen/matrix-plan.json && test -s seen/input-files.json && test -s seen/task-prompt.md && test -s seen/runs/a-r1/project-files && test ! -e " + out + "/runs/a-r1/project-files && test ! -e state/ajx/kept/*/reports")
-	r, _ := spec.ReportsOf(out, func(string) {})
+	r := spec.ReportsOf(out, func(string) {})
 	r.Begin()
 	spec.KeptFor(out).Finish()
-	SeesReports(out) // its archive stage is not done
-	k.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json && rm " + out + "/matrix-plan.json")
-	spec.ReportsOf(out, func(string) {})
+	k.sh("rm " + out + "/matrix-plan.json")
+	if err := Question(out, false); err == nil || !strings.HasPrefix(err.Error(), "matrix-plan.json: it is gone from") {
+		t.Fatal(err)
+	}
+	k.putsBack(out)
 	k.sh("test -s " + out + "/matrix-plan.json && test -e state/ajx/kept/*/reports")
 }
 
-func TestSecondNamesStayWhileAPlannedAttemptIsNotFinished(t *testing.T) {
-	k := newKeptTrial(t)
-	out := k.root + "/trial/ajx-reports/p/t"
-	k.run(k.trial("true", 2), false, withArchive...)
-	k.sh("rm -rf " + out + "/runs/a-r2") // as if ajx was killed before it began
-	r, _ := spec.ReportsOf(out, func(string) {})
-	r.Begin()
-	spec.KeptFor(out).Finish()
-	SeesReports(out)
-	k.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json")
-}
-
-func TestOnlyTheAttemptThatOwesACleanupKeepsItsSecondNames(t *testing.T) {
-	k := newKeptTrial(t)
-	out := k.root + "/trial/ajx-reports/p/t"
-	k.run(k.trial("true", 2), false, withArchive...)
-	kill := func() *spec.Reports {
-		r, _ := spec.ReportsOf(out, func(string) {})
-		r.Begin()
-		return r
+// putsBack is what a question names for who wants the reports back.
+func (k *keptTrial) putsBack(out string) string {
+	said, err := PutBackReports(spec.KeptFor(out).Reports())
+	if err != nil || said == "" {
+		k.t.Fatal(said, err)
 	}
-	kill() // an ajx that is killed now
-	r := kill()
-	r.Owed = func(id string) bool { return id == "a-r2" }
-	r.End()
-	k.sh("test -e state/ajx/kept/*/reports/runs/a-r2/state.json && test ! -e state/ajx/kept/*/reports/runs/a-r1")
-	r = kill()
-	r.Owed = func(string) bool { return false } // it is done
-	r.End()
-	k.sh("test ! -e state/ajx/kept/*/reports")
+	return said
 }

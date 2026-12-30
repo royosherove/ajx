@@ -101,6 +101,9 @@ func resultsDoc(path string) (int, util.M, error) {
 		return code, nil, err
 	}
 	out := util.S(status["output_dir"])
+	if err := runner.Question(out, false); err != nil {
+		return 2, nil, err
+	}
 	notConfirmed := []any{}
 	for _, line := range util.Strings(status["cleanup_not_confirmed"]) {
 		notConfirmed = append(notConfirmed, cut(line, resultsLeftMax))

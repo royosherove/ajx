@@ -62,6 +62,9 @@ func madeIn(runDir string, state, sp M) string {
 func locate(runDir string, state, sp M) (from string, copied bool) {
 	here := resolvePath(runDir)
 	place := util.Map(state["place"])
+	if strings.HasPrefix(here, spec.KeptHome()+"/") {
+		return "", false // ajx's own copy, not one that a person made
+	}
 	if from = util.S(place["run_dir"]); from == "" {
 		from = madeIn(runDir, state, sp)
 	}

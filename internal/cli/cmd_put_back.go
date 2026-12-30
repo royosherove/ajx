@@ -1,9 +1,15 @@
 package cli
 
-import "github.com/royosherove/ajx/internal/spec"
+import (
+	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
+)
 
 func cmdPutBack(ns *Namespace) (int, error) {
-	said, err := spec.PutBack(ns.Str("folder"))
+	said, err := runner.PutBackReports(ns.Str("folder"))
+	if said == "" && err == nil {
+		said, err = spec.PutBack(ns.Str("folder"))
+	}
 	if said == "" {
 		return 2, usageErr(ns, err.Error())
 	}

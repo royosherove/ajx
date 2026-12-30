@@ -40,7 +40,9 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
-	runner.OthersAside(out, log)
+	if err := runner.Question(out, false); err != nil {
+		return 2, err
+	}
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
 	runner.EndLostComparison(sp, log)
@@ -154,7 +156,9 @@ func cmdExport(ns *Namespace) (int, error) {
 			return failJ(fmt.Sprintf("export: --ask takes an ask id such as ASK-001, not %s", spec.Repr(ask)))
 		}
 	}
-	runner.OthersAside(out, func(m string) { fmt.Fprintln(Stderr, m) })
+	if err := runner.Question(out, false); err != nil {
+		return failJ(err.Error())
+	}
 	runsDir := filepath.Join(out, "runs")
 	runDir := filepath.Join(runsDir, id)
 	if !isDir(runDir) {
