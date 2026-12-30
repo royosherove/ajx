@@ -6219,11 +6219,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not dry_run:
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
-            project_files.looks_again(spec, out, log)
-            if kept_reports.another_trials(out):
-                reports.leaves(lambda name: True)
-            else:
+            another = kept_reports.another_trials(out)
+            if not another:
                 project_files.question(out, mine=True)
+            project_files.looks_again(spec, out, log)
+            if another:
+                reports.leaves(lambda name: True)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         def looks():
             return _refuse_recovery(spec, plan, stages, cleaned_by_hand, log) if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)

@@ -1773,7 +1773,7 @@ def _output(spec, out, runs):
     except specmod.SpecError as exc:
         kind, blocker = "question", str(exc)
     left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
-    if left and kind in (None, "complete"):
+    if left and kind in (None, "complete", "question"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
     lock = _foreign_lock(out)
     if lock and kind is None:

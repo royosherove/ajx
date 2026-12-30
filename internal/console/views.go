@@ -1058,7 +1058,7 @@ func outputView(sp M, out string, runs []M) M {
 	if leftCall != "" {
 		leftCall = strings.ToUpper(leftCall[:1]) + leftCall[1:]
 	}
-	if kind == nil || kind == "complete" {
+	if kind == nil || kind == "complete" || kind == "question" {
 		if leftWorker != "" {
 			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}

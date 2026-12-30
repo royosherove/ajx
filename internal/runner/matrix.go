@@ -758,11 +758,15 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
+		another := spec.AnotherTrials(out)
+		if !another {
+			if err := Question(out, true); err != nil {
+				return nil, err
+			}
+		}
 		looksAgain(sp, out, log)
-		if spec.AnotherTrials(out) {
+		if another {
 			reports.Leaves(func(string) bool { return true })
-		} else if err := Question(out, true); err != nil {
-			return nil, err
 		}
 	}
 	var checked *matrixInspection

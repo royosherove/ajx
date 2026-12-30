@@ -18,7 +18,7 @@ import (
 func copiesTrial(t *testing.T) string {
 	t.Helper()
 	dir := printedTrial(t, `echo x >> NOTES/starts; cp NOTES/good good; n=$(wc -l < NOTES/starts); [ $n -lt 2 ] || [ ! -e NOTES/slow ] || { echo $$ > HERE/worker.pid; exec sleep 300; }`,
-		"test -e good", "test ! -e NOTES/bad && rm NOTES/things/$AJX_RUN_TOKEN", "[[setup]]\nrun = 'mkdir -p NOTES/things && touch NOTES/things/$AJX_RUN_TOKEN'\n")
+		"test -e good", "[ ! -e NOTES/slowclean ] || { echo $$ > HERE/worker.pid; exec sleep 300; }; test ! -e NOTES/bad && rm NOTES/things/$AJX_RUN_TOKEN", "[[setup]]\nrun = 'mkdir -p NOTES/things && touch NOTES/things/$AJX_RUN_TOKEN'\n")
 	trial := strings.Replace(readFile(dir+"trial.toml"), `output_dir = "own"`, "output_dir = \"own\"\nrepetitions = 2", 1)
 	put(t, dir+"trial.toml", strings.ReplaceAll(trial, "NOTES/", notes(dir)))
 	put(t, notes(dir)+"good", "")
@@ -447,7 +447,7 @@ func TestParityAnAttemptWithoutItsStateHasACheapWayOut(t *testing.T) {
 // TestParityNoAnswerLosesACleanup: each command that the question prints is typed alone, on a scene of its own. The cleanup can be done after it.
 func TestParityNoAnswerLosesACleanup(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
-		for n, done := 0, false; !done; n++ {
+		for n, done := -2, false; !done; n++ {
 			dir := copiesTrial(t)
 			killedAtTheSecond(t, first, dir, runTrial...)
 			if err := os.RemoveAll(dir + "own"); err != nil {
@@ -458,15 +458,32 @@ func TestParityNoAnswerLosesACleanup(t *testing.T) {
 			if done = n == len(answers)-1; len(answers) < 3 || !strings.Contains(r.stdout+r.stderr, "Until then the cleanup waits") || things(dir) != 1 {
 				t.Fatal(answers, things(dir), r.stdout, r.stderr)
 			}
-			if n == 0 { // it does not end well there at first, and the person takes the other answer then
-				put(t, notes(dir)+"bad", "")
-				typed(t, other, dir, answers[n][1])
-				if err := os.Remove(notes(dir) + "bad"); err != nil {
+			if n < 0 { // the cleanup does not end well there at first, and the person takes the other answer then
+				how, cleanup := map[int]string{-2: "slowclean", -1: "bad"}[n], ""
+				for _, answer := range answers {
+					if strings.Contains(answer[1], " --stages ") {
+						cleanup = answer[1]
+					}
+				}
+				put(t, notes(dir)+how, "")
+				if how == "bad" {
+					typed(t, other, dir, cleanup)
+				} else { // ajx is killed in it
+					_ = os.Remove(dir + "worker.pid")
+					words := strings.Fields(cleanup)
+					if left := killedCommand(t, dir, append(ajxArgv(other), words[1:]...)...); syscall.Kill(left, syscall.SIGKILL) != nil || !ended(left) {
+						t.Fatal("the cleanup runs on")
+					}
+				}
+				if err := os.Remove(notes(dir) + how); err != nil {
 					t.Fatal(err)
 				}
 				typed(t, other, dir, answers[len(answers)-1][1])
 				if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(r.stdout, "is a copy") {
 					t.Fatal(r.stdout)
+				}
+				if r := runCLI(t, first, dir, runTrial...); aCopy.MatchString(r.stdout + r.stderr) {
+					t.Fatal("it asks again", r.stdout, r.stderr)
 				}
 			} else {
 				typed(t, other, dir, answers[n][1])
@@ -484,10 +501,13 @@ func TestParityNoAnswerLosesACleanup(t *testing.T) {
 						typed(t, first, dir, strings.ReplaceAll(command[1], "<trial>", "trial.toml"))
 					}
 				}
+				if way := "ajx run <trial> --runs <attempt> --stages teardown,render"; strings.Contains(said, way) && strings.Contains(said, "CLEANUP NOT CONFIRMED a-r2") {
+					typed(t, first, dir, strings.NewReplacer("<trial>", "trial.toml", "<attempt>", "a-r2").Replace(way))
+				}
 				putBack(t, said)
 			}
 			if things(dir) != 0 {
-				t.Fatalf("%s: the cleanup is lost\n%s", answers[n][1], runCLI(t, first, dir, "status", "trial.toml").stdout)
+				t.Fatalf("%d of %v: the cleanup is lost\n%s", n, answers, runCLI(t, first, dir, "status", "trial.toml").stdout)
 			}
 		}
 	})
