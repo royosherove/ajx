@@ -76,7 +76,7 @@ var (
 	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
 	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
-	configures  = regexp.MustCompile("(?m)(?:^|[;&|({\"'`]|\\b(?:then|do|else|eval|exec|env|time|(?:ba|z)?sh|\\w+=\\S*)[ \\t])[ \\t]*[\"']?(?:[\\w./${}-]*/)?configure(?:[\\s\"';&|)]|$)") // not cat configure.log
+	configures  = regexp.MustCompile("(?m)(?:^|[;&|({\"'`]|!|\\b(?:if|then|do|else|eval|exec|env|time|nice|nohup|sudo|command|(?:ba|z)?sh(?:[ \\t]+-\\w+)*|\\w+=\\S*)[ \\t])[ \\t]*[\"']?(?:[\\w./${}-]*/)?configure(?:[\\s\"';&|)]|$)|config\\.status[ \\t]+--recheck|\\bgit[ \\t]+clean[ \\t]+-\\w*x") // not cat configure.log
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
@@ -333,8 +333,10 @@ type waysBack struct {
 	binary         map[string]string // of the files that name the person's folder, the binary ones, and what to remove in the workspace: see wayOut
 	counted        []string          // the data that coverage.py left
 	configured     map[string]bool   // the folders where autoconf's configure worked
-	healthy        [][3]string       // of those where nothing leads back for sure: the folder in the project, its place then, and the source
+	healthy        []configure       // of those where nothing leads back for sure
 }
+
+type configure struct{ rel, place, source, status, options, build string } // the folder in the project, its place then, and the rest as seen from there
 
 // look walks dir. The copy has what is behind a link as its own.
 func (b *waysBack) look(dir string) {
@@ -616,11 +618,24 @@ func (b *waysBack) build(dir, rel string) bool {
 				more = nil
 			}
 		}
-		if b.texts && tool.file == "config.status" && len(at) > 0 {
+		if b.texts && tool.file == "config.status" && (len(at) > 0 || strings.Contains(text, "CONFIG_FILES")) { // an autoconf of before 2006 does not write its place
 			b.configured[dir] = true
-			nested := slices.ContainsFunc(b.healthy, func(above [3]string) bool { return inside(filepath.Join("/", rel), filepath.Join("/", above[0])) }) // that one's configure sets it up too
-			if n < 0 && !part && !nested && b.persons(at[0], made) {
-				b.healthy = append(b.healthy, [3]string{rel, at[0], append(source, ".")[0]})
+			c := configure{rel, append(at, dir)[0], append(source, ".")[0], "./config.status", "", ""}
+			for _, root := range []string{b.fixture, filepath.Clean(b.typed)} {
+				if place, err := filepath.Rel(root, c.place); err == nil && inside(c.place, root) { // CONFIG_STATUS=auto/config.status
+					status, _ := filepath.Rel(c.place, filepath.Join(root, rel, tool.file))
+					c.rel, c.status = place, "./"+status
+				}
+			}
+			if strings.Contains(text, "--config ") {
+				c.options = " $(" + c.status + " --config)"
+			}
+			if isFile(filepath.Join(b.root, c.rel, "Makefile")) {
+				c.build = " && make"
+			}
+			nested := slices.ContainsFunc(b.healthy, func(above configure) bool { return inside(filepath.Join("/", c.rel), filepath.Join("/", above.rel)) }) // that one's configure sets it up too
+			if n < 0 && !part && !nested && b.persons(c.place, made) && (len(at) > 0 || strings.Contains(smallText(filepath.Join(dir, "Makefile")), dir)) {
+				b.healthy = append(b.healthy, c)
 			}
 		}
 		if n < 0 {
@@ -697,20 +712,24 @@ func (b *waysBack) sayConfigured() {
 		return
 	}
 	var files, places, runs []string
+	with := "with your own options"
 	for _, h := range b.healthy {
-		if h[0] != "." && b.cured(h[0]) {
+		if h.rel != "." && b.cured(h.rel) {
 			continue
 		}
-		run := `eval "` + h[2] + `/configure $(./config.status --config)" && make`
-		if h[0] != "." {
-			run = "(cd " + shellPath(h[0]) + " && " + run + ")"
+		run := `eval "` + h.source + `/configure` + h.options + `"` + h.build
+		if h.options == "" {
+			run, with = h.source+"/configure"+h.build, "once you add the options that `"+h.status+" --version` tells"
 		}
-		files, places, runs = append(files, filepath.Join(h[0], "config.status")), append(places, h[1]), append(runs, run)
+		if h.rel != "." {
+			run = "(cd " + shellPath(h.rel) + " && " + run + ")"
+		}
+		files, places, runs = append(files, filepath.Join(h.rel, h.status)), append(places, h.place), append(runs, run)
 	}
 	if len(files) > 0 {
 		b.found = append(b.found, StartingFile{File: files[0], Calm: true, Text: fmt.Sprintf("starting files: configure worked in %s (%s), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "+
-			"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = %s: it configures the copy with your own options. Or set task.fixture_dir to a clean copy of %s%s, and configure and build it in a [[setup]]",
-			strings.Join(places, ", "), someOf(files), tomlText(strings.Join(runs, " && ")), b.fixture, cloneOf(b.fixture))})
+			"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = %s: it configures the copy %s. Or set task.fixture_dir to a clean copy of %s%s, and configure and build it in a [[setup]]",
+			strings.Join(places, ", "), someOf(files), tomlText(strings.Join(runs, " && ")), with, b.fixture, cloneOf(b.fixture))})
 	}
 }
 

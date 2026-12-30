@@ -44,7 +44,7 @@ _STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|el
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
-CONFIGURES = re.compile(r"""(?:^|[;&|({"'`]|\b(?:then|do|else|eval|exec|env|time|(?:ba|z)?sh|\w+=\S*)[ \t])[ \t]*["']?(?:[\w./${}-]*/)?configure(?:[\s"';&|)]|$)""", re.M | re.A)   # not cat configure.log
+CONFIGURES = re.compile(r"""(?:^|[;&|({"'`]|!|\b(?:if|then|do|else|eval|exec|env|time|nice|nohup|sudo|command|(?:ba|z)?sh(?:[ \t]+-\w+)*|\w+=\S*)[ \t])[ \t]*["']?(?:[\w./${}-]*/)?configure(?:[\s"';&|)]|$)|config\.status[ \t]+--recheck|\bgit[ \t]+clean[ \t]+-\w*x""", re.M | re.A)   # not cat configure.log
 PATH_NAME = re.compile(r"""^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$""", re.M | re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
 # What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
@@ -284,7 +284,7 @@ class _WaysBack:
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.configured = set()   # the folders where autoconf's configure worked
-        self.healthy = []         # of those where nothing leads back for sure: the folder in the project, its place then, and the source
+        self.healthy = []         # of those where nothing leads back for sure: the folder in the project, its place then, and the rest as seen from there
         self.spec = spec
         self.early = _first_commands(spec) if spec else []
         # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
@@ -440,11 +440,17 @@ class _WaysBack:
             place = next((p for p in more + source + (at if file != "config.status" else []) if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
             if not place and file == "config.status" and at and (place := self.used_in_flags(folder, text, at[0], made)):
                 more = []
-            if self.texts and file == "config.status" and at:
+            if self.texts and file == "config.status" and (at or "CONFIG_FILES" in text):   # an autoconf of before 2006 does not write its place
                 self.configured.add(folder)
-                nested = any(_inside(f"/{rel}", os.path.normpath(f"/{above[0]}")) for above in self.healthy)   # that one's configure sets it up too
-                if not place and not part and not nested and self.persons(at[0], made):
-                    self.healthy.append((rel, at[0], (*source, ".")[0]))
+                worked, there, status = (*at, os.path.normpath(folder))[0], rel, "./config.status"
+                for root in (self.fixture, self.typed):
+                    if _inside(worked, root):   # CONFIG_STATUS=auto/config.status
+                        there, status = os.path.relpath(worked, root), "./" + os.path.relpath(f"{root}/{rel}/{file}", worked)
+                options = f" $({status} --config)" if "--config " in text else ""
+                build = " && make" if os.path.isfile(f"{self.root}/{there}/Makefile") else ""
+                nested = any(_inside(os.path.normpath(f"/{there}"), os.path.normpath(f"/{above[0]}")) for above in self.healthy)   # that one's configure sets it up too
+                if not place and not part and not nested and self.persons(worked, made) and (at or os.path.normpath(folder) in small_text(f"{folder}/Makefile")):
+                    self.healthy.append((there, worked, (*source, ".")[0], status, options, build))
             if not place:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
@@ -484,13 +490,15 @@ class _WaysBack:
         healthy = [h for h in self.healthy if h[0] == "." or not self.cured(h[0])]
         if not healthy or wrapped or CONFIGURES.search(re.sub(r"(?m)^[ \t]*#.*$", "", texts)):
             return
-        files, runs = [os.path.normpath(f"{rel}/config.status") for rel, _, _ in healthy], []
-        for rel, _, source in healthy:
-            run = f'eval "{source}/configure $(./config.status --config)" && make'
+        files, runs, how = [os.path.normpath(f"{h[0]}/{h[3]}") for h in healthy], [], "with your own options"
+        for rel, _, source, status, options, build in healthy:
+            run = f'eval "{source}/configure{options}"{build}'
+            if not options:
+                run, how = f"{source}/configure{build}", f"once you add the options that `{status} --version` tells"
             runs.append(run if rel == "." else f"(cd {_shell_path(rel)} && {run})")
         self.found.append(StartingFile(files[0], (
-            f"starting files: configure worked in {', '.join(place for _, place, _ in healthy)} ({_some_of(files)}), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "
-            f"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = {json.dumps(' && '.join(runs), ensure_ascii=False)}: it configures the copy with your own options. "
+            f"starting files: configure worked in {', '.join(place for _, place, *_ in healthy)} ({_some_of(files)}), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "
+            f"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = {json.dumps(' && '.join(runs), ensure_ascii=False)}: it configures the copy {how}. "
             f"Or set task.fixture_dir to a clean copy of {self.fixture}{_clone_of(self.fixture)}, and configure and build it in a [[setup]]"), calm=True))
 
     def pnp(self, folder, rel):
