@@ -47,15 +47,21 @@ func (e *ForeignError) Error() string {
 		strings.Join(e.Paths, ", "), it, it)
 }
 
+// A person's note can stand anywhere in these two, and an editor or a formatter can have changed their line ends and blanks.
 func ownIndex(data []byte) bool {
-	s := string(data)
-	return strings.HasPrefix(s, "<!doctype html>\n<html lang=\"en\">") &&
-		strings.Contains(s, `<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>`)
+	return strings.Contains(strings.Join(strings.Fields(string(data)), ""), `<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>`)
 }
 
 func ownMatrixMD(data []byte) bool {
-	s := string(data)
-	return strings.HasPrefix(s, "# AJX matrix: ") && strings.Contains(s, "\n\nTask prompt sha256 `")
+	return strings.Contains(string(data), "Task prompt sha256 `") && (strings.Contains(string(data), "# AJX matrix: ") || util.Marked(data))
+}
+
+// foreignPage: as Foreign, but a link to such a page is not foreign. WritePage moves the link itself aside, and writes nothing through it.
+func foreignPage(path string, own func([]byte) bool) bool {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		path = spec.Resolve(path)
+	}
+	return Foreign(path, own)
 }
 
 func jsonMap(data []byte) M {
@@ -130,10 +136,13 @@ func foreignPages(out string) []string {
 	for _, f := range []struct {
 		name string
 		own  func([]byte) bool
-	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}, {"matrix.json", ownMatrixJSON}} {
-		if path := filepath.Join(out, f.name); Foreign(path, f.own) {
+	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}} {
+		if path := filepath.Join(out, f.name); foreignPage(path, f.own) {
 			found = append(found, path)
 		}
+	}
+	if path := filepath.Join(out, "matrix.json"); Foreign(path, ownMatrixJSON) {
+		found = append(found, path)
 	}
 	return found
 }

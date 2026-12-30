@@ -21,7 +21,7 @@ from . import __version__, envcheck, evidence, given, inputfiles, kept_reports, 
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, edited_page, keep_page, page_marked, write_json,
+from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, edited_page, keep_page, marked, page_marked, write_json,
                    write_page, write_text)
 
 page = report_ui.page
@@ -801,14 +801,17 @@ def as_on_disk(run_dir, changed):
     run = records[0]
     if (run.get("changed_since_this_run") or "") != changed:
         said += ". They do not say what changed in the trial since"
-    shown = run.get("task_outcome_verified")
+    shown, other = run.get("task_outcome_verified"), False
+    if shown is None or not all(os.path.lexists(run_dir / name) for name in ("report.html", "pretty-journey.html", "asks.md")):
+        return said   # a page that is missing is named by the export itself
     with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
-        _refresh_verdict(*records)
+        other = _refresh_verdict(*records)
     if run.get("task_outcome_verified") != shown:
+        again = specmod.name_output_of(run_dir.parent.parent, f"`ajx run <trial> --runs {run_dir.name} --stages render --no-synthesis`")
         raise RefreshError(f"the pages in {run_dir} show an older verdict ({shown}), and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
-                           f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. `ajx report` with the "
-                           "trial makes them anew and keeps yours beside them. Look at the new ones, then export")
-    return said
+                           f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. {again} makes "
+                           "those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export")
+    return said + (". The checks have other results now than these pages can show" if other else "")
 
 
 class RefreshError(Exception):
@@ -1003,12 +1006,17 @@ def _json_map(data):
 
 
 def _own_index(data):
-    return (data.startswith(b'<!doctype html>\n<html lang="en">')
-            and b'<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>' in data)
+    """A person's note can stand anywhere in this and the next one, and an editor or a formatter can have changed their line ends and blanks."""
+    return b'<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>' in b"".join(data.split())
 
 
 def _own_matrix_md(data):
-    return data.startswith(b"# AJX matrix: ") and b"\n\nTask prompt sha256 `" in data
+    return b"Task prompt sha256 `" in data and (b"# AJX matrix: " in data or marked(data))
+
+
+def _foreign_page(path, own):
+    """As _foreign, but a link to such a page is not foreign. write_page moves the link itself aside, and writes nothing through it."""
+    return _foreign(path.resolve() if path.is_file() else path, own)
 
 
 def _own_matrix_json(data):
@@ -1061,9 +1069,9 @@ def _foreign_reports(out):
 
 
 def _foreign_pages(out):
-    return [out / name for name, own in (("index.html", _own_index), ("matrix.md", _own_matrix_md),
-                                         ("matrix.json", _own_matrix_json))
-            if _foreign(out / name, own)]
+    return [out / name for name, own, foreign in (("index.html", _own_index, _foreign_page), ("matrix.md", _own_matrix_md, _foreign_page),
+                                                  ("matrix.json", _own_matrix_json, _foreign))
+            if foreign(out / name, own)]
 
 
 def foreign_files(out, prompt_sha):

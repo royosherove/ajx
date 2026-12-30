@@ -305,15 +305,19 @@ def edited_page(path):
 def page_marked(path):
     """The page has a mark of ajx, right or not."""
     try:
-        return bool(_PAGE_MARK.search(Path(path).read_bytes().decode("utf-8", "replace")))
+        return marked(Path(path).read_bytes())
     except OSError:
         return False
+
+
+def marked(data):
+    return bool(_PAGE_MARK.search(data.decode("utf-8", "replace")))
 
 
 _DATA = "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
 _MADE_FROM = {**dict.fromkeys(("digest.md", "digest.narrator.md"), "execute.raw.jsonl and verify.json"),
               **dict.fromkeys(("journey.md", "narrate.prompt.md", "extract.prompt.md"), "digest.md, digest.narrator.md and journey.md"),
-              **dict.fromkeys(("matrix.md", "index.html"), "the files in runs/")}
+              **dict.fromkeys(("matrix.md", "index.html"), "the files in runs/"), **dict.fromkeys(("README.md", "task-prompt.md"), "")}   # the last two: of the example
 
 
 def keep_page(path, why):
@@ -328,8 +332,9 @@ def keep_page(path, why):
     except OSError as exc:
         raise OSError(f"{path} {why}. It was not replaced, because that version could not be kept: {exc}") from exc
     try:
-        print(f"{path} {why}. That version is kept as {kept.name}. The new page is made from {_MADE_FROM.get(path.name, _DATA)}: what you took "
-              "out of the old one can be in it again. Clean those first, then type this again", file=sys.stderr or io.StringIO())
+        source = _MADE_FROM.get(path.name, _DATA)
+        print(f"{path} {why}. That version is kept as {kept.name}" + (f". The new page is made from {source}: what you took out of the old one can "
+              "be in it again. Clean those first, then type this again" if source else ""), file=sys.stderr or io.StringIO())
     except OSError:
         pass  # nobody reads the notes; the kept file is there all the same
 

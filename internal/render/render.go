@@ -1458,7 +1458,10 @@ func RefreshOutcome(runDir string) (err error) {
 // they are. "": none. With another verdict on them than the checks have now they cannot be handed on: that is the error.
 func AsOnDisk(runDir, changed string) (string, error) {
 	var names []string
+	missing := false // then the export says so itself
 	for _, name := range []string{"report.html", "pretty-journey.html", "asks.md"} {
+		_, err := os.Lstat(filepath.Join(runDir, name))
+		missing = missing || err != nil
 		if edited, _ := util.EditedPage(filepath.Join(runDir, name)); edited || !util.PageMarked(filepath.Join(runDir, name)) {
 			names = append(names, name)
 		}
@@ -1473,11 +1476,14 @@ func AsOnDisk(runDir, changed string) (string, error) {
 		said += ". They do not say what changed in the trial since"
 	}
 	shown := run["task_outcome_verified"]
-	if refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && !pyfmt.Equal(run["task_outcome_verified"], shown) {
-		return "", fmt.Errorf("the pages in %s show an older verdict (%s), and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
-			"what you took out could be in them again. `ajx report` with the trial makes them anew and keeps yours beside them. Look at the new ones, then export", runDir, pyfmt.Str(shown), pyfmt.Str(run["task_outcome_verified"]), why)
+	if missing || shown == nil || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
+		return said, nil
+	} else if pyfmt.Equal(run["task_outcome_verified"], shown) {
+		return said + ". The checks have other results now than these pages can show", nil
 	}
-	return said, nil
+	return "", fmt.Errorf("the pages in %s show an older verdict (%s), and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
+		"what you took out could be in them again. %s makes those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export", runDir, pyfmt.Str(shown), pyfmt.Str(run["task_outcome_verified"]), why,
+		spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), "`ajx run <trial> --runs "+filepath.Base(runDir)+" --stages render --no-synthesis`"))
 }
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run

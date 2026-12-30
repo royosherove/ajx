@@ -64,7 +64,7 @@ refused with exit code 2 before a run writes anything; `ajx ci --output` is held
 to the same rule. A run, a report and `ajx ci` also refuse to replace a file that
 AJX did not write, such as another tool's `index.html` or `junit.xml` in a shared
 `reports/` folder: name another folder or file, or move that file away. AJX knows
-its own files by their content. A new report replaces its pages; one that you
+its own files by their content, also when you, an editor or a formatter changed them. A new report replaces its pages; one that you
 changed, such as `asks.md` or `matrix.md` with your notes, is kept beside the new
 one as `asks.earlier.md` (the next one as `asks.earlier-2.md`), and standard error says so, with what the new page is made from: what you took out of the old one can be in the new one again
 ([how to take a secret out](artifacts.md#what-an-attempt-changed-in-your-own-folder)). So is a page of an older AJX
