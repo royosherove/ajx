@@ -191,10 +191,14 @@ func cmdExport(ns *Namespace) (int, error) {
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
 	}
-	if err := render.RefreshOutcome(runDir); err != nil {
+	asOnDisk, err := render.AsOnDisk(runDir, changed)
+	if err != nil {
 		return failJ("export: " + err.Error())
-	}
-	if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
+	} else if asOnDisk != "" {
+		// A page made anew can have again what the person took out of this one.
+	} else if err := render.RefreshOutcome(runDir); err != nil {
+		return failJ("export: " + err.Error())
+	} else if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
 		// The copy must say it too. Pages that cannot be written again are copied as they are: the line above said it.
 		_ = render.RunReport(runDir, changed)
 	}
@@ -206,6 +210,9 @@ func cmdExport(ns *Namespace) (int, error) {
 			return failJ("export: " + err.Error())
 		}
 		return failJ("export: " + err.Error())
+	}
+	if asOnDisk != "" {
+		summary["warnings"] = append([]any{asOnDisk}, util.List(summary["warnings"])...)
 	}
 	noteExport(out, sp, dest, util.Strings(summary["files"]))
 	counts := util.MapOr(summary["replacements"])
@@ -282,6 +289,10 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 	maskedLine := "masked by pattern: 0 values (this does not mean that the text holds no secret)"
 	if len(maskedParts) > 0 {
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
+	}
+	if edited, _ := util.EditedPage(filepath.Join(runDir, "asks.md")); edited {
+		fmt.Fprintf(Stderr, "asks.md in %s was changed, or an older ajx wrote it. %s is made from asks.json and telemetry.execute.json: what you took out of asks.md can be in it. "+
+			"Clean those first, then type this again\n", runDir, name)
 	}
 	fmt.Fprintln(Stderr, maskedLine)
 	fmt.Fprintln(Stderr, export.LeftLines(util.List(summary["could_be_secret"]), name))

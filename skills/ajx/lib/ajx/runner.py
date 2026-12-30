@@ -51,7 +51,7 @@ from . import kept, kept_reports, other_shell, project_files
 from . import agent_configuration, cargo_folder, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, given, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
+from . import check_truth, given, held_sign_in, known_values, leftout, leftover, payers, shellchecks, taken_out, util, worker_owner
 from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -2884,6 +2884,8 @@ class Run(held_sign_in.Holder):
                 self.log(f"[{self.run_id}] this attempt has no end of the worker, so its checks are not made. For a new "
                          "attempt raise repetitions, or use a new output_dir")
             raise
+        finally:
+            self.state.setdefault("pages", {})["execute.raw.jsonl"] = kept_reports.page_sums(self.run_dir / "execute.raw.jsonl")
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
                                  **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
@@ -4310,6 +4312,10 @@ class Run(held_sign_in.Holder):
         if self.status("execute") != "done":
             tel["limitations"].append(f"execute stage status {self.status('execute')}: evidence may be partial")
         write_json(self.run_dir / "telemetry.execute.json", tel)
+        if tel.get("left_out"):
+            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the report has only what stands there now, and {tel['left_out']} texts "
+                     "of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
+                     f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep these report files then: without that log ajx cannot make them again")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4374,7 +4380,17 @@ class Run(held_sign_in.Holder):
         failure = {"category": "resume_unsupported", "message": "the harness does not support session resumption"}
         if self.harness.can_resume:
             failure = {"category": "session_unavailable", "message": "the execution has no resumable session identifier"}
-        if self.harness.can_resume and (self.state.get("execute") or {}).get("session_id"):
+        resumes = self.harness.can_resume and (self.state.get("execute") or {}).get("session_id")
+        pages, taken = self.state.get("pages") or {}, ""
+        if resumes and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
+            taken = taken_out.STREAM_WAS_CHANGED
+        elif pages.get("digest.narrator.md") and kept_reports.why_kept(str(narrator_digest), pages):
+            taken = "digest.narrator.md was changed after ajx wrote it"
+        if resumes and taken:
+            resumes = None
+            failure["message"] = f"{taken}, and the agent's own session can still have what was taken out"
+            self.log(f"[{self.run_id}] the worker is not asked for its journey: {failure['message']}")
+        if resumes:
             failure = {"category": "resume_no_result", "message": "the resumed harness returned no narration result"}
             try:
                 given.add(self)

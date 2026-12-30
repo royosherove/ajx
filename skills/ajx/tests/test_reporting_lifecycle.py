@@ -67,6 +67,7 @@ harness = "fake"
                 run = self.make_run(tmp)
                 run.harness.can_resume = can_resume
                 run.state["execute"] = {"session_id": "synthetic-session"} if session else {}
+                run.state["pages"] = {"execute.raw.jsonl": runner.kept_reports.page_sums(run.run_dir / "none")}   # nothing was recorded, and nobody changed that
                 run.mark("execute", "done")
                 write_json(run.run_dir / "telemetry.execute.json", {})
                 (run.run_dir / "digest.md").write_text("Synthetic evidence.")
@@ -94,6 +95,24 @@ harness = "fake"
                 self.assertEqual(failure["category"], category)
                 if error:
                     self.assertEqual(failure["message"], f"{type(error).__name__}: {error}")
+
+    def test_the_worker_tells_nothing_when_its_output_was_changed(self):
+        # its session still has what a person took out of the recorded output: it is not asked, and the reporter gets the digest
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.make_run(tmp)
+            run.harness.can_resume = True
+            run.state.update(execute={"session_id": "synthetic-session"}, pages={"execute.raw.jsonl": runner.kept_reports.page_sums(run.run_dir / "none")})
+            run.mark("execute", "done")
+            write_json(run.run_dir / "telemetry.execute.json", {})
+            (run.run_dir / "digest.md").write_text("Synthetic evidence.")
+            (run.run_dir / "execute.raw.jsonl").write_text("changed")
+            with mock.patch.object(run.harness, "narrate") as asked, \
+                 mock.patch.object(runner.reporter, "reconstruct", return_value={"text": "# Journey: synthetic", "proc": {"exit_code": 0}}):
+                run.stage_narrate()
+            asked.assert_not_called()
+            failure = run.state["narration_failure"]
+            self.assertEqual(failure["category"], "session_unavailable")
+            self.assertIn(runner.taken_out.STREAM_WAS_CHANGED, failure["message"])
 
     def test_final_record_failure_does_not_prevent_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
