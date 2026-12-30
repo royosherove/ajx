@@ -19,10 +19,11 @@ The Go CLI adds:
 - `ajx ci`, a headless evaluation that decides `passed`, `failed` or
   `inconclusive` and writes `ci-result.json`, `junit.xml` and `ci-summary.md`;
 - `ajx version` and `ajx completion bash|zsh|fish`;
-- `ajx update`, with separate CLI and skill choices and a read-only update check;
-- a trial folder wherever a trial file is expected: `ajx validate trials/my-cli`,
-  `ajx run trials/my-cli` and `ajx status trials/my-cli` read its `trial.toml`,
-  as `ajx console` already does.
+- `ajx update`, with separate CLI and skill choices and a read-only update check.
+
+Both CLIs take a trial folder where a trial file is expected: `ajx validate trials/my-cli`,
+`ajx run trials/my-cli`, `ajx status trials/my-cli` and `ajx console trials/my-cli`
+read its `trial.toml`.
 
 ## Download and install
 
