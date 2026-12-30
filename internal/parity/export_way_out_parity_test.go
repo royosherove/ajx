@@ -48,6 +48,11 @@ func TestParityExportNamesAWayOutForOneAttempt(t *testing.T) {
 			if err := util.WriteJSON(at, verify); err != nil {
 				t.Fatal(err)
 			}
+			saved := filepath.Join(out, "task-prompt.md") // as a formatter leaves it: it stops nothing, and is kept
+			prompt, _ := os.ReadFile(saved)
+			if err := os.WriteFile(saved, append([]byte("\r\n"), prompt...), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			files := func() string { // all of the other attempt, and what each call printed
 				var all strings.Builder
 				other, _ := filepath.Glob(filepath.Join(out, "runs", "a-r2", "*"))
@@ -75,6 +80,11 @@ func TestParityExportNamesAWayOutForOneAttempt(t *testing.T) {
 			}
 			if page, _ := os.ReadFile(filepath.Join(base, "copy", "report.html")); strings.Contains(string(page), "Verified success") {
 				t.Fatal("the old verdict was handed on")
+			}
+			runCLI(t, impl, base, "run", trial, "--no-synthesis")
+			kept, _ := os.ReadFile(filepath.Join(out, "task-prompt.earlier.md"))
+			if now, _ := os.ReadFile(saved); string(now) != string(prompt) || string(kept) != "\r\n"+string(prompt) {
+				t.Fatalf("the saved prompt: %q, kept %q", now, kept)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/spec"
@@ -47,13 +48,17 @@ func (e *ForeignError) Error() string {
 		strings.Join(e.Paths, ", "), it, it)
 }
 
-// A person's note can stand anywhere in these two, and an editor or a formatter can have changed their line ends and blanks.
+// A person can have changed these two anywhere, and an editor or a formatter their line ends and blanks. ajx's mark tells (util.MarkPage);
+// a page of an older ajx has none, and is known by its own words.
 func ownIndex(data []byte) bool {
-	return strings.Contains(strings.Join(strings.Fields(string(data)), ""), `<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>`)
+	return util.Marked(data) || strings.Contains(strings.Join(strings.Fields(string(data)), ""), `<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>`)
 }
 
+var matrixLine = regexp.MustCompile("Taskpromptsha256`[0-9a-f]{16}…`;[0-9]+run\\(s\\)across")
+
 func ownMatrixMD(data []byte) bool {
-	return strings.Contains(string(data), "Task prompt sha256 `") && (strings.Contains(string(data), "# AJX matrix: ") || util.Marked(data))
+	text := strings.Join(strings.Fields(string(data)), "")
+	return util.Marked(data) || matrixLine.MatchString(text) && strings.Contains(text, "|Run|Harness|")
 }
 
 // foreignPage: as Foreign, but a link to such a page is not foreign. WritePage moves the link itself aside, and writes nothing through it.
@@ -149,7 +154,7 @@ func foreignPages(out string) []string {
 
 // ForeignFiles are the files in out that a run would replace and ajx did not
 // write. The saved copy of the task prompt has no mark of its own: it is
-// ajx's when the plan beside it records its hash; a file equal to the prompt
+// ajx's when the plan beside it records one, also when it was changed since: the run keeps that version; a file equal to the prompt
 // loses nothing either. A folder under that name has its own refusal.
 func ForeignFiles(out, promptSHA string) []string {
 	found := foreignReports(out)
@@ -168,8 +173,7 @@ func ForeignFiles(out, promptSHA string) []string {
 		return found
 	}
 	if Foreign(prompt, func(data []byte) bool {
-		sha := util.Sha256Bytes(data)
-		return sha == saved || sha == promptSHA
+		return saved != "" || util.Sha256Bytes(data) == promptSHA
 	}) {
 		found = append(found, prompt)
 	}

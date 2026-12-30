@@ -497,7 +497,7 @@ open to git as before. A file of your own that git tracks there, or a page such 
 `index.html`, opens nothing: git keeps what it tracks, and new attempts stay out.
 To commit one file more, use `git add -f`.
 
-Your own test tools do not read that `.gitignore`. `pytest`, `node --test`, `vitest`, `jest`, `mypy .`, `eslint .`, `tsc` or a formatter, started without
+Many of your own test tools do not read that `.gitignore`. `pytest`, `node --test`, `vitest`, `jest`, `mypy .`, `eslint .`, `tsc` or a formatter such as `prettier`, started without
 a path, can also take the files of the workspaces that AJX saved under the reports, and go red for them. Leave the report folder (`ajx-reports`) out in
 the tool's own settings, or set `output_dir` to a folder outside your project.
 

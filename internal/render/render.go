@@ -1476,8 +1476,10 @@ func AsOnDisk(runDir, changed string) (string, error) {
 		said += ". They do not say what changed in the trial since"
 	}
 	shown := run["task_outcome_verified"]
-	if missing || shown == nil || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
+	if missing || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && shown != nil || run["task_outcome_verified"] == nil {
 		return said, nil
+	} else if shown == nil {
+		why += "; run.json holds no verdict of them"
 	} else if pyfmt.Equal(run["task_outcome_verified"], shown) {
 		return said + ". The checks have other results now than these pages can show", nil
 	}

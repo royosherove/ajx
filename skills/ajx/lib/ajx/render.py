@@ -802,11 +802,12 @@ def as_on_disk(run_dir, changed):
     if (run.get("changed_since_this_run") or "") != changed:
         said += ". They do not say what changed in the trial since"
     shown, other = run.get("task_outcome_verified"), False
-    if shown is None or not all(os.path.lexists(run_dir / name) for name in ("report.html", "pretty-journey.html", "asks.md")):
+    if not all(os.path.lexists(run_dir / name) for name in ("report.html", "pretty-journey.html", "asks.md")):
         return said   # a page that is missing is named by the export itself
     with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
         other = _refresh_verdict(*records)
-    if run.get("task_outcome_verified") != shown:
+    if run.get("task_outcome_verified") not in (None, shown):
+        why = f"{why}{'' if shown else '; run.json holds no verdict of them'}"
         again = specmod.name_output_of(run_dir.parent.parent, f"`ajx run <trial> --runs {run_dir.name} --stages render --no-synthesis`")
         raise RefreshError(f"the pages in {run_dir} show an older verdict ({shown}), and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
                            f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. {again} makes "
@@ -1006,12 +1007,14 @@ def _json_map(data):
 
 
 def _own_index(data):
-    """A person's note can stand anywhere in this and the next one, and an editor or a formatter can have changed their line ends and blanks."""
-    return b'<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>' in b"".join(data.split())
+    """A person can have changed this and the next one anywhere, and an editor or a formatter their line ends and blanks. ajx's mark tells
+    (util.mark_page); a page of an older ajx has none, and is known by its own words."""
+    return marked(data) or b'<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>' in b"".join(data.split())
 
 
 def _own_matrix_md(data):
-    return b"Task prompt sha256 `" in data and (b"# AJX matrix: " in data or marked(data))
+    text = b"".join(data.split())
+    return marked(data) or bool(re.search("Taskpromptsha256`[0-9a-f]{16}…`;[0-9]+run\\(s\\)across".encode(), text)) and b"|Run|Harness|" in text
 
 
 def _foreign_page(path, own):
@@ -1076,8 +1079,8 @@ def _foreign_pages(out):
 
 def foreign_files(out, prompt_sha):
     """The files in out that a run would replace and ajx did not write. The saved copy of the task prompt has no
-    mark of its own: it is ajx's when the plan beside it records its hash; a file equal to the prompt loses
-    nothing either. A folder under that name has its own refusal."""
+    mark of its own: it is ajx's when the plan beside it records one, also when it was changed since: the run keeps that
+    version; a file equal to the prompt loses nothing either. A folder under that name has its own refusal."""
     found, plan, saved = _foreign_reports(out), out / "matrix-plan.json", None
     if _foreign(plan, _own_plan):
         found.append(plan)
@@ -1086,7 +1089,7 @@ def foreign_files(out, prompt_sha):
     if _foreign(out / inputfiles.INPUTS_FILE, lambda data: inputfiles.own_record(_json_map(data))):
         found.append(out / inputfiles.INPUTS_FILE)
     prompt = out / "task-prompt.md"
-    if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: sha256_bytes(data) in (saved, prompt_sha)):
+    if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: bool(saved) or sha256_bytes(data) == prompt_sha):
         found.append(prompt)
     return found
 

@@ -356,6 +356,11 @@ class ExportCliTest(unittest.TestCase):
                 (at / "verify.json").write_text(json.dumps({**verify, "outcome": outcome}))
                 code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
                 self.assertEqual((code, "show an older verdict" in stderr), (0, False) if outcome == verify["outcome"] else (1, True), stderr)
+            record = json.loads((at / "run.json").read_text())
+            for verdict in None, record["task_outcome_verified"]:   # no verdict on record: nobody can tell what the pages show
+                (at / "run.json").write_text(json.dumps({**record, "task_outcome_verified": verdict}))
+                code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
+                self.assertEqual((code, "holds no verdict" in stderr), (0, False) if verdict else (1, True), stderr)
             page.unlink()
             code, _, stderr = _run_cli(["export", str(out), "--run", run, "--force"])
             self.assertEqual((code, page.exists()), (1, False))

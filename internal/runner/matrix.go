@@ -1018,6 +1018,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
 		}
+		savedPrompt := util.S(meta["task_prompt_sha256"])
 		if checked.inputs.Started && checked.inputs.Record == nil && meta[spec.OlderTrial] == nil {
 			meta[spec.OlderTrial], meta[spec.OlderPlan] = meta["trial_sha256"], meta["planned_at"]
 		}
@@ -1040,6 +1041,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		// The saved copy is replaced, never written through: a link or a hard
 		// link left under its name must not lead the copy onto another file.
 		saved := filepath.Join(out, "task-prompt.md")
+		if old, err := os.ReadFile(saved); err == nil && strings.TrimSpace(string(old)) != "" {
+			if sum := util.Sha256Bytes(old); sum != savedPrompt && sum != util.S(task["prompt_sha256"]) {
+				if err := util.KeepPage(saved, "was changed after ajx wrote it"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		tmp, err := os.CreateTemp(out, ".task-prompt-*")
 		if err == nil {
 			// The text the worker gets and the plan's hash names, not what the file may hold by now.

@@ -6339,7 +6339,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if why := given.marks_lost(spec):
                 log(f"WARNING {why}")
         if not recovery:
-            meta_before = meta.get("trial_sha256"), meta.get("planned_at")
+            meta_before = meta.get("trial_sha256"), meta.get("planned_at"), meta.get("task_prompt_sha256")
             here = met(spec)
             if dry_run:   # it says nothing of marks that it would drop
                 here["given"] = inputfiles._dict(meta.get("met")).get("given") or []
@@ -6380,6 +6380,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None
+            old = saved.read_bytes() if saved.is_file() else b""
+            if old.strip() and sha256_bytes(old) not in (meta_before[2], spec["task"]["prompt_sha256"]):
+                util.keep_page(saved, "was changed after ajx wrote it")
             try:
                 handle, tmp = tempfile.mkstemp(dir=out, prefix=".task-prompt-")
                 # The text the worker gets and the plan's hash names, not what the file may hold by now.
