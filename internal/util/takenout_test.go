@@ -54,7 +54,7 @@ func TestAChangeWhileTheWorkerWorksIsKnown(t *testing.T) {
 				data, _ := os.ReadFile(raw)
 				noted := M{"pages": M{"execute.raw.jsonl": []any{Sha256Bytes(data)}}}
 				if want := tc.change != nil; killed != want || StreamChanged(raw, nil) != want || StreamChanged(raw, noted) != want {
-					t.Error("known while it works", killed, ", after the end", StreamChanged(raw, nil), StreamChanged(raw, noted), ReadMap(StreamNote(raw)))
+					t.Error("known while it works", killed, ", after the end", StreamChanged(raw, nil), StreamChanged(raw, noted), noteLines(StreamNote(raw)))
 				}
 				if sum, _ := Streams.Load(raw); (sum != Sha256Bytes(data)) != (tc.change != nil) { // for the state, when the folder is gone too
 					t.Error("not the digest of what ajx printed", sum)

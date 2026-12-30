@@ -1,7 +1,10 @@
 package util
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"hash"
 	"os"
@@ -13,30 +16,45 @@ import (
 )
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
+var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n`)
 
 // Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
 var Streams sync.Map // path -> string
 
-// StreamNote lies beside a *.raw.jsonl: how much ajx printed into it so far, and the digest of that.
+// StreamNote lies beside a *.raw.jsonl. Its first lines tell of that file, of the *.stderr.txt and of the words below them how much ajx
+// wrote so far, and the digest of that. The words: what an agent sends in small pieces, joined, as no search finds it in the raw file.
 func StreamNote(path string) string {
 	return filepath.Join(filepath.Dir(path), "runner.printed."+strings.TrimSuffix(filepath.Base(path), ".raw.jsonl")+".json")
 }
 
-// streamNote writes it: a person can change the other file while the worker works, and a kill leaves no end.
+const noteLine, noteLineSize = "{\"bytes\": %20d, \"sha256\": \"%s\"}\n", 110 // its size with both values
+
+// streamNote writes one of these lines: a person can change the file while the worker works, and a kill leaves no end.
 type streamNote struct {
-	path string
-	size int64
-	sum  hash.Hash
-	file *os.File
+	path       string
+	line, size int64
+	sum        hash.Hash
+	file       *os.File
+	said       *saidWords
 }
 
-func newStreamNote(path string) (n streamNote) {
+// newStreamNote is the first line, and of an agent that speaks in pieces its words.
+func newStreamNote(path string, pieces bool) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
-		n.path, n.sum = path, sha256.New()
-		n.file, _ = os.Create(StreamNote(path))
+		file, _ := os.Create(StreamNote(path))
 		Wrote(StreamNote(path), true)
-		n.add(nil)
+		n = newNoteLine(path, 0, file)
+		newNoteLine("", 1, file)
+		if words := newNoteLine("", 2, file); pieces && file != nil {
+			n.said = &saidWords{note: words, shown: map[string]string{}}
+		}
 	}
+	return n
+}
+
+func newNoteLine(path string, line int64, file *os.File) streamNote {
+	n := streamNote{path: path, line: line, sum: sha256.New(), file: file}
+	n.add(nil)
 	return n
 }
 
@@ -45,9 +63,142 @@ func (n *streamNote) add(data []byte) {
 		n.size += int64(len(data))
 		n.sum.Write(data)
 		sum := fmt.Sprintf("%x", n.sum.Sum(nil))
-		Streams.Store(n.path, sum)
-		_, _ = n.file.WriteAt(fmt.Appendf(nil, "{\"bytes\": %20d, \"sha256\": \"%s\"}\n", n.size, sum), 0) // it can be behind on a full disk, never before
+		Streams.Store(n.path, sum)                                                          // only the first line has a path
+		_, _ = n.file.WriteAt(fmt.Appendf(nil, noteLine, n.size, sum), n.line*noteLineSize) // it can be behind on a full disk, never before
 	}
+}
+
+// saidWords writes the words, each before its piece is in the raw file.
+type saidWords struct {
+	note  streamNote
+	waits []byte            // for a full disk
+	of    string            // whose text grows at the end
+	shown map[string]string // by a tool so far: another one can come between, then it begins again
+}
+
+func (w *saidWords) add(record []byte) {
+	var row, ev M
+	if json.Unmarshal(record, &row) != nil || json.Unmarshal([]byte(S(row["line"])), &ev) != nil {
+		return
+	}
+	of, key, parts := piecesIn(ev)
+	if of != "" && of != w.of {
+		w.of = ""
+	}
+	for _, part := range parts {
+		text := S(part[key])
+		if text != "" && w.of == "" {
+			w.of = of
+			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n%s", cmp.Or(strings.TrimPrefix(of, "said"), S(row["at"])), w.shown[of])
+		}
+		w.waits = append(w.waits, text...)
+		if of != "said" {
+			w.shown[of] = Tail(w.shown[of]+text, 1500)
+		}
+	}
+	w.flush()
+}
+
+func (w *saidWords) flush() {
+	n, _ := w.note.file.WriteAt(w.waits, 3*noteLineSize+w.note.size)
+	w.note.add(w.waits[:n])
+	w.waits = w.waits[n:]
+}
+
+// piecesIn: what the agent says ("said") or a tool shows, as Kiro CLI and Gemini CLI send it and as their adapters join it: whose text, and
+// where it stands. Another name than before: what was said before is over. "": nothing of it.
+func piecesIn(ev M) (of, key string, parts []M) {
+	update := MapOr(MapOr(ev["data"])["update"])
+	switch kind := update["sessionUpdate"]; {
+	case kind == "agent_message_chunk":
+		return "said", "text", []M{MapOr(update["content"])}
+	case kind == "tool_call_update":
+		for _, one := range Maps(update["content"]) {
+			parts = append(parts, MapOr(one["content"]))
+		}
+		fallthrough
+	case kind == "tool_call":
+		return strings.Join(strings.Fields("shown by "+S(update["toolCallId"])), " "), "text", parts
+	case ev["type"] == "message" && ev["role"] == "assistant":
+		return "said", "content", []M{ev}
+	case ev["type"] == "message" || ev["data"] != nil:
+		return "", "", nil
+	}
+	return "other", "", nil
+}
+
+// SaidNow is for each event of the raw file: when a person changed or deleted the words in the StreamNote, its text becomes what stands there now.
+func SaidNow(path string, state M) func(at any, ev M) {
+	words, changed := saidWordsNow(path, state)
+	now, texts := map[string]string{}, saidMark.Split(words, -1)
+	for i, mark := range saidMark.FindAllStringSubmatch(words, -1) {
+		if strings.HasPrefix(mark[1], "shown") {
+			now[mark[1]] = ""
+		}
+		now[mark[1]] += texts[i+1]
+	}
+	return func(at any, ev M) {
+		if !changed {
+			return
+		}
+		if ev["type"] == "runFinished" && ev["data"] != nil { // Kiro CLI repeats all that was said, also after a cut
+			MapOr(ev["data"])["finalText"] = ""
+		}
+		of, key, parts := piecesIn(ev)
+		if of == "said" {
+			of = ""
+			for begin := range now { // a time, or shown by
+				if begin <= S(at) {
+					of = max(of, begin)
+				}
+			}
+		}
+		for _, part := range parts {
+			part[key], now[of] = now[of], "" // the first piece has all of it
+		}
+	}
+}
+
+func noteLines(note string) [][]byte {
+	data, _ := os.ReadFile(note)
+	return bytes.SplitN(data, []byte("\n"), 4)
+}
+
+// saidWordsNow: changed is also true when a person deleted the note. An older ajx left no words, and no output_note in the state.
+func saidWordsNow(path string, state M) (words string, changed bool) {
+	if note := noteLines(StreamNote(path)); len(note) == 4 { // NUL: a hole, where a shorter text took the place while the agent went on
+		return strings.ReplaceAll(string(note[3]), "\x00", ""), lineChanged(note[2], note[3])
+	}
+	return "", filepath.Base(path) == "execute.raw.jsonl" && Get(state, "execute", "output_note") == true
+}
+
+// WordsCut: the words in this StreamNote are not what ajx wrote there.
+func WordsCut(note string) bool {
+	lines := noteLines(note)
+	return len(lines) < 4 || lineChanged(lines[2], lines[3])
+}
+
+func lineChanged(line, data []byte) bool {
+	var note M
+	_ = json.Unmarshal(line, &note)
+	return S(note["sha256"]) != Sha256Bytes(data[:max(0, min(Int(note["bytes"], 0), len(data)))])
+}
+
+// OutputChanged is which file with the worker's output is not as ajx left it, or "".
+func OutputChanged(runDir string, state M) string {
+	raw := filepath.Join(runDir, "execute.raw.jsonl")
+	note := noteLines(StreamNote(raw))
+	errs, _ := os.ReadFile(filepath.Join(runDir, "execute.stderr.txt"))
+	_, cut := saidWordsNow(raw, state)
+	switch {
+	case StreamChanged(raw, state):
+		return "execute.raw.jsonl"
+	case cut:
+		return filepath.Base(StreamNote(raw))
+	case len(note) == 4 && lineChanged(note[1], errs):
+		return "execute.stderr.txt"
+	}
+	return ""
 }
 
 // StreamChanged: a *.raw.jsonl is not as ajx left it, by its StreamNote. Of a plugin that writes the file itself, state (of the attempt) has a digest.
@@ -55,8 +206,8 @@ func (n *streamNote) add(data []byte) {
 func StreamChanged(path string, state M) bool {
 	info, err := os.Lstat(path)
 	data, _ := os.ReadFile(path) // one that is not there is as an empty one: a plugin can record nothing
-	if note := ReadMap(StreamNote(path)); S(note["sha256"]) != "" {
-		return S(note["sha256"]) != Sha256Bytes(data[:max(0, min(Int(note["bytes"], 0), len(data)))])
+	if note := noteLines(StreamNote(path)); len(note) > 1 {
+		return lineChanged(note[0], data)
 	}
 	if sums := List(MapOr(state["pages"])[filepath.Base(path)]); len(sums) > 0 {
 		return sums[0] != Sha256Bytes(data)
@@ -72,5 +223,5 @@ func StreamChanged(path string, state M) bool {
 	return err != nil || no != nil || info.ModTime().After(at.Add(room))
 }
 
-// StreamWasChanged is said of it.
-const StreamWasChanged = "execute.raw.jsonl is not as ajx left it (changed, deleted, or copied after a kill)"
+// WasChanged is said of it.
+const WasChanged = " is not as ajx left it (changed, deleted, or copied after a kill)"

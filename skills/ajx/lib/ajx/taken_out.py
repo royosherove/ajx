@@ -6,9 +6,10 @@ import re
 from contextlib import suppress
 from pathlib import Path
 
-from . import util
+from . import base, util
 
-STREAM_WAS_CHANGED = "execute.raw.jsonl is not as ajx left it (changed, deleted, or copied after a kill)"
+WAS_CHANGED = " is not as ajx left it (changed, deleted, or copied after a kill)"
+_SAID_MARK = re.compile(r"(?m)\n?^\[ajx: (.*)\]\n")
 _STAMPED = re.compile(rb'(?m)^\{"at": ?"([^"]+)"')
 
 
@@ -19,9 +20,8 @@ def stream_changed(path, state):
     changed, data, state = float("inf"), b"", state or {}   # one that is not there is as an empty one: a plugin can record nothing
     with suppress(OSError):
         changed, data = os.lstat(path).st_mtime, Path(path).read_bytes()
-    with suppress(OSError, ValueError, KeyError, TypeError):
-        note = util.read_json(util.stream_note(path))
-        return util.sha256_bytes(data[:note["bytes"]]) != note["sha256"]
+    if len(lines := util.note_lines(util.stream_note(path))) > 1:
+        return util.line_changed(lines[0], data)
     if sums := (state.get("pages") or {}).get(Path(path).name):
         return sums[0] != util.sha256_bytes(data)
     last, room = ("", 1) if data else ((state.get("execute") or {}).get("started_at"), 5)
@@ -31,6 +31,44 @@ def stream_changed(path, state):
         return changed > util.parse_ts(last).timestamp() + room
     except (ValueError, TypeError, AttributeError):
         return True
+
+
+def _words(path, state):
+    """The words that stand in the stream_note now, and whether a person changed or deleted them. An older ajx left none, and no output_note."""
+    note = util.stream_note(path)
+    if len(lines := util.note_lines(note)) == 4:   # NUL: a hole, where a shorter text took the place while the agent went on
+        return lines[3].decode("utf-8", "replace").replace("\0", ""), util.words_cut(note)
+    return "", Path(path).name == "execute.raw.jsonl" and ((state or {}).get("execute") or {}).get("output_note") is True
+
+
+def output_changed(run_dir, state):
+    """Which file with the worker's output is not as ajx left it, or ""."""
+    raw, errors = Path(run_dir) / "execute.raw.jsonl", Path(run_dir) / "execute.stderr.txt"
+    if stream_changed(raw, state):
+        return raw.name
+    if _words(raw, state)[1]:
+        return util.stream_note(raw).name
+    lines = util.note_lines(util.stream_note(raw))
+    return errors.name if len(lines) == 4 and util.line_changed(lines[1], errors.read_bytes() if errors.is_file() else b"") else ""
+
+
+def said_now(path, state):
+    """stream_records of an agent that sends its words in pieces. When a person changed or deleted the joined ones in the stream_note, each text
+    becomes what stands there now."""
+    words, changed = _words(path, state)
+    now, marks = {}, _SAID_MARK.split(words)[1:]
+    for of, text in zip(marks[::2], marks[1::2]):
+        now[of] = text if of.startswith("shown") else now.get(of, "") + text
+    for at, ev, line in base.stream_records(path):
+        if changed and isinstance(ev, dict):
+            if ev.get("type") == "runFinished" and ev.get("data"):   # Kiro CLI repeats all that was said, also after a cut
+                ev["data"]["finalText"] = ""
+            of, parts = util.pieces(ev)
+            if of == "said":
+                of = max((begin for begin in now if begin <= (at or "")), default="")   # a time, or shown by
+            for part, key in parts:
+                part[key], now[of] = now.get(of, ""), ""   # the first piece has all of it
+        yield at, ev, line
 
 
 class InStream:

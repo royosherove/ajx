@@ -33,6 +33,9 @@ var waitingBytes = 16 << 20
 func (r *recording) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.note.said != nil {
+		r.note.said.add(p)
+	}
 	r.waiting = append(r.waiting, p...)
 	if r.tried.IsZero() || time.Since(r.tried) > 200*time.Millisecond || len(r.waiting) > waitingBytes {
 		r.flush()
@@ -82,9 +85,11 @@ func (r *recording) end() (int, error) {
 	if len(r.waiting) > 0 {
 		r.drop()
 	}
-	printedAll(r.file, r.note.file)
+	if r.note.said != nil {
+		r.note.said.flush()
+	}
+	printedAll(r.file)
 	err := r.file.Close()
-	_ = r.note.file.Close()
 	if r.lines > 0 {
 		err = r.err
 	}
@@ -98,6 +103,8 @@ func outputLost(stdout, stderr *recording) any {
 	if stderr != nil {
 		errLines, errErr = stderr.end()
 	}
+	printedAll(stdout.note.file) // both write into it
+	_ = stdout.note.file.Close()
 	if err == nil {
 		err = errErr
 	}

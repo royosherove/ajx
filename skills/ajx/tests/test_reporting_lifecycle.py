@@ -112,7 +112,7 @@ harness = "fake"
             asked.assert_not_called()
             failure = run.state["narration_failure"]
             self.assertEqual(failure["category"], "session_unavailable")
-            self.assertIn(runner.taken_out.STREAM_WAS_CHANGED, failure["message"])
+            self.assertIn("execute.raw.jsonl" + runner.taken_out.WAS_CHANGED, failure["message"])
 
     def test_a_change_while_the_journey_is_told_is_said(self):
         for change in (False, True):
