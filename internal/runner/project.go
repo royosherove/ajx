@@ -311,7 +311,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
 			done := spec.Now{Left: []string{one.Store}}
-			if len(spec.ReportsLeft(one.Out)) > 0 {
+			if len(spec.ReportsLeft(one.Out))+len(spec.ApartOf(one.Out)) > 0 {
 				done.Left = nil // nobody may delete these; `ajx status` of that trial asks
 			}
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
@@ -489,8 +489,10 @@ func ApartParts(out string) (parts []M) {
 		id, place := filepath.Base(dir), filepath.Dir(filepath.Dir(dir))
 		owed := cleanupOwed(util.S(util.ReadMap(filepath.Join(place, "matrix-plan.json"))["trial_file"]), place, id)
 		part := partOf(fmt.Sprintf("The attempt %s of %s, which is not in `%s` any more", id, madeAt(dir), out),
-			util.OrStr(owed, "ajx keeps its reports in `"+place+"` for 90 days. They count nowhere."), spec.Now{}, nil, false, false)
-		part["owed"] = owed != ""
+			"ajx keeps its reports in `"+place+"` for 90 days. They count nowhere.", spec.Now{}, nil, false, false)
+		if part["owed"] = owed != ""; owed != "" { // the console tells it too
+			part["note"], part["kept"], part["things"], part["reports"] = "", owed, []any{owed}, true
+		}
 		parts = append(parts, part)
 	}
 	return parts
@@ -529,11 +531,15 @@ func PutBackReports(folder string) (said string, err error) {
 	return said + "All that ajx had is back in `" + out + "`, as it was then. If you took a secret out of it since, do it again.", nil
 }
 
-// SeesReports is for a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done.
-func SeesReports(out string) {
-	for _, id := range AttemptsOf(out) {
-		if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) && !MadeElsewhere(filepath.Join(out, "runs", id), util.ReadMap(StateOf(out, id))) { // a copy that a person made says nothing of that
-			spec.DropApart(token)
+// CleansUp is for a command that can clean up in out, before it begins. done, when all is said: a cleanup that it confirmed needs no copy apart
+// of that attempt, wherever that lies. No other command deletes a copy apart, whatever it looks at.
+func CleansUp(out string) (done func()) {
+	owed := slices.DeleteFunc(AttemptsOf(out), func(id string) bool { return !owes(out, id) })
+	return func() {
+		for _, id := range owed {
+			if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) {
+				spec.DropApart(token)
+			}
 		}
 	}
 }

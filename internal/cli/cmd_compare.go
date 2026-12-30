@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/royosherove/ajx/internal/compare"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -68,6 +69,9 @@ func compareSide(name, path string) ([]compareRun, error) {
 		}
 		runs = append(runs, r)
 	}
+	if out := outputFolderOf(runs); out != "" {
+		return runs, runner.Question(out, false)
+	}
 	return runs, nil
 }
 
@@ -91,7 +95,9 @@ const (
 // outputFolderOf is the output folder of a side: <output>/runs/<run_id>. A
 // run folder that was copied out of it has none, and so no record of its files.
 func outputFolderOf(runs []compareRun) string {
-	if dir := filepath.Dir(realDir(runs[0].Dir)); filepath.Base(dir) == "runs" {
+	if len(runs) == 0 {
+		return ""
+	} else if dir := filepath.Dir(realDir(runs[0].Dir)); filepath.Base(dir) == "runs" {
 		return filepath.Dir(dir)
 	}
 	return ""

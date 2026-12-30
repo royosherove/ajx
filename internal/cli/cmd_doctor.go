@@ -435,6 +435,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 				if err == nil {
 					err, _ = runner.SecondRun(path, util.S(sp["_output_name"]))
 				}
+				if err == nil {
+					err = runner.Question(path, false)
+				}
 				left, call := runner.LeftProblem(sp)
 				if err == nil && left != "" {
 					err = errors.New(left)

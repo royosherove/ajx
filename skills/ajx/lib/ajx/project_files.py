@@ -13,7 +13,7 @@ import re
 import shlex
 import stat
 import unicodedata
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -530,7 +530,7 @@ def not_back(spec, attempts, asked=None):
     for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = [] if kept_reports.left(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
+            now.left = [] if kept_reports.left(out) or kept_reports.apart_of(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
     return said
 
@@ -617,8 +617,8 @@ def apart_parts(out):
     for copy in kept_reports.apart_of(out):
         name, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
         owed = cleanup_owed(_trial_file(folder), folder, name, Path(copy))
-        said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", owed or f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
-                          kept.Now(), [], False, False) | {"owed": bool(owed)})
+        said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
+                          kept.Now(), [], False, False) | {"owed": bool(owed)} | ({"note": "", "kept": owed, "things": [owed], "reports": True} if owed else {}))   # the console tells it too
     return said
 
 
@@ -653,12 +653,17 @@ def put_back_reports(folder):
     return "\n".join([*said, f"All that ajx had is back in `{out}`, as it was then. If you took a secret out of it since, do it again."]), ""
 
 
-def sees_reports(out):
-    """For a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done."""
-    from . import runner   # it imports this module
-    for name, folder in attempts_of(out):
-        if (token := kept_reports.token_of(folder)) and not owes_in(out, name, folder) and not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")):   # a copy that a person made says nothing of that
-            kept_reports.drop_apart(token)
+@contextmanager
+def cleans_up(out):
+    """Around a command that can clean up in out. When all is said: a cleanup that it confirmed needs no copy apart of that attempt, wherever that
+    lies. No other command deletes a copy apart, whatever it looks at."""
+    owed = [name for name, folder in attempts_of(out) if owes_in(out, name, folder)]
+    try:
+        yield
+    finally:
+        for name in owed:
+            if (token := kept_reports.token_of(state_folder(out, name))) and not owes(out, name):
+                kept_reports.drop_apart(token)
 
 
 def trial_on_record(out):

@@ -126,12 +126,18 @@ func TokenOf(folder string) string {
 	return util.S(util.ReadMap(folder + "/state.json")["run_token"])
 }
 
-// ApartOf are the attempts in copies apart that the output folder does not hold.
+// ApartOf are the attempts in copies apart that the output folder does not hold, and that no question names. After a kill the copies of another
+// trial are as good as apart: nobody asks about them.
 func ApartOf(out string) []string {
-	k := KeptFor(out)
-	return slices.DeleteFunc(util.GlobIn(k.dir, "apart/*/runs/*"), func(copied string) bool {
-		there := k.at(filepath.Base(copied))
-		return TokenOf(copied) == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied)
+	k, asked := KeptFor(out), ReportsLeft(out)
+	copies := util.GlobIn(k.dir, "apart/*/runs/*")
+	if AnotherTrials(out) {
+		copies = append(copies, util.GlobIn(k.Reports(), "runs/*")...)
+	}
+	return slices.DeleteFunc(copies, func(copied string) bool {
+		id, token := filepath.Base(copied), TokenOf(copied)
+		there := k.at(id)
+		return token == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied) || slices.Contains(asked, id) && TokenOf(k.Reports()+"/runs/"+id) == token
 	})
 }
 
