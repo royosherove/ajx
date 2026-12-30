@@ -66,6 +66,8 @@ type Run struct {
 	guardAlso       string   // see guardPlaces
 	guardAlone      error    // why there is none
 	dockerNoted     bool
+	noteLost        bool   // it could not be written
+	notesOff        string // see notesFail
 	guardFiles      map[string]string
 	guardAsked      bool
 	guardTold       bool

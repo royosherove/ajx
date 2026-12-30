@@ -48,7 +48,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import kept, kept_reports, other_shell, project_files
-from . import agent_configuration, cargo_folder, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
+from . import agent_configuration, cargo_folder, closed_folder, compose_left, compose_name, cut_docker, docker_guard, docker_notes, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, given, held_sign_in, known_values, leftout, leftover, payers, shellchecks, taken_out, util, worker_owner
@@ -1896,7 +1896,7 @@ class Run(held_sign_in.Holder):
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
-    guard_asked, guard_told, guard_missing, guard_alone, docker_noted = False, False, None, "", False
+    guard_asked, guard_told, guard_missing, guard_alone, docker_noted, note_lost, notes_off = False, False, None, "", False, False, ""
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -3923,11 +3923,19 @@ class Run(held_sign_in.Holder):
             return {"why": "the list of what docker had before this attempt was gone while the cleanup ran, or the disk was full, so ajx cannot tell whether the cleanup would delete your own containers or volumes",
                     "step": "Look at what is left with `docker ps -a` and `docker volume ls`"}
         own = self.state.get("compose_project")
-        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ").replace("network ", "network rm ") + "`" for each in names.split(", "))
-        if users := "".join(f" --filter volume={each[7:]}" for each in names.split(", ") if each.startswith("volume ")):   # the attempt's own container can have it, and nothing else names that one
-            remove += f" (docker keeps a volume that a container uses: `docker ps -a{users}` names it, remove that one first)"
-        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}",
-                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
+        held = [each.partition(" ")[::2] for each in names.split(", ")]
+        look, containers, rest = "", "".join(f" {name}" for kind, name in held if kind == "container"), ""
+        for of in ("volume", "network"):   # docker removes none that a container uses
+            if named := [name for kind, name in held if kind == of]:
+                uses = "".join(f" --filter {of}={name}" for name in named)
+                look += f"look with `docker ps -a{uses}` what uses it, then "
+                containers, rest = f"{containers} $(docker ps -aq{uses})", f"{rest}; docker {of} rm {' '.join(named)}"
+        if docker_notes.did(self, "named"):
+            look = "give each docker command here the `--context`, `-H` or variable that the cleanup command which names this runs with, if any, " + look
+        off = f". It may be the attempt's: {self.notes_off}, so ajx holds all that has neither its run token nor its workspace's name" if self.notes_off else ""
+        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}{off}",
+                "step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left",
+                "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"{look}remove it with `docker rm -f{containers}{rest}`"}
 
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name

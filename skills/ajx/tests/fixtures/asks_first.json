@@ -60,6 +60,7 @@
   "Its page follows the rules of that ajx: it can run a cleanup that this one holds back": "about a console that still runs, not about an attempt",
   "would run it: end that console first with": "said at the cleanup: no teardown command was started",
   "and coverage.py adds that to what it measures": "about a check",
+  "Until that is right the cleanup holds each docker container": "said while the attempt runs: ajx removes less then, nothing of the person's",
   "ajx cannot stand before docker in this attempt": "said while the attempt runs: its commands run as they did before there was a guard",
   "So the cleanup could remove your own containers or volumes": "said at the cleanup: no teardown command was started",
   "a docker command was not run: docker leads to another server": "said while the attempt runs: that command of a check did not start",

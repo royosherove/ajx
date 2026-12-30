@@ -70,7 +70,7 @@ func TestParityDockerGuard(t *testing.T) {
 			why, _ := teardown["held_back"].(map[string]any)
 			text, _ := why["why"].(string)
 			_, held, _ := strings.Cut(text, "did not make: ")
-			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(said, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
+			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != strings.ReplaceAll(c.Held, "HERE/", dir) || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(said, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
 				t.Errorf("%s: %s: left %v, held %q, cleanup %v\n%s", which, c.Name, left, held, teardown["status"], said)
 			}
 			if !strings.Contains(said, c.Says) || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
@@ -86,7 +86,7 @@ func TestParityDockerGuard(t *testing.T) {
 			}
 			own, _ := state["compose_project"].(string)
 			way, _ := json.Marshal(why)
-			if ways[i] = strings.ReplaceAll(string(way), own, "OWN"); c.Held != "" && c.Held != "?" && !strings.Contains(ways[i], "docker compose -p OWN down -v") {
+			if ways[i] = strings.ReplaceAll(strings.ReplaceAll(string(way), own, "OWN"), dir, "HERE/"); c.Held != "" && c.Held != "?" && !strings.Contains(ways[i], "docker compose -p OWN down -v") {
 				t.Errorf("%s: %s: the way on does not name the attempt's own project: %s", which, c.Name, way)
 			}
 		}
@@ -142,7 +142,7 @@ func TestParityYoursStaysYours(t *testing.T) {
 			if parts := strings.Split(last, "did not make: "); len(parts) > 1 {
 				held, _, _ = strings.Cut(parts[len(parts)-1], ";")
 			}
-			if left := inDocker(dir); !slices.Equal(left, c.Left) || held != c.Held || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
+			if left := inDocker(dir); !slices.Equal(left, c.Left) || held != strings.ReplaceAll(c.Held, "HERE/", dir) || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
 				t.Errorf("%s: %s: left %v, held %q\n%s", which, c.Name, left, held, said)
 			}
 			notes, _ := filepath.Glob(dir + "state/ajx/docker/*")

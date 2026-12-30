@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import secrets
+import shlex
 import stat
 import tempfile
 import time
@@ -40,11 +41,30 @@ def home(makes):
     return folder if stat.S_ISDIR(info.st_mode) and _own(info) else None
 
 
+def fail(run):
+    """Why this attempt cannot keep its note where the others look, or cannot read theirs, "" when it can. Without them nobody can tell it that a thing is the person's."""
+    folder = home(True)
+    if not folder or run.note_lost or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        if not kept.home():
+            return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
+        place = Path(kept.home()).with_name("docker")
+        return f"the notes folder {place} cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld {shlex.quote(str(place))}`)"
+    for each in filter(lambda each: _WORKSPACE.fullmatch(each.name), folder.iterdir()):
+        try:
+            read = inputfiles._dict(util.read_json(each, {"gone": "just now"}))
+        except (OSError, ValueError, RecursionError):
+            read = None
+        if not read:
+            return f"the note {each} cannot be read (make it readable, or delete it)"
+    return ""
+
+
 def write(run, over=False):
     """The note of this attempt. over: its commands are."""
     name, seen = str(run.state.get("compose_project") or ""), run.state.get("docker_seen") or {}
     folder = home(not over) if _WORKSPACE.fullmatch(name) else None
     if not folder:
+        run.note_lost = run.note_lost or not over and bool(_WORKSPACE.fullmatch(name))
         return
     if not (folder / name).exists():
         if over or not seen or not run.docker_noted and not seen.get("used"):
@@ -53,17 +73,19 @@ def write(run, over=False):
             for each in folder.iterdir():
                 if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (7 if each.name.startswith(_GUARD) else _DAYS) * 86400:
                     remove(each)
-    with contextlib.suppress(OSError):
-        util.write_json(folder / name, {"theirs": seen.get("theirs") or [], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
+    try:
+        util.write_json(folder / name, {"theirs": [key for key in seen.get("theirs") or () if key not in (seen.get("met") or ())], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
                                         "pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()})
+    except OSError:
+        run.note_lost = True
 
 
-def of_all(run, first):
+def of_all(run, reports):
     """Those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very trial.
     The plan does not tell: a second trial file and a copy of the project write their own into it."""
     notes, folder, trial = {}, home(False), trial_key(run)
     out = os.path.dirname(run.spec["trial"].get("output_dir") or "")
-    if (first or not folder) and out and os.path.isdir(out):   # a fresh start has an output folder of its own
+    if (reports or not folder) and out and os.path.isdir(out):   # a fresh start has an output folder of its own
         for each in os.scandir(out):
             for i, (*_, state) in enumerate(inputfiles._attempts(each.path, every=True)):
                 if seen := inputfiles._dict(state.get("docker_seen")):
