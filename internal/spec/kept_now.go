@@ -215,10 +215,10 @@ func LooksOwed(project string) map[string]string {
 	return outs
 }
 
-// KilledIn are the output folders in which an ajx was killed, by what it left in the store.
+// KilledIn are the output folders in which an ajx was killed or a cleanup is owed, by what lies in the store.
 func KilledIn() (outs []string) {
 	eachStore(func(store, out string) {
-		if isDir(store + "/reports/runs") {
+		if isDir(store+"/reports/runs") || isDir(store+"/apart") {
 			outs = append(outs, out)
 		}
 	})

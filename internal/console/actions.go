@@ -308,7 +308,7 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 	if mode == "same-folder" {
 		out := outputDir(trial, sp)
 		view := outputView(sp, out, runViews(sp, out, 0))
-		if view["blocker_kind"] == "changed" {
+		if view["blocker_kind"] == "changed" || view["blocker_kind"] == "question" {
 			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
 		reps, _ := againRuns(sp, out, mode, nil)

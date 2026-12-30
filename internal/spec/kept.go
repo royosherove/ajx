@@ -385,7 +385,7 @@ func firstFive(names []string, more int) string {
 // dropKept removes a folder of ajx's own in the store, never through a link.
 func dropKept(path string) {
 	if st, err := os.Lstat(path); err == nil && st.IsDir() {
-		if filepath.Base(filepath.Dir(path)) == "runs" && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
+		if (filepath.Base(filepath.Dir(path)) == "runs" || filepath.Base(path) == "reports") && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
 			path += ".tmp" // first: a stop half way leaves nothing that counts
 		}
 		_ = os.Remove(path + "/marks")
@@ -394,7 +394,8 @@ func dropKept(path string) {
 }
 
 func dropEmptyKept(folder string) {
-	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") {
+	_ = os.Remove(folder + "/apart")
+	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") && !lexistsThere(folder+"/apart") {
 		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
@@ -424,6 +425,9 @@ func sweepKept(place, mine string) {
 		}
 		for _, name := range append(allsIn(folder), "reports") {
 			old(folder+"/"+name, out)
+		}
+		for _, place := range util.GlobIn(folder, "apart/*") {
+			old(place, "") // the days are counted from the start
 		}
 		runs, _ := os.ReadDir(folder + "/runs")
 		for _, run := range runs {

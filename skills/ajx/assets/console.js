@@ -712,7 +712,7 @@
     if (planHeld(s)) return { disabled: true, label: "Check and start", reason: "The plan changed since you looked at it. Read what changed above, then press \u201cI have seen the changes\u201d." };
     if (out.blocker) {
       return { disabled: true, label: out.blocker_kind === "complete" ? "Finished" : "Check and start",
-               reason: out.blocker_kind === "complete" ? "Every planned attempt has finished. Use Run again to start another." : out.blocker };
+               reason: out.blocker_kind === "complete" ? "Every planned attempt has finished. Use Run again to start another." : out.blocker_kind === "question" ? "Answer the question at the top of this page first." : out.blocker };
     }
     if (!s.plan.complete) return { disabled: true, label: "Check and start", reason: "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run." };
     const ready = r.current && r.status === "ready";
@@ -1071,7 +1071,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const worker = ["worker", "left_worker"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
+    const worker = ["worker", "left_worker", "question"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
     const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;

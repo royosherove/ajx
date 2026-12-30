@@ -56,3 +56,14 @@ func TestAFolderOfThePersonInRunsIsNoAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A file can stand in the place of the folder of an attempt: nobody knows what that is, and nothing falls over it.
+func TestAFileInThePlaceOfAnAttempt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a-r1")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if NothingBegan(path) {
+		t.Error("it counts as an attempt that has not started")
+	}
+}

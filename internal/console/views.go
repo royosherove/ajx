@@ -826,6 +826,12 @@ func runViews(sp M, out string, feedLimit int) []M {
 	for _, id := range ids {
 		views = append(views, runView(sp, out, id, util.Contains(planned, id), feedLimit))
 	}
+	asked := runner.InQuestion(out)
+	for _, view := range views {
+		if slices.Contains(asked, pstr(view["id"])) {
+			view["verify"] = nil
+		}
+	}
 	return views
 }
 
@@ -1042,6 +1048,9 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
+	if err := runner.Question(out, false); err != nil {
+		kind, blocker = "question", err.Error()
+	}
 	leftWorker, leftCall := "", ""
 	if sp != nil {
 		leftWorker, leftCall = runner.LeftProblem(sp)
@@ -1049,7 +1058,7 @@ func outputView(sp M, out string, runs []M) M {
 	if leftCall != "" {
 		leftCall = strings.ToUpper(leftCall[:1]) + leftCall[1:]
 	}
-	if kind == nil || kind == "complete" {
+	if kind == nil || kind == "complete" || kind == "question" {
 		if leftWorker != "" {
 			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}

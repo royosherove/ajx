@@ -32,6 +32,7 @@ class StatusUnstartedTest(unittest.TestCase):
             out, nxt = self.live_output(tmp)
             code, text, err = self.status(out)
             (nxt / ".gitignore").write_text("*\n")   # as after `rm -rf runs/demo-r2/*`
+            (nxt / "workspace").mkdir()               # as after `git checkout` of another branch
             self.assertEqual(self.status(out), (code, text, err))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(text.splitlines()[-1].split(), ["demo-r2"] + ["-"] * 11)
@@ -39,7 +40,6 @@ class StatusUnstartedTest(unittest.TestCase):
     def test_a_started_run_without_usable_state_is_refused(self):
         damage = {
             "files but no state": lambda d: (d / "verify.json").write_text('{"outcome": "succeeded"}'),
-            "only a folder left": lambda d: (d / "workspace").mkdir(),
             "empty state file": lambda d: (d / "state.json").write_text(""),
             "half-written state file": lambda d: (d / "state.json").write_text('{"stages": {"prepare": {"sta'),
             "state without stages": lambda d: (d / "state.json").write_text("{}"),
