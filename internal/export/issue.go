@@ -306,16 +306,17 @@ var (
 const keyGone = "<private key removed>"
 
 // A private key that a tool prints as plain text (openssl pkey -text, certtool
-// -k): a label, then rows of hex pairs. A row has 8 pairs or more: a MAC address
-// and a time are shorter.
+// -k): a label, then rows of hex pairs. This runs last, so that it can only hide
+// more: a row can hold a marker already. Else it has 8 pairs or more: a MAC
+// address and a time are shorter.
 var printedInLineRe, printedStartRe, printedRowRe = func() (_, _, _ *regexp.Regexp) {
-	row := `[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}(?::[0-9A-Fa-f]?)?`
+	row := `(?:(?:[0-9A-Fa-f]{2}:[ \t]*)+` + secretMarker + `|[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}(?::[0-9A-Fa-f]?)?|` + secretMarker + `(?::[0-9A-Fa-f]{2})+:?)`
 	label := "(?:" + ci("priv") + "(?:" + ci("ate") + ")?(?:[ _-]?(?:" + cis("key", "exponent") + "))?|(?:" + ci("prime") + "|" + ci("exp") + "(?:" + ci("onent") + ")?)[ _]?[0-9]{1,3}|" +
 		ci("coefficient") + "[0-9]{0,3}|" + ci("dk") + `)(?: \([0-9]{1,5} bits?\))?["' \t]*:`
 	before := `(^|\n|[^A-Za-z0-9_]|\\t|:[0-9A-Fa-f]{2})`
 	here := label + `[^0-9A-Za-z\n]{0,40}` + row + `(?:[ \t]+` + row + ")*"
 	return regexp.MustCompile(before + here + `(?:[^0-9A-Za-z\n]{0,40}` + here + ")*"),
-		regexp.MustCompile(before + "(?:" + label + `(?:[^0-9A-Za-z]*|["'][ ,}].*)|` + keyGone + "[^0-9A-Za-z]*)$"), regexp.MustCompile(row)
+		regexp.MustCompile(before + "(?:" + label + "(?:(?:" + secretMarker + `)?[^0-9A-Za-z]*|["'][ ,}].*)|` + keyGone + "[^0-9A-Za-z]*)$"), regexp.MustCompile(row)
 }()
 
 var (
@@ -358,14 +359,16 @@ func hidePrintedKeys(text string) string {
 					first, kept = len(out), line[:rows[0][0]]
 				}
 				stop := rows[len(rows)-1][1]
-				left, indent, more = 4, line[:rows[0][0]], line[stop-1] == ':' && signsRe.MatchString(line[stop:])
+				left, indent, more = 4, line[:rows[0][0]], (line[stop-1] == ':' || line[stop-1] == '>') && signsRe.MatchString(line[stop:])
 				out = append(out[:first], kept+keyGone+line[stop:], lineEnd)
 				continue
 			}
 			if !signsRe.MatchString(line) && !seedRe.MatchString(line) {
-				first, left = -1, left-1
+				first = -1
 				if otherLabelRe.MatchString(line) {
 					left = 0
+				} else if !strings.Contains(line, secretMarker) { // a row can be hidden whole
+					left--
 				}
 			}
 		}
@@ -408,8 +411,7 @@ func (k *masker) takeMade(value string) {
 // printed.
 func (k *masker) mask(text string, named bool) string {
 	text = shorten(text)
-	before, keys := strings.Count(text, secretMarker), strings.Count(text, keyGone)
-	text = hidePrintedKeys(text)
+	before := strings.Count(text, secretMarker)
 	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
 	text = ourSignRe.ReplaceAllString(text, "\ufffd")
 	k.found = append(k.found, inAddresses(text)...)
@@ -442,11 +444,13 @@ func (k *masker) mask(text string, named bool) string {
 	text = k.hide(text, nearby(text, named), secretMarker)
 	text = strings.ReplaceAll(text, grouped, " ")
 	k.found = append(k.found, leftBehind(text)...)
-	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
-		k.counts["secret"] += n
-	}
+	keys := strings.Count(text, keyGone)
+	text = hidePrintedKeys(text)
 	if n := strings.Count(text, keyGone) - keys; k.counts != nil && n > 0 {
 		k.counts["private key"] += n
+	}
+	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
+		k.counts["secret"] += n
 	}
 	return text
 }
@@ -550,7 +554,7 @@ func (k *masker) maskFirst(text string) string {
 			}
 			if r.kind == "secret" {
 				k.take(text, kept, m[1])
-			} else if k.counts != nil && r.kind != "private key" {
+			} else if k.counts != nil {
 				k.counts[r.kind]++
 			}
 			if r.kind == "account" {
