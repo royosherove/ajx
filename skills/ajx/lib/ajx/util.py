@@ -713,7 +713,7 @@ class _SaidWords:
                         self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000)).replace(b"\0", b"")   # the report has 1500 signs of it
                     self.waits += text.encode("utf-8", "surrogatepass")
                     self.shown[of] = self.shown[of][0], self.end()
-        self.flush()
+            self.flush()   # each: the next one can need what stands there
 
     def end(self):
         return 3 * len(_NOTE_LINE % (0, b"0" * 64)) + self.note.size + len(self.waits)

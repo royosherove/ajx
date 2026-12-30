@@ -328,6 +328,14 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 self.assertNotIn("q7blueotter", note)
                 self.assertIn("and more", note)
 
+    def test_words_that_come_all_at_once_are_joined_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, script = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "lines"
+            script.write_text("".join(json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}}) + "\n"
+                                      for tool, text in (("t1", "q7b"), ("t2", "x"), ("t1", "lue"), ("t2", "y"), ("t1", "otter"))))
+            run_streaming(["/bin/cat", str(script)], tmp, raw, Path(tmp) / "err", 30, pieces=True)
+            self.assertIn("q7blueotter", stream_note(raw).read_text())
+
     def test_an_odd_line_never_stops_the_recording(self):
         """The words are joined from what an agent prints, whatever that is."""
         update = '{"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": 7, "content": %s}}}'

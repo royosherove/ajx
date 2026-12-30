@@ -34,11 +34,11 @@ def stream_changed(path, state):
 
 
 def _words(path, state):
-    """The words that stand in the stream_note now, and whether a person changed or deleted them. An older ajx left none, and no output_note."""
-    note = util.stream_note(path)
+    """The words that stand in the stream_note now, and whether a person changed or deleted them. Only an agent that speaks in pieces has some."""
+    note, has = util.stream_note(path), ((state or {}).get("execute") or {}).get("output_note") is True
     if len(lines := util.note_lines(note)) == 4:   # NUL: a hole, where a shorter text took the place while the agent went on
-        return lines[3].decode("utf-8", "replace").replace("\0", ""), util.words_cut(note)
-    return "", Path(path).name == "execute.raw.jsonl" and ((state or {}).get("execute") or {}).get("output_note") is True
+        return lines[3].decode("utf-8", "replace").replace("\0", ""), has and util.words_cut(note)
+    return "", has and Path(path).name == "execute.raw.jsonl"
 
 
 def output_changed(run_dir, state):

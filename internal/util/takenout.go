@@ -169,12 +169,13 @@ func noteLines(note string) [][]byte {
 	return bytes.SplitN(data, []byte("\n"), 4)
 }
 
-// saidWordsNow: changed is also true when a person deleted the note. An older ajx left no words, and no output_note in the state.
+// saidWordsNow: changed is also true when a person deleted the note. Only an agent that speaks in pieces has words.
 func saidWordsNow(path string, state M) (words string, changed bool) {
+	has := Get(state, "execute", "output_note") == true
 	if note := noteLines(StreamNote(path)); len(note) == 4 { // NUL: a hole, where a shorter text took the place while the agent went on
-		return strings.ReplaceAll(string(note[3]), "\x00", ""), lineChanged(note[2], note[3])
+		return strings.ReplaceAll(string(note[3]), "\x00", ""), has && lineChanged(note[2], note[3])
 	}
-	return "", filepath.Base(path) == "execute.raw.jsonl" && Get(state, "execute", "output_note") == true
+	return "", has && filepath.Base(path) == "execute.raw.jsonl"
 }
 
 // WordsCut: the words in this StreamNote are not what ajx wrote there.
@@ -194,8 +195,7 @@ func OutputChanged(runDir string, state M) string {
 	raw := filepath.Join(runDir, "execute.raw.jsonl")
 	note := noteLines(StreamNote(raw))
 	errs, _ := os.ReadFile(filepath.Join(runDir, "execute.stderr.txt"))
-	_, cut := saidWordsNow(raw, state)
-	switch {
+	switch _, cut := saidWordsNow(raw, state); {
 	case StreamChanged(raw, state):
 		return "execute.raw.jsonl"
 	case cut:
