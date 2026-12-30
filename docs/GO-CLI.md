@@ -359,6 +359,7 @@ also without `--json`; with `--json` the plan is the `plan` field of the `run`
 document. It also saves that plan as `matrix-plan.json`, and a copy of the
 task prompt as `task-prompt.md`, in the trial's output folder: `[trial]
 output_dir`, by default `ajx-reports/<product>/<id>/` beside the trial file.
+When that lies in your project, tell your own test tools to leave it out ([why and how](../skills/ajx/references/artifacts.md#git-and-the-output-folder)).
 A product that would lead out of `ajx-reports` (`../x`) needs its own `output_dir`.
 `status`, the console and a later `run` read that file. Like a run, a dry run
 takes the folder's lock, so it exits 3 while a run holds it. A dry run of
