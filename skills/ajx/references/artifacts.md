@@ -404,7 +404,7 @@ when the trial lies in your project. So ajx keeps copies of them, by one rule:
 | You see | What to do |
 |---|---|
 | `reports of it are gone`, `another attempt stands in its place`, `it is gone from ..., or an older one stands there`; exit code 2, of `status` 1 | nobody knows whether you or a command did that, so choose. `ajx put-back <copy>` brings back all that ajx has and moves what stands in the place to `replaced/`. For what you do not need: the printed `rm -r <copy>`. While its cleanup is owed the question names the cleanup first, and waits with the `rm` |
-| `The attempt NAME-r1 of ..., which is not in ... any more: its cleanup is not confirmed` | type the command that stands there. It works in the copy, never in your output folder, and the copy goes when the cleanup is confirmed. Or remove yourself what the attempt made, and add `--cleaned-by-hand` |
+| `The attempt NAME-r1 of ..., which is not in ... any more: its cleanup is not confirmed` | type the command that stands there. It works in the copy, never in your output folder, and the copy goes when the cleanup is confirmed, or after 90 days. Or remove yourself what the attempt made, and add `--cleaned-by-hand` |
 | `ajx keeps its reports in ... for 90 days` | plain `ajx ci` ordered new attempts in an empty folder, or another trial began there, after an ajx was killed. Nothing to do; delete that folder when you do not need it |
 | `NOTE the reports of NAME-r1 are gone ... ajx has no copy` | said once, by the run in which it happened. Later the attempt counts as one that never ran |
 | `ajx cannot tell from which files these attempts were made` | they began before `input-files.json` was made, so git, a copy or a move put them there. They count. To be sure, delete them and run again |

@@ -64,10 +64,10 @@ func (s *Session) claimOutput(out string) error {
 	}
 	if attempts && !s.o.AllowReuse {
 		return &notFreshError{out}
-	} else if !s.o.AllowReuse { // new attempts are ordered: what a killed ajx still has is named in the result
-		spec.ReportsOf(out, func(line string) { s.o.Say("ci: " + line) }).Leaves(func(string) bool { return true })
-	} else if err := runner.Question(out, true); err != nil {
-		return err
+	} else if s.o.AllowReuse { // else new attempts are ordered
+		if err := runner.Question(out, true); err != nil {
+			return err
+		}
 	}
 	if found := s.foreignFiles(out); len(found) > 0 {
 		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})

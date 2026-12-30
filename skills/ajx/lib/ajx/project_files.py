@@ -634,6 +634,8 @@ def put_back_reports(folder):
     out = kept_reports.apart_from(folder)
     if not out or folder != kept_reports.place(out):
         return "", ""
+    if kept_reports.another_trials(out):
+        return "", f"the reports in `{folder}` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command"
     os.makedirs(out, exist_ok=True)
     lock = runner.acquire_lock(Path(out))
     try:
@@ -653,8 +655,9 @@ def put_back_reports(folder):
 
 def sees_reports(out):
     """For a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done."""
+    from . import runner   # it imports this module
     for name, folder in attempts_of(out):
-        if (token := kept_reports.token_of(folder)) and not owes_in(out, name, folder):
+        if (token := kept_reports.token_of(folder)) and not owes_in(out, name, folder) and not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")):   # a copy that a person made says nothing of that
             kept_reports.drop_apart(token)
 
 

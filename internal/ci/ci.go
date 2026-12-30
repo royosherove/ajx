@@ -517,6 +517,9 @@ func (s *Session) run(ctx context.Context) int {
 		}
 	}
 	before := runner.InputsSince(sp).Refused()
+	if !o.AllowReuse { // new attempts are ordered, and nothing refuses them any more: what a killed ajx still has is named in the result
+		spec.ReportsOf(out, func(string) {}).Leaves(func(string) bool { return true })
+	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1

@@ -754,19 +754,16 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		log = func(m string) { fmt.Println(m) }
 	}
 	var reports *spec.Reports
+	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
-		another := spec.AnotherTrials(out)
-		if !another {
+		if another = spec.AnotherTrials(out); !another {
 			if err := Question(out, true); err != nil {
 				return nil, err
 			}
-		}
-		looksAgain(sp, out, log)
-		if another {
-			reports.Leaves(func(string) bool { return true })
+			looksAgain(sp, out, log)
 		}
 	}
 	var checked *matrixInspection
@@ -818,6 +815,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			stoppedSays(sp, cut, log)
 			return nil, err
 		}
+	}
+	if another { // not before: a refusal leaves all as it was
+		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
+		reports.Leaves(func(string) bool { return true })
 	}
 	plan = checked.plan
 	var runs []*Run

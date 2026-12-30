@@ -507,6 +507,8 @@ func PutBackReports(folder string) (said string, err error) {
 	out := spec.ApartFrom(folder)
 	if out == "" || folder != spec.KeptFor(out).Reports() {
 		return "", nil
+	} else if spec.AnotherTrials(out) {
+		return "", spec.Errorf("the reports in `%s` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command", folder)
 	}
 	lock, err := AcquireMatrixLock(out)
 	if err != nil {
@@ -530,7 +532,7 @@ func PutBackReports(folder string) (said string, err error) {
 // SeesReports is for a command that looked at out: a cleanup that is confirmed needs no copy apart, wherever it was done.
 func SeesReports(out string) {
 	for _, id := range AttemptsOf(out) {
-		if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) {
+		if token := util.S(util.ReadMap(StateOf(out, id))["run_token"]); token != "" && !owes(out, id) && !MadeElsewhere(filepath.Join(out, "runs", id), util.ReadMap(StateOf(out, id))) { // a copy that a person made says nothing of that
 			spec.DropApart(token)
 		}
 	}

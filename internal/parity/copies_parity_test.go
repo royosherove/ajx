@@ -111,6 +111,8 @@ func TestParityADeletedAttemptNeverCountsAfterAnEnd(t *testing.T) {
 				if r := runCLI(t, first, dir, runTrial...); r.code != 1 || starts(dir) != 2 {
 					t.Fatal(r.code, r.stdout, r.stderr)
 				}
+				copyTree(t, dir+"own", notes(dir)+"backup") // a look at that says nothing of the cleanup
+				runCLI(t, other, dir, "status", notes(dir)+"backup")
 				gone := os.RemoveAll(dir + "own")
 				if err := errors.Join(gone, os.Remove(notes(dir)+"bad"), os.Remove(notes(dir)+"good")); err != nil { // what is made now is wrong
 					t.Fatal(err)
@@ -202,6 +204,14 @@ func TestParityAfterAKillAjxAsks(t *testing.T) {
 						return
 					}
 					asked(t, other, dir, runTrial...)
+					if trial := readFile(dir + "trial.toml"); how != "all" { // a slip in the trial file: that run is refused, and the question stands
+						put(t, dir+"trial.toml", strings.Replace(trial, `product = "`, `product = "x`, 1))
+						if r := runCLI(t, first, dir, runTrial...); r.code != 2 || readFile(dir+"trial.toml") == trial {
+							t.Fatal(r.code, r.stdout, r.stderr)
+						}
+						put(t, dir+"trial.toml", trial)
+						asked(t, first, dir, runTrial...)
+					}
 					asked(t, "go", dir, "ci", "trial.toml", "--allow-reuse", "--no-synthesis", "--skip-doctor")
 					asked(t, "go", dir, "results", "trial.toml")
 					asked(t, first, dir, "report", "trial.toml")
@@ -256,6 +266,14 @@ func TestParityPlainCIAfterAKillBeginsAnew(t *testing.T) {
 		t.Fatal(r.code, r.stdout, r.stderr)
 	}
 	if err := os.RemoveAll(dir + "own"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir+"own/index.html", "a page of mine\n") // it is refused for that, and the question still stands
+	if r := runCLI(t, "go", dir, ci...); r.code != 2 || !strings.Contains(r.stdout+r.stderr, "index.html") {
+		t.Fatal(r.code, r.stdout, r.stderr)
+	}
+	asked(t, "go", dir, runTrial...)
+	if err := os.Remove(dir + "own/index.html"); err != nil {
 		t.Fatal(err)
 	}
 	r := runCLI(t, "go", dir, ci...)

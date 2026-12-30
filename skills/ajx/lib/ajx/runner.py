@@ -6219,12 +6219,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not dry_run:
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
-            another = kept_reports.another_trials(out)
-            if not another:
+            if not (another := kept_reports.another_trials(out)):
                 project_files.question(out, mine=True)
-            project_files.looks_again(spec, out, log)
-            if another:
-                reports.leaves(lambda name: True)
+                project_files.looks_again(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         def looks():
             return _refuse_recovery(spec, plan, stages, cleaned_by_hand, log) if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
@@ -6245,6 +6242,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             log("Recovering original attempts with cleanup and offline rendering only.")
         if not dry_run:
             inputs = _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports) or inputs
+        if not dry_run and another:   # not before: a refusal leaves all as it was
+            project_files.looks_again(spec, out, log)
+            reports.leaves(lambda name: True)
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         for run in runs:
             if not os.path.lexists(run.run_dir / "state.json") and reports.still_has(run.run_id, "state.json"):   # else its worker would start again
