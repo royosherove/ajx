@@ -9,7 +9,7 @@ import (
 // TestParityWhatAjxCannotHoldBack: before a start both CLIs say what of docker ajx cannot hold back, whatever form the command has, and nothing of it in a
 // trial without docker. After a kill the status and the next run say whose a thing is that came while the worker worked, before the cleanup.
 func TestParityWhatAjxCannotHoldBack(t *testing.T) {
-	const note, since = "Take it that it cannot hold back `sudo docker`, docker by its full path, or a program that talks to docker itself, also in a script.", "What came into docker while its worker worked can count as the worker's: then the cleanup removes it."
+	const note, since = "Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script.", "What came into docker while its worker worked can count as the worker's. A cleanup that removes such things then removes it too."
 	for _, c := range []struct {
 		name, teardown, script string
 		docker                 bool
@@ -38,15 +38,21 @@ func TestParityWhatAjxCannotHoldBack(t *testing.T) {
 			put(t, dir+"fixture/reset.sh", "true # "+c.script) // no docker is asked
 			typed(t, which, dir, "ajx run trial.toml --stages prepare,execute")
 			path := dir + "own/runs/a-r1/state.json"
-			state := readJSON(path)
-			state["stages"].(map[string]any)["execute"].(map[string]any)["status"] = "running" // as after a kill
-			text, _ := json.Marshal(state)
-			put(t, path, string(text))
-			for _, command := range []string{"ajx status trial.toml", "ajx run trial.toml --no-synthesis"} {
-				said = typed(t, which, dir, command)
-				before, _, _ := strings.Cut(said, "stage teardown: running")
-				if strings.Contains(before, since) != c.docker {
-					t.Errorf("%s: %s: %s: %s", which, c.name, command, said)
+			for _, stage := range []string{"execute", "teardown"} {
+				state := readJSON(path)
+				stages := state["stages"].(map[string]any)
+				if stage == "teardown" {
+					delete(state, "teardown")
+				}
+				stages[stage].(map[string]any)["status"] = "running" // as after a kill
+				text, _ := json.Marshal(state)
+				put(t, path, string(text))
+				for _, command := range []string{"ajx status trial.toml", "ajx run trial.toml --no-synthesis --stages teardown"} {
+					said = typed(t, which, dir, command)
+					before, _, _ := strings.Cut(said, "stage teardown: running")
+					if strings.Contains(before, since) != c.docker {
+						t.Errorf("%s: %s: %s: %s: %s", which, c.name, stage, command, said)
+					}
 				}
 			}
 		}

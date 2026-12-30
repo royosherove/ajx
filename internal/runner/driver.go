@@ -244,6 +244,7 @@ func (r *Run) detectInterrupted() error {
 			return err
 		}
 	}
+	killed := slices.ContainsFunc([]string{"execute", "verify", "teardown"}, func(stage string) bool { return r.Status(stage) == "running" })
 	if r.Status("execute") == "running" {
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
@@ -262,6 +263,8 @@ func (r *Run) detectInterrupted() error {
 			return err
 		}
 		r.Log(fmt.Sprintf("[%s] execute was interrupted; keeping its evidence, not re-running the task", r.RunID))
+	}
+	if killed {
 		if said := spec.CountsAsWorkers(r.Spec); said != "" { // the cleanup comes next, and not each person asked for the status
 			r.Log(fmt.Sprintf("[%s] %s", r.RunID, strings.TrimSpace(said)))
 		}

@@ -572,7 +572,7 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 		way += cutSays
 	}
 	if me && SpeaksOfDocker(sp) { // not by the form of a command: a script can have each
-		way += " ajx holds back some plain `docker` commands that would remove what is yours, not all. Take it that it cannot hold back `sudo docker`, docker by its full path, or a program that talks to docker itself, also in a script."
+		way += " If they use docker, ajx holds back only some plain `docker` commands that would remove what is yours. Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script."
 	}
 	return []string{fmt.Sprintf("These commands run %s: %s. Which database, server or account they use, ajx cannot see. %s", who, strings.Join(named, "; "), way)}
 }

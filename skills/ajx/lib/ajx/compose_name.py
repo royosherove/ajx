@@ -200,24 +200,15 @@ def fixed_names(spec, read=lambda file, text: None):
 
 def speaks_of_docker(spec):
     """A command of the trial or its worker, or a file of the project that can lead a command, works with docker."""
-    commands = "\n".join(str(spec.get(key)) for key in ("setup", "preflight", "verify", "teardown", "adapters"))
-    if _WORKS_WITH_DOCKER.search(commands):
-        return True
-    key, texts = f"{spec['path']} {spec['task'].get('fixture_dir')} {commands}", []
-    says, at = _READ.get(key, (False, None))
-    if at is None or time.monotonic() - at >= 60:
+    texts = [str(spec.get(key)) for key in ("setup", "preflight", "verify", "teardown", "adapters")]
+    if not _WORKS_WITH_DOCKER.search("\n".join(texts)):
         fixed_names(spec, lambda file, text: texts.append(f"{file}\n{text}"))
-        says = any(map(_WORKS_WITH_DOCKER.search, texts))
-        _READ[key] = says, time.monotonic()
-    return says
-
-
-_READ = {}   # the page asks every few seconds, and a project can have thousands of files
+    return any(map(_WORKS_WITH_DOCKER.search, texts))
 
 
 def counts_as_workers(spec):
     """Stands before the cleanup of an attempt whose ajx was killed; "" for a trial without docker."""
-    return "What came into docker while its worker worked can count as the worker's: then the cleanup removes it. " if speaks_of_docker(spec) else ""
+    return "What came into docker while its worker worked can count as the worker's. A cleanup that removes such things then removes it too. " if speaks_of_docker(spec) else ""
 
 
 def _literal_names(text, file):
