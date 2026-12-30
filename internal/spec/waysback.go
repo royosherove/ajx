@@ -41,6 +41,7 @@ type StartingFile struct {
 	Stops bool   // no worker starts while the workspace's copy leads there
 	Cured bool   // a [[setup]] command seems to settle it; the run looks again
 	Early bool   // no [[setup]] starts either: it would write there already
+	Calm  bool   // to know: a NOTE, no warning
 	own   string // a build folder of its own, or a record: the copy starts without what is in it
 	note  string // the one file that is left in it, which says so
 }
@@ -75,6 +76,7 @@ var (
 	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
 	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
+	configures  = regexp.MustCompile("(?m)(?:^|[;&|({\"'`]|\\b(?:then|do|else|eval|exec|env|time|(?:ba|z)?sh|\\w+=\\S*)[ \\t])[ \\t]*[\"']?(?:[\\w./${}-]*/)?configure(?:[\\s\"';&|)]|$)") // not cat configure.log
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
@@ -163,7 +165,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}, packs: map[string]string{}, folders: map[string]bool{}}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}, packs: map[string]string{}, folders: map[string]bool{}, configured: map[string]bool{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -192,6 +194,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	b.look(b.root)
 	b.askedWhere()
 	b.sayNames()
+	b.sayConfigured()
 	b.sayRunning()
 	if texts {
 		b.sayCoverage()
@@ -222,15 +225,21 @@ func firstCommands(sp M) (texts []string) {
 	return texts
 }
 
-// StartingFileWarnings are the texts that validate and a run print as warnings.
-func StartingFileWarnings(sp M) []string {
-	var out []string
+// StartingFileWords are the texts that validate and a run print as warnings, and as notes.
+func StartingFileWords(sp M) (warnings, notes []string) {
 	for _, f := range StartingFiles(sp) {
-		if !f.Cured {
-			out = append(out, f.Text)
+		if f.Calm {
+			notes = append(notes, f.Text)
+		} else if !f.Cured {
+			warnings = append(warnings, f.Text)
 		}
 	}
-	return out
+	return warnings, notes
+}
+
+func StartingFileWarnings(sp M) []string {
+	warnings, _ := StartingFileWords(sp)
+	return warnings
 }
 
 // LeadsBack is why nothing may start in the prepared workspace, "" for none: what
@@ -323,6 +332,8 @@ type waysBack struct {
 	keys           []string          // each way to write the folder has one of these
 	binary         map[string]string // of the files that name the person's folder, the binary ones, and what to remove in the workspace: see wayOut
 	counted        []string          // the data that coverage.py left
+	configured     map[string]bool   // the folders where autoconf's configure worked
+	healthy        [][3]string       // of those where nothing leads back for sure: the folder in the project, its place then, and the source
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -605,6 +616,13 @@ func (b *waysBack) build(dir, rel string) bool {
 				more = nil
 			}
 		}
+		if b.texts && tool.file == "config.status" && len(at) > 0 {
+			b.configured[dir] = true
+			nested := slices.ContainsFunc(b.healthy, func(above [3]string) bool { return inside(filepath.Join("/", rel), filepath.Join("/", above[0])) }) // that one's configure sets it up too
+			if n < 0 && !part && !nested && b.persons(at[0], made) {
+				b.healthy = append(b.healthy, [3]string{rel, at[0], append(source, ".")[0]})
+			}
+		}
 		if n < 0 {
 			continue
 		}
@@ -654,15 +672,46 @@ func (b *waysBack) build(dir, rel string) bool {
 			b.add(file, cures, "leads to "+place+leadsThere, "Remove what the build made in "+at[0]+" first ("+distclean+")")
 			continue
 		}
-		clone := ""
-		if _, err := os.Stat(filepath.Join(top, ".git")); err == nil {
-			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)"
-		}
 		b.add(file, cures, "leads to "+place+leadsThere, "What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. "+
-			"Set task.fixture_dir to a clean copy of "+top+", or to your folder in one"+clone+", or remove what the build made first ("+distclean+"). "+
+			"Set task.fixture_dir to a clean copy of "+top+", or to your folder in one"+cloneOf(top)+", or remove what the build made first ("+distclean+"). "+
 			"A plain cp -r is not clean: it takes the old build along, and that still leads there")
 	}
 	return false
+}
+
+func cloneOf(top string) string {
+	if _, err := os.Stat(filepath.Join(top, ".git")); err != nil {
+		return ""
+	}
+	return " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)"
+}
+
+// sayConfigured: how a Makefile or a test hands on the path that configure gave it, ajx does not try to know: each project has a way of its own.
+func (b *waysBack) sayConfigured() {
+	texts := b.setup
+	for _, cmd := range util.Maps(b.sp["preflight"]) {
+		texts += util.S(cmd["run"]) + "\n"
+	}
+	wrapper := func(n [2]string) bool { return isDir(filepath.Join(b.root, filepath.Dir(n[0]), ".libs")) } // libtool's: that is a warning already
+	if configures.MatchString(comment.ReplaceAllString(texts, "")) || slices.ContainsFunc(b.naming, wrapper) {
+		return
+	}
+	var files, places, runs []string
+	for _, h := range b.healthy {
+		if h[0] != "." && b.cured(h[0]) {
+			continue
+		}
+		run := `eval "` + h[2] + `/configure $(./config.status --config)" && make`
+		if h[0] != "." {
+			run = "(cd " + shellPath(h[0]) + " && " + run + ")"
+		}
+		files, places, runs = append(files, filepath.Join(h[0], "config.status")), append(places, h[1]), append(runs, run)
+	}
+	if len(files) > 0 {
+		b.found = append(b.found, StartingFile{File: files[0], Calm: true, Text: fmt.Sprintf("starting files: configure worked in %s (%s), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "+
+			"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = %s: it configures the copy with your own options. Or set task.fixture_dir to a clean copy of %s%s, and configure and build it in a [[setup]]",
+			strings.Join(places, ", "), someOf(files), tomlText(strings.Join(runs, " && ")), b.fixture, cloneOf(b.fixture))})
+	}
 }
 
 // pnp: Yarn's Plug'n'Play counts folders up from the project to its cache. Only a word, for Yarn alone knows its cache.
@@ -1488,7 +1537,7 @@ func (b *waysBack) toolMade(path, rel, text string) bool {
 		if (top == "config" || gitOwn(top)) && isFile(filepath.Join(dir, "HEAD")) && isDir(filepath.Join(dir, "objects")) {
 			return true // OwnCopy settles it
 		}
-		if made && (isFile(filepath.Join(dir, "CMakeCache.txt")) || isFile(filepath.Join(dir, "config.status"))) {
+		if made && (isFile(filepath.Join(dir, "CMakeCache.txt")) || b.configured[dir]) { // another tool's config.status is looked at by nobody
 			return true
 		}
 	}

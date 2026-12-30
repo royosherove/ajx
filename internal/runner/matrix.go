@@ -878,9 +878,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if err != nil {
 			return nil, &interruptError{}
 		}
+		var calm []string
 		more, err := util.While(ctx, func() (more []string) {
 			if len(starts) > 0 {
-				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts), spec.CargoWarnings(sp, starts))
+				more, calm = spec.StartingFileWords(sp)
+				more = slices.Concat(more, spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts), spec.CargoWarnings(sp, starts))
 			}
 			if !o.DryRun {
 				more = append(more, PreparedInside(sp, plan)...)
@@ -895,7 +897,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log("WARNING " + w)
 		}
 		if !o.DryRun {
-			notes := spec.CheckPlaceNotes(sp, starts)
+			notes := append(calm, spec.CheckPlaceNotes(sp, starts)...)
 			if len(starts) > 0 {
 				notes = append(append(notes, spec.LeftOutNotes(sp)...), spec.FileCheckNotes(sp)...)
 			}

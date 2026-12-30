@@ -44,6 +44,7 @@ _STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|el
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
+CONFIGURES = re.compile(r"""(?:^|[;&|({"'`]|\b(?:then|do|else|eval|exec|env|time|(?:ba|z)?sh|\w+=\S*)[ \t])[ \t]*["']?(?:[\w./${}-]*/)?configure(?:[\s"';&|)]|$)""", re.M | re.A)   # not cat configure.log
 PATH_NAME = re.compile(r"""^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$""", re.M | re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
 # What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
@@ -113,6 +114,7 @@ class StartingFile:
     stops: bool = False  # no worker starts while the workspace's copy leads there
     cured: bool = False  # a [[setup]] command seems to settle it; the run looks again
     early: bool = False  # no [[setup]] starts either: it would write there already
+    calm: bool = False   # to know: a NOTE, no warning
     own: str = ""        # a build folder of its own, or a record: the copy starts without what is in it
     note: str = ""       # the one file that is left in it, which says so
 
@@ -127,6 +129,7 @@ def starting_files(spec, texts=True):
     look.walk()
     look.asked_where()
     look.say_names()
+    look.say_configured()
     look.say_running()
     if texts:
         look.say_coverage()
@@ -135,9 +138,14 @@ def starting_files(spec, texts=True):
     return look.found
 
 
+def starting_file_words(spec):
+    """The texts that validate and a run print as warnings, and as notes."""
+    found = starting_files(spec)
+    return [f.text for f in found if not f.cured and not f.calm], [f.text for f in found if f.calm]
+
+
 def starting_file_warnings(spec):
-    """The texts that validate and a run print as warnings."""
-    return [f.text for f in starting_files(spec) if not f.cured]
+    return starting_file_words(spec)[0]
 
 
 def leads_back(spec, workspace, next, was=""):
@@ -275,6 +283,8 @@ class _WaysBack:
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
+        self.configured = set()   # the folders where autoconf's configure worked
+        self.healthy = []         # of those where nothing leads back for sure: the folder in the project, its place then, and the source
         self.spec = spec
         self.early = _first_commands(spec) if spec else []
         # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
@@ -430,6 +440,11 @@ class _WaysBack:
             place = next((p for p in more + source + (at if file != "config.status" else []) if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
             if not place and file == "config.status" and at and (place := self.used_in_flags(folder, text, at[0], made)):
                 more = []
+            if self.texts and file == "config.status" and at:
+                self.configured.add(folder)
+                nested = any(_inside(f"/{rel}", os.path.normpath(f"/{above[0]}")) for above in self.healthy)   # that one's configure sets it up too
+                if not place and not part and not nested and self.persons(at[0], made):
+                    self.healthy.append((rel, at[0], (*source, ".")[0]))
             if not place:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
@@ -456,12 +471,27 @@ class _WaysBack:
                 self.add(file, cures, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
                 continue
             top = source if _inside(self.fixture, source) else self.typed   # a source above the project
-            clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)" if os.path.exists(f"{top}/.git") else ""
             self.add(file, cures, f"leads to {place}{LEADS}",
                      f"What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. Set task.fixture_dir to a clean copy of {top}, "
-                     f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "
+                     f"or to your folder in one{_clone_of(top)}, or remove what the build made first ({DISTCLEAN}). "
                      "A plain cp -r is not clean: it takes the old build along, and that still leads there")
         return False
+
+    def say_configured(self):
+        """How a Makefile or a test hands on the path that configure gave it, ajx does not try to know: each project has a way of its own."""
+        texts = self.setup + "".join(f"{c.get('run') or ''}\n" for c in (self.spec or {}).get("preflight") or [])
+        wrapped = any(os.path.isdir(os.path.join(self.root, os.path.dirname(rel), ".libs")) for rel, _ in self.naming)   # libtool's: that is a warning already
+        healthy = [h for h in self.healthy if h[0] == "." or not self.cured(h[0])]
+        if not healthy or wrapped or CONFIGURES.search(re.sub(r"(?m)^[ \t]*#.*$", "", texts)):
+            return
+        files, runs = [os.path.normpath(f"{rel}/config.status") for rel, _, _ in healthy], []
+        for rel, _, source in healthy:
+            run = f'eval "{source}/configure $(./config.status --config)" && make'
+            runs.append(run if rel == "." else f"(cd {_shell_path(rel)} && {run})")
+        self.found.append(StartingFile(files[0], (
+            f"starting files: configure worked in {', '.join(place for _, place, _ in healthy)} ({_some_of(files)}), and what it wrote there knows that path. In the copy a check can then run or read what is built there, "
+            f"not what the worker built: right work can fail, and broken work can pass. To end that, add a [[setup]] with run = {json.dumps(' && '.join(runs), ensure_ascii=False)}: it configures the copy with your own options. "
+            f"Or set task.fixture_dir to a clean copy of {self.fixture}{_clone_of(self.fixture)}, and configure and build it in a [[setup]]"), calm=True))
 
     def pnp(self, folder, rel):
         """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""
@@ -843,7 +873,7 @@ class _WaysBack:
             top = path[len(folder):].lstrip("/").split("/")[0]
             if (top == "config" or GIT_OWN.fullmatch(top)) and os.path.isfile(f"{folder}/HEAD") and os.path.isdir(f"{folder}/objects"):
                 return True   # owncopy settles it
-            if made and any(os.path.isfile(f"{folder}/{name}") for name in ("CMakeCache.txt", "config.status")):
+            if made and (os.path.isfile(f"{folder}/CMakeCache.txt") or folder in self.configured):   # another tool's config.status is looked at by nobody
                 return True
         return False
 
@@ -1245,6 +1275,10 @@ def _plain(text, file):
         return json.loads(f'"{text}"') if file.endswith(".json") else text
     except ValueError:
         return text
+
+
+def _clone_of(top):
+    return f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)" if os.path.exists(f"{top}/.git") else ""
 
 
 def _some_of(files):

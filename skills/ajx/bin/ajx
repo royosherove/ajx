@@ -644,7 +644,7 @@ def cmd_doctor(args):
     if spec:
         for found in waysback.starting_files(spec):
             stops = found.early or found.stops and not spec["setup"]  # no attempt of this trial would start its worker
-            print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
+            print(f"    {'FAILED' if stops else 'NOTE' if found.cured or found.calm else 'WARNING'} {found.text}")
             ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)) + specmod.account_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
@@ -1299,11 +1299,12 @@ def _task_warnings(spec):
 
 
 def _trial_warnings(spec, plan):
-    """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    """The warnings about the trial as a whole, in the order validate and the dry run print them, and notes about its starting files."""
+    starting, notes = waysback.starting_file_words(spec)
+    return (_task_warnings(spec) + starting + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan)), notes
 
 
 def cmd_validate(args):
@@ -1328,9 +1329,10 @@ def cmd_validate(args):
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
     unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
-    for warning in util.say_when_slow()(_trial_warnings)(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
+    warnings, calm = util.say_when_slow()(_trial_warnings)(spec, plan)
+    for warning in warnings + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+    for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1529,10 +1531,11 @@ def _starts(args, spec, stages, only_runs, log):
     if args.dry_run:
         # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
         # must not be edited: it gets no such warning.
-        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
+        warnings, calm = ([], []) if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))
+        for warning in warnings:
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+        for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
