@@ -58,7 +58,7 @@ type Run struct {
 	explicitRelease bool
 	olderOwes       bool     // an older ajx left the mark preflight_made to this one
 	workerRan       bool     // by this process
-	beganHere       bool     // this process prepared the attempt, so this cleanup is not one that was owed
+	beganHere       bool     // this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
@@ -74,6 +74,8 @@ type Run struct {
 	guardMissing    M
 	dockerKnown     map[string]bool
 	dockerFrom      string // the first command of this ajx
+	preparedHere    bool   // by this ajx
+	dockerGap       bool   // something came into docker before this ajx, while none worked on the attempt
 	dockerHangs     bool
 	dockerIs        string // the server at the last look
 	afterDocker     func()
@@ -2382,7 +2384,7 @@ func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
 // that they name and that this attempt may not have made. The person can have started it since. The script before docker
 // holds that too (lookAtDocker), but it does not see `sudo docker` or a full path: there only these words tell.
 func (r *Run) othersStack(ctx *plugin.Ctx) string {
-	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
+	if r.beganHere && !r.dockerGap || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""
 	}
 	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))

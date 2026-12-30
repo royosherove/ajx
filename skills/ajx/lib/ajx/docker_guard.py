@@ -91,7 +91,7 @@ def stands(run, ctx, at):
         run.docker_hangs = False
     run.docker_is = ""
     _is_right(run)
-    run.docker_from = run.docker_from or time.time()
+    run.docker_from, run.prepared_here = run.docker_from or time.time(), run.prepared_here or at == "prepare"
     theirs = _look(run, first=at == "prepare")
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(docker, None, "--version", most=2)[0]):   # it does not know these questions
         if at == "prepare" and compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"):
@@ -279,7 +279,7 @@ def _look(run, first=False):
             return None
     brought = docker_notes.did(run, "brought")
     last, known = (run.state.get("docker_seen") or {}).get("last"), run.docker_known
-    again = known is None and (last is not None or not run.began_here)   # the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
+    again = known is None and (last is not None or not run.prepared_here)   # the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
     seen = run.state.setdefault("docker_seen", {"trial": docker_notes.trial_key(run), "theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command: docker was off then, so only the age of a thing tells
     prepare = run.state["stages"].get("prepare") or {}
     begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
@@ -288,7 +288,7 @@ def _look(run, first=False):
         return begins is not None and made is not None and made + 1 < begins
 
     execute = inputfiles._dict(run.state.get("execute"))
-    start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
+    start, stop = map(compose_name._seconds, (execute.get("started_at"), execute.get("stopped_at") or run.state.get("worker_until")))
 
     def by_worker(made):   # docker tells whole seconds
         return None not in (start, stop, made) and start < made + 1 and made <= stop
@@ -316,7 +316,9 @@ def _look(run, first=False):
         return any(each and each in name for each in (*homes, run.state.get("run_token")))
 
     def gap(name, key, made):   # it came while no ajx worked on the attempt
-        return again and key not in before and not fresh(key, made) and not by_worker(made) and not named(name)
+        since = again and key not in before and not fresh(key, made) and not by_worker(made) and not named(name)
+        run.docker_gap = run.docker_gap or since
+        return since
 
     def tell(kind, name, key, is_theirs):
         if is_theirs:
@@ -338,7 +340,7 @@ def _look(run, first=False):
         key = _key("container", name, project) if project else ident
         if key not in theirs and fresh(ident, made) and not in_attempt:
             ours.add(ident)
-        is_theirs = first or folder or old(made) or blind and not named(name) or gap(name, ident, made)
+        is_theirs = gap(name, ident, made) or first or folder or old(made) or blind and not named(name)
         if in_attempt:   # compose makes a container anew: under this name the person had one when that attempt began, or nobody knows
             is_theirs = not its and (note is None or note.get("late") or key in (note.get("theirs") or ()))
         is_theirs = tell("container", name, key, key in theirs or bool(is_theirs) and ident not in ours and ident not in earlier)

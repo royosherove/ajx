@@ -1892,10 +1892,10 @@ class Run(held_sign_in.Holder):
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     not_begun = False   # a stop came before the first command of the stage
-    began_here = False  # this process prepared the attempt, so this cleanup is not one that was owed
+    began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = docker_from = None   # see docker_guard.py
+    guard_folder = guard_also = guard_files = docker_known = docker_ctx = docker_is = docker_from = prepared_here = docker_gap = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing, guard_alone, docker_noted, note_lost, notes_off = False, False, None, "", False, False, ""
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2280,7 +2280,7 @@ class Run(held_sign_in.Holder):
 
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
-        self.began_here = self.began_here or stage == "prepare"
+        self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
                 was = self.state["stages"].get(stage)
@@ -3944,7 +3944,7 @@ class Run(held_sign_in.Holder):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
         and that this attempt may not have made. The person can have started it since. The script before docker holds that
         too (docker_guard), but it does not see `sudo docker` or a full path: there only these words tell."""
-        if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
+        if self.began_here and not self.docker_gap or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
             return ""
         cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
         began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
@@ -5172,7 +5172,10 @@ class Run(held_sign_in.Holder):
         if self.status("teardown") == "running" and (self.state.get("teardown") or {}).get("status") == "ok":
             self.mark("teardown", "done")  # every command had passed; only the mark of its end is missing
         if self.status("execute") == "running":
+            works = worker_owner.worker_left(self.process_record)
             self._end_worker(recovery=True)
+            if works:   # until now: what docker got meanwhile can be its own
+                self.state["worker_until"] = util.now()
             self._end_recorded_container()
             ex = self.state.get("execute") or {}
             # When the task ended is not known: this is only when somebody looked. Its owner saw it, but of a container only

@@ -245,8 +245,12 @@ func (r *Run) detectInterrupted() error {
 		}
 	}
 	if r.Status("execute") == "running" {
+		works := len(util.RecordedWorkerLeft(r.processRecordPath())) > 0
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
+		}
+		if works { // until now: what docker got meanwhile can be its own
+			r.State["worker_until"] = util.Now()
 		}
 		ex := util.Copy(r.execState())
 		ex["stop_reason"] = "interrupted"
@@ -797,7 +801,7 @@ var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure",
 
 // begin marks a stage as running.
 func (r *Run) begin(stage string) error {
-	r.beganHere = r.beganHere || stage == "prepare"
+	r.beganHere = r.beganHere || stage == "prepare" || stage == "execute"
 	was := r.stages()[stage]
 	begins := func() error { return r.mark(stage, "running", nil) }
 	var err error

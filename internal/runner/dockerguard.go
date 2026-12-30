@@ -54,7 +54,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	r.dockerIs = ""
 	r.dockerIsRight(docker, env)
-	r.dockerFrom = util.OrStr(r.dockerFrom, util.Now())
+	r.dockerFrom, r.preparedHere = util.OrStr(r.dockerFrom, util.Now()), r.preparedHere || at == "prepare"
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
@@ -521,8 +521,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	brought, grown := r.guardDid("brought"), false
 	last, listed := seen["last"]
-	again := r.dockerKnown == nil && (listed || !r.beganHere) // the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
-	late := !first && (seen == nil || seen["late"] == true)   // no list from before the first command: docker was off then, so only the age of a thing tells
+	again := r.dockerKnown == nil && (listed || !r.preparedHere) // the first look of this ajx at an attempt of the one before. That one can have got no list: docker was off
+	late := !first && (seen == nil || seen["late"] == true)      // no list from before the first command: docker was off then, so only the age of a thing tells
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
 	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))
 	old := func(made time.Time, bad error) bool {
@@ -530,7 +530,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	known := r.dockerKnown
 	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
-	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at")))
+	stop, err2 := util.ParseTS(util.OrStr(util.S(util.Get(r.State, "execute", "stopped_at")), util.S(r.State["worker_until"])))
 	byWorker := func(made time.Time, bad error) bool { // docker tells whole seconds
 		return err1 == nil && err2 == nil && bad == nil && made.Add(time.Second).After(start) && !made.After(stop)
 	}
@@ -580,7 +580,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		return slices.ContainsFunc(names, func(each string) bool { return each != "" && strings.Contains(name, each) })
 	}
 	gap := func(name, key string, made time.Time, bad error) bool { // it came while no ajx worked on the attempt
-		return again && !before[key] && !fresh(key, made, bad) && !byWorker(made, bad) && !named(name)
+		since := again && !before[key] && !fresh(key, made, bad) && !byWorker(made, bad) && !named(name)
+		r.dockerGap = r.dockerGap || since
+		return since
 	}
 	tell := func(thing string, key string, isTheirs bool) {
 		if isTheirs {
@@ -616,7 +618,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		if fresh(id, made, bad) && !theirs[key] && !inAttempt {
 			ours[id] = true
 		}
-		isTheirs := first || where != "" || old(made, bad) || blind && !named(name) || gap(name, id, made, bad)
+		isTheirs := gap(name, id, made, bad) || first || where != "" || old(made, bad) || blind && !named(name)
 		if inAttempt { // compose makes a container anew: under this name the person had one when that attempt began, or nobody knows
 			isTheirs = !its && (note == nil || note["late"] == true || slices.Contains(util.Strings(note["theirs"]), key))
 		}
