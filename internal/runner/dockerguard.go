@@ -103,8 +103,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	if alone {
 		err = r.guardAlone
 	}
-	if at == "prepare" && r.notesOff != "" && r.dockerNoted { // before the first worker
-		r.Log(fmt.Sprintf("[%s] WARNING %s. Until that is right the cleanup holds each docker container, volume and network that a worker makes under a fixed name, and you remove it yourself", r.RunID, r.notesOff))
+	if at == "prepare" && r.dockerNoted && r.notesFail() != "" { // before the first worker
+		r.Log(fmt.Sprintf("[%s] WARNING %s. Until that is right the cleanup holds each docker container, volume and network that a worker makes under a fixed name, and you remove it yourself", r.RunID, r.notesFail()))
 	}
 	if err != nil && at == "teardown" && moved && !alone {
 		r.guardMissing = r.heldDocker(elsewhere)
@@ -444,8 +444,11 @@ func (r *Run) heldDocker(names string) M {
 	if r.notesOff != "" {
 		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name"
 	}
+	if r.guardDid("named") {
+		look = "type each docker command here with the same `--context`, `-H` or variable as the cleanup, " + look
+	}
 	return M{"why": why,
-		"step": "Look at it with `docker ps -a` and `docker volume ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
+		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
 		"or": look + "remove it with `docker rm -f" + containers + rest + "`"}
 }
 
@@ -528,6 +531,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		return into
 	}
+	met := util.Strings(seen["met"]) // in the stack of another attempt: not this one's, but its note says nothing against that one
 	theirs, ours := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"])
 	r.noteDocker(false)                                           // a disk that is full by now shows only so
 	r.notesOff = util.OrStr(util.S(seen["notes"]), r.notesFail()) // what was missed meanwhile stays unknown when it is right again
@@ -625,8 +629,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
-			if isTheirs = isTheirs || others || !busy[project]; first && busy[project] && !others && !theirs[key] {
-				r.met = append(r.met, key)
+			if isTheirs = isTheirs || others || !busy[project]; first && !others && !theirs[key] {
+				met = append(met, key)
 			}
 		} else if project != "" {
 			isTheirs = first || !byWorker
@@ -656,6 +660,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	if blind {
 		record["notes"] = r.notesOff
+	}
+	if len(met) > 0 {
+		record["met"] = anyList(met)
 	}
 	if used = used || brought; used {
 		record["used"] = true

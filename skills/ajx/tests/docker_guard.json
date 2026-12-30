@@ -436,7 +436,7 @@
     "network devnet",
     "volume shop_data"
    ],
-   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/trial.toml/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name",
+   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/trial.toml/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name",
    "theirs": true
   },
   {
@@ -803,7 +803,7 @@
    "left": [
     "volume w1"
    ],
-   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/state/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name"
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/state/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name"
   },
   {
    "name": "the same, and the folder is right again before the cleanup",
@@ -812,7 +812,7 @@
    "left": [
     "volume w1"
    ],
-   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make it a folder that you can write in: `ls -ld HERE/state/ajx/docker` shows what is wrong), so ajx holds all that has neither its run token nor its workspace's name"
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/state/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name"
   },
   {
    "name": "no folder for the notes: a leftover of the same trial goes",
@@ -840,9 +840,9 @@
    "held": "volume more"
   },
   {
-   "name": "a worker's stack stands while another attempt begins that has nothing to do with it",
+   "name": "a worker's stack stands while another attempt begins that has nothing to do with it, also when that one is called again",
    "volume": false,
-   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#docker compose -p shop down -v#' -e 's#docker compose -p shop up -d#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p shop up -d; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#true#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#docker compose -p shop down -v#' -e 's#docker compose -p shop up -d#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p shop up -d; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#true#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; ajx run t1.toml --runs a-r1 --stages teardown,render >>b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
   }

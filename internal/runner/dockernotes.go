@@ -53,7 +53,7 @@ func (r *Run) notesFail() string {
 			return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
 		}
 		home = filepath.Join(filepath.Dir(home), "docker")
-		return "the notes folder " + home + " cannot be written (make it a folder that you can write in: `ls -ld " + util.ShellQuote(home) + "` shows what is wrong)"
+		return "the notes folder " + home + " cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld " + util.ShellQuote(home) + "`)"
 	}
 	entries, _ := os.ReadDir(home)
 	for _, e := range entries {
@@ -95,7 +95,7 @@ func (r *Run) noteDocker(over bool) {
 		}
 	}
 	started, _ := util.ProcessStart(os.Getpid())
-	theirs := slices.DeleteFunc(util.Strings(seen["theirs"]), func(key string) bool { return slices.Contains(r.met, key) })
+	theirs := slices.DeleteFunc(util.Strings(seen["theirs"]), func(key string) bool { return slices.Contains(util.Strings(seen["met"]), key) }) // see lookAtDocker
 	r.noteLost = r.noteLost || nil != util.WriteJSON(path, M{"theirs": anyList(theirs), "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
 }
 

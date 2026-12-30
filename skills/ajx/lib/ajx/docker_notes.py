@@ -48,7 +48,7 @@ def fail(run):
         if not kept.home():
             return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
         place = Path(kept.home()).with_name("docker")
-        return f"the notes folder {place} cannot be written (make it a folder that you can write in: `ls -ld {shlex.quote(str(place))}` shows what is wrong)"
+        return f"the notes folder {place} cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld {shlex.quote(str(place))}`)"
     for each in filter(lambda each: _WORKSPACE.fullmatch(each.name), folder.iterdir()):
         try:
             read = inputfiles._dict(util.read_json(each, {"gone": "just now"}))
@@ -74,7 +74,7 @@ def write(run, over=False):
                 if each.name != ".gitignore" and time.time() - each.lstat().st_mtime > (7 if each.name.startswith(_GUARD) else _DAYS) * 86400:
                     remove(each)
     try:
-        util.write_json(folder / name, {"theirs": [key for key in seen.get("theirs") or () if key not in run.met], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
+        util.write_json(folder / name, {"theirs": [key for key in seen.get("theirs") or () if key not in (seen.get("met") or ())], "ours": seen.get("ours") or [], "late": bool(seen.get("late")), "over": over,
                                         "pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()})
     except OSError:
         run.note_lost = True
