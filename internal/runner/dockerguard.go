@@ -445,7 +445,7 @@ func (r *Run) heldDocker(names string) M {
 		why += ". It may be the attempt's: " + r.notesOff + ", so ajx holds all that has neither its run token nor its workspace's name"
 	}
 	if r.guardDid("named") {
-		look = "type each docker command here with the same `--context`, `-H` or variable as the cleanup, " + look
+		look = "give each docker command here the `--context`, `-H` or variable of the cleanup command that names this, when it has one, " + look
 	}
 	return M{"why": why,
 		"step": "Look at it with `docker ps -a`, `docker volume ls` and `docker network ls`: it can be yours, or what the worker of an earlier attempt of this trial left", "own": own,
@@ -550,6 +550,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	own, root := util.S(r.State["compose_project"]), resolvePath(util.S(util.Get(r.Spec, "trial", "workspace_root")))
 	used := false                                      // something of the attempt is there
 	whose, now := map[string]bool{}, map[string]bool{} // whose: a compose project that is there; true: not the attempt's
+	killed := map[string]bool{}                        // the attempt that has it did not come to its end: whose a thing in it is nobody can say for it
 	mine, busy := map[string]bool{}, map[string]bool{} // of these: this attempt has a container in it, or another one that is at work now
 	homes := []string{own}                             // the names of its workspaces
 	for _, folder := range util.Strings(r.State["earlier_workspaces"]) {
@@ -601,6 +602,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		tell("container "+name, key, isTheirs)
 		if row[2] != "" {
 			whose[row[2]] = whose[row[2]] || isTheirs
+			killed[row[2]] = killed[row[2]] || !its && note["over"] != true && !atWork(note)
 			mine[row[2]], busy[row[2]] = mine[row[2]] || its, busy[row[2]] || !its && atWork(note)
 		}
 	}
@@ -629,7 +631,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		isTheirs := first || old(made, err)
 		if project != "" && there { // a container of an attempt says nothing about data that was there before it
-			if isTheirs = isTheirs || others || !busy[project]; first && !others && !theirs[key] {
+			if isTheirs = isTheirs || others || !busy[project]; first && !others && !killed[project] && !theirs[key] {
 				met = append(met, key)
 			}
 		} else if project != "" {

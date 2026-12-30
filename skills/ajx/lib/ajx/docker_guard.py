@@ -288,6 +288,7 @@ def _look(run, first=False):
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     homes = {own, *(os.path.basename(str(each)).lower() for each in run.state.get("earlier_workspaces") or ())}   # the names of its workspaces
     found, whose, new, used = unknown, {}, set(), brought   # used: something of the attempt is there
+    killed = set()   # the attempt that has it did not come to its end: whose a thing in it is nobody can say for it
     mine, busy = set(), set()   # compose projects in which this attempt has a container, or another one that is at work now
 
     def named(name):
@@ -323,6 +324,8 @@ def _look(run, first=False):
                 mine.add(project)
             elif docker_notes.at_work(note):
                 busy.add(project)
+            elif not (note or {}).get("over"):
+                killed.add(project)
     execute = inputfiles._dict(run.state.get("execute"))
     start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
 
@@ -348,7 +351,7 @@ def _look(run, first=False):
         is_theirs = first or old(made)
         if project and others is not None:   # a container of an attempt says nothing about data that was there before it
             is_theirs = is_theirs or others or project not in busy
-            if first and not others and key not in theirs:
+            if first and not others and project not in killed and key not in theirs:
                 met.append(key)
         elif project:
             is_theirs = first or not by_worker
