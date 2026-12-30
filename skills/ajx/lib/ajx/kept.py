@@ -227,11 +227,10 @@ class Store:
         return f"{self.out}/{name}" if name in OUT_FILES else f"{self.runs()}/{name}"
 
     def looks(self):
-        """The first looks of those attempts, by their files: in the reports, or in the store when these are gone or in question."""
-        from . import kept_reports   # it imports this module
-        asked, stored = kept_reports.left(self.out), Path(f"{self.dir}/reports").glob("runs/*/project-files")
-        return sorted(path for path in Path(self.out).glob("runs/*/project-files") if path.parent.name not in asked) + sorted(
-            path for path in stored if path.parent.name in asked or not os.path.lexists(f"{self.out}/runs/{path.parent.name}/state.json"))
+        """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
+        stored = Path(f"{self.dir}/reports").glob("runs/*/project-files")
+        return sorted(Path(self.out).glob("runs/*/project-files")) + sorted(
+            path for path in stored if not os.path.lexists(f"{self.out}/runs/{path.parent.name}/state.json"))
 
     def closes(self, attempt):
         """The attempt has looked again. The second name of its look goes first, else it would come back."""

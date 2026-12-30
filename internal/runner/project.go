@@ -442,7 +442,9 @@ func asks(out string) (parts []M) {
 			how = fmt.Sprintf("another attempt stands in its place in `%s`, of %s; the one of ajx is of %s.", at, madeAt(at), madeAt(copied))
 		}
 		owed := cleanupOwed(util.S(util.ReadMap(store + "/matrix-plan.json")["trial_file"]), store, id)
-		if owed != "" { // who deletes the copy now would lose that
+		if lexists(at+"/state.json") && !spec.OtherReports(at, copied) {
+			owed = "" // the folder holds that attempt, and names its cleanup itself
+		} else if owed != "" { // who deletes the copy now would lose that
 			owed += " Until then the cleanup waits, and after it this question says how to delete the copy."
 		}
 		ask("runs/"+id, how, owed)
@@ -653,8 +655,9 @@ func looksAgain(sp M, out string, log func(string)) {
 			delete(state, "place") // it is no copy that a person made
 		}
 		record := util.Map(state["project_folder"])
-		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" {
-			continue // its worker may be at work
+		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" ||
+			!stored && slices.Contains(spec.ReportsLeft(of), filepath.Base(dir)) {
+			continue // its worker may be at work, or a person is still to say whose reports these are
 		}
 		if state["place"] = place; record["not_looked"] == stoppedBefore {
 			record["paused"] = true

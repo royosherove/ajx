@@ -576,10 +576,12 @@ def _asks(out):
         said.append(_part(os.path.basename(who), "", now, [], False, False) | {"reports": True})
     for name in kept_reports.left(out):
         there, copy = f"{out}/runs/{name}", f"{store}/runs/{name}"
-        how = f"reports of it are gone from `{out}`: {inputfiles.listing(kept_reports.missing(copy, there))}."
+        how, here = f"reports of it are gone from `{out}`: {inputfiles.listing(kept_reports.missing(copy, there))}.", os.path.lexists(f"{there}/state.json")
         if kept_reports.other_reports(there, copy):
+            here = False
             how = f"another attempt stands in its place in `{there}`, of {_made_at(there)}; the one of ajx is of {_made_at(copy)}."
-        if owed := cleanup_owed(_trial_file(store), store, name, Path(copy)):   # who deletes the copy now would lose that
+        # The folder names the cleanup of an attempt that it holds itself. Else who deletes the copy now would lose that.
+        if owed := "" if here else cleanup_owed(_trial_file(store), store, name, Path(copy)):
             owed += " Until then the cleanup waits, and after it this question says how to delete the copy."
         ask(f"runs/{name}", how, owed)
     for file in kept_reports.older_beside(out):
@@ -800,8 +802,8 @@ def looks_again(spec, out, log):
             state = json.loads((folder / "state.json").read_text())
             place = {"place": state.pop("place")} if stored and "place" in state else {}   # it is no copy that a person made
             record = state["project_folder"]
-            if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state):
-                continue   # its worker may be at work
+            if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state) or not stored and folder.name in kept_reports.left(of):
+                continue   # its worker may be at work, or a person is still to say whose reports these are
             state.update(place)
             if record.get("not_looked") == STOPPED:
                 record["paused"] = True
