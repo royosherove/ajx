@@ -1150,7 +1150,6 @@ _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
            "/Library", "/Applications")
 _REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
-_TO_ITS_FOLDER = re.compile(r"\s-C\s|\b(?:cd|chdir)\b[^\n;&|]{0,20}(?:dirname|AJX_TRIAL_DIR|\$\{?0)", re.ASCII)
 _GIT_TOP = re.compile(r"--show-toplevel")
 _WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
 _ABOVE_TRIAL = re.compile(r"dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent", re.ASCII)
@@ -1190,9 +1189,8 @@ def checks_outside(spec, base, fixture):
     def leads(text, folder, here):
         """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
-        text = _WRITTEN.sub(r"\1", re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text))
-        if here or _TO_ITS_FOLDER.search(text):   # else it is the workspace's
-            text = _GIT_TOP.sub(" .. ", text)
+        text = re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text)
+        text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", text))   # the workspace's own top is named too: which one it is cannot be told
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)
             if outside(at) or reads(at, False):

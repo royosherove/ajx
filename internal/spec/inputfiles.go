@@ -1902,9 +1902,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 		}
 		leads = func(text, dir string, here bool) bool {
 			text = plain.Replace(bare.Replace(aRemark.ReplaceAllString(text, "")))
-			if text = written.ReplaceAllString(text, "$1"); here || toItsFolder.MatchString(text) { // else it is the workspace's
-				text = gitTop.ReplaceAllString(text, " .. ")
-			}
+			text = written.ReplaceAllString(gitTop.ReplaceAllString(text, " .. "), "$1") // the workspace's own top is named too: which one it is cannot be told
 			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
 				if at := filepath.Join(base, named[1]); outside(at) || reads(at, false) {
 					return true
@@ -1992,7 +1990,6 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
 	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
-	toItsFolder   = regexp.MustCompile(`\s-C\s|\b(?:cd|chdir)\b[^\n;&|]{0,20}(?:dirname|AJX_TRIAL_DIR|\$\{?0)`)
 	gitTop        = regexp.MustCompile(`--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
 	aboveTrial    = regexp.MustCompile(`dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent`)

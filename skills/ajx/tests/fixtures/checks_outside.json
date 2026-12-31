@@ -71,6 +71,7 @@
     {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "const top = path.dirname(import.meta.dirname)\n", "outside": true},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "root=$(git -C \"$(dirname \"$0\")\" rev-parse --show-toplevel)\n", "outside": true},
     {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "TOP = os.path.dirname (os.path.dirname (__file__))\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "HERE=$(dirname \"$0\"); cd \"$HERE\"; root=$(git rev-parse --show-toplevel)\n", "outside": true},
     {"run": "grep -q done out.txt", "outside": false},
     {"run": "cmp -s out.csv \"$AJX_TRIAL_DIR/expected.csv\"", "outside": false},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "#!/bin/sh\ncd app && npm test && cd ..\n/usr/bin/env python3 -c 'print(1)' > /dev/null # wait...\n", "outside": false},
@@ -102,7 +103,6 @@
     {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from os.path import dirname, join, abspath\nHERE = dirname(abspath(__file__))\n", "outside": false},
     {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "THIS = Path(__file__).resolve()\nHERE = THIS.parent\nwant = HERE / \"expected.csv\"\n", "outside": false},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "echo \"usage: $0 DIR\"\ncmp a.txt \"$(dirname \"$0\")/expected.csv\"\n", "outside": false},
-    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cd \"$(git rev-parse --show-toplevel)\"; npm test; diff \"$(dirname \"$0\")/expected.csv\" out.csv\n", "outside": false},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cmp a \"${BASH_SOURCE[0]%/*}/expected.csv\"\ncmp b \"${BASH_SOURCE[0]%/*}/expected.csv\"\n", "outside": false}
   ]
 }
