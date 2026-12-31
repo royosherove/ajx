@@ -1,9 +1,9 @@
 package parity
 
 import (
-	"errors"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
