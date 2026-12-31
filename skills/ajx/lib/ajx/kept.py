@@ -945,9 +945,9 @@ class _Lost:
                 copied.append((f"{roots.index(root)}/{rel}", f"{NO_COPY} {count}"))
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
-            head = [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]
+            head = [1 if os.path.isdir(self.before.folder) else 2, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]   # 2: the folder itself was gone, and is made again
             write_records(f"{tmp}/names", [*head, len(copied)], copied)
-            write_json(f"{tmp}/to", [*head, not os.path.isdir(self.before.folder)])   # the folder itself was gone: it is made again
+            write_json(f"{tmp}/to", head)
             os.rename(tmp, folder)
         except BaseException:
             _drop(tmp)
@@ -1680,7 +1680,7 @@ def put_back(folder):
     head, of = _head_of(real), ""   # of: no more than this folder is looked at
     with suppress(*_DAMAGED):
         of = os.fsdecode(base64.b64decode(head[3]))
-    if of and not os.path.isdir(of) and head[4:5] != [True]:
+    if of and not os.path.isdir(of) and head[0] != 2:
         return "", (f"{of} is not there, and ajx cannot tell where your project is now, so nothing was brought back. If it was renamed or moved together with its trial, type `ajx status` "
                     f"with the output folder of that trial as it is now, and then this command again. Else first move your project to that path, or make an empty folder there. The copies lie in `{real}`")
     back, failed = [], []

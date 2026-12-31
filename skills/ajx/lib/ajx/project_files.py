@@ -496,7 +496,7 @@ def note(record, several=False):
 def _follow_project(spec, attempts):
     """What these attempts lost goes to where their project stands today, when a folder was renamed since. Not for a copy of them: it is another project."""
     from . import runner   # it imports this module
-    project, trial, out = spec["task"].get("fixture_dir"), spec.get("path") or spec.get("_stood"), os.path.realpath(spec["trial"]["output_dir"])
+    project, trial, out = (spec.get("task") or {}).get("fixture_dir"), spec.get("path") or spec.get("_stood"), os.path.realpath(spec["trial"]["output_dir"])
     for name, state, _ in attempts if project and trial else ():
         for folder in _record(state).get("kept") or []:
             if not runner._locate(f"{out}/runs/{name}", state, spec)[1]:

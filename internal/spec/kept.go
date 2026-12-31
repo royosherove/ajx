@@ -1343,7 +1343,10 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 	}
 	head := []any{1, l.before.At, list, encoded(l.before.Folder)}
-	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", append(head, !isDir(l.before.Folder)))); err != nil { // the folder itself was gone: it is made again
+	if !isDir(l.before.Folder) {
+		head[0] = 2 // the folder itself was gone: it is made again
+	}
+	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head)); err != nil {
 		return "", err
 	}
 	return folder, os.Rename(tmp, folder)
@@ -1924,7 +1927,7 @@ func PutBack(folder string) (said string, err error) {
 	}
 	head := keptHead(real)
 	project, ok := storedPath(head, 3)
-	if ok && !isDir(project) && (len(head) < 5 || head[4] != true) {
+	if ok && !isDir(project) && util.Int(head[0], 0) != 2 {
 		return "", Errorf("%s is not there, and ajx cannot tell where your project is now, so nothing was brought back. If it was renamed or moved together with its trial, type `ajx status` "+
 			"with the output folder of that trial as it is now, and then this command again. Else first move your project to that path, or make an empty folder there. The copies lie in `%s`", project, real)
 	}
