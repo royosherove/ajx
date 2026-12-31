@@ -30,14 +30,14 @@ exit $code
 
 
 class RunParityTest(unittest.TestCase):
-    def run_with(self, case, parts=2):
+    def run_with(self, case, parts=2, share=(1, 1)):
         with tempfile.TemporaryDirectory(prefix="ajx-run-parity-test-") as folder:
             go = Path(folder, "go")
             go.write_text(GO % case)
             go.chmod(0o755)
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
-                code = run_parity.run(folder, parts, "1m", str(go), folder)
+                code = run_parity.run(folder, parts, "1m", str(go), folder, share)
             return code, said.getvalue()
 
     def test_every_listed_test_runs_once(self):
@@ -47,6 +47,26 @@ class RunParityTest(unittest.TestCase):
             for name in ("TestParityA", "TestParityAB", "TestParityC", "FuzzParityD", "ExampleParityE"):
                 self.assertEqual(said.count(f"--- PASS: {name} ("), 1, said)
             self.assertIn("5 tests listed, 5 ended", said)
+
+    def test_the_shares_together_run_every_test_once(self):
+        for shares in (1, 2, 3, 7):
+            ran = []
+            for share in range(1, shares + 1):
+                code, said = self.run_with('echo "--- PASS: $name (0.10s)"', share=(share, shares))
+                self.assertEqual(code, 0, said)
+                self.assertIn(f"share {share} of {shares}: ", said)
+                self.assertIn("of the package's 5 tests\n", said)
+                ran += [name for _, name, _ in run_parity.ENDED.findall(said)]
+            self.assertEqual(sorted(ran), ["ExampleParityE", "FuzzParityD", "TestParityA", "TestParityAB", "TestParityC"])
+
+    def test_a_share_that_is_none_is_refused(self):
+        for share in ("0/2", "3/2", "1/0", "2", "1/2/3", "-1/2", ""):
+            with self.subTest(share=share), mock.patch.object(sys, "argv", ["run_parity.py", f"--share={share}"]), \
+                    mock.patch.object(run_parity, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    run_parity.main()
+                self.assertEqual(stopped.exception.code, 2)
+                run.assert_not_called()
 
     def test_a_failure_in_one_part_fails_the_run(self):
         code, said = self.run_with('echo "--- FAIL: $name (0.10s)"; code=1')
@@ -87,8 +107,8 @@ class RunParityTest(unittest.TestCase):
             if writer:  # it can win the race against the removal
                 temporary.cleanup = lambda: None
 
-            def run(parts_in, parts, timeout):
-                code = real(parts_in, parts, timeout, str(go), top)
+            def run(parts_in, parts, timeout, share):
+                code = real(parts_in, parts, timeout, str(go), top, share)
                 if writer:
                     started.append(subprocess.Popen([sys.executable, "-I", "-c", self.WRITER, str(folder), self.TOKEN], stdout=subprocess.PIPE))
                     started[0].stdout.readline()
