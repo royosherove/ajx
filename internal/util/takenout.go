@@ -41,8 +41,7 @@ type streamNote struct {
 	said       *saidWords
 }
 
-// writeAt also counts how often somebody else wrote into the note: by its size and time, so not a text as long as before in the same tick of the clock.
-func (n *streamNote) writeAt(data []byte, at int64) (done int, last [3]int64) {
+func (n *streamNote) writeAt(data []byte, at int64) (done int, last [3]int64) { // it also counts how often somebody else wrote into the note: by its size and time, so not a text as long as before in the same tick of the clock.
 	noteLock.Lock()
 	defer noteLock.Unlock()
 	if is, err := n.file.Stat(); err == nil {
@@ -102,9 +101,9 @@ func (w *saidWords) add(record []byte) {
 	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 	of, key, parts := piecesIn(MapOr(ev))
 	if _, last := w.note.writeAt(nil, 0); last[2] != w.edits {
-		w.edits = last[2]
+		w.edits, w.at = last[2], max(last[0], 3*noteLineSize)
+		w.note.add(nil)                   // an older copy of the file has an older digest
 		if WordsCut(w.note.file.Name()) { // not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
-			w.at = max(last[0], 3*noteLineSize)
 			for text := range w.shown {
 				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
 				w.shown[text] = [2]int64{0, -1}

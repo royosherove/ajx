@@ -716,8 +716,7 @@ class _SaidWords:
             self.shown.pop("said", None)   # each text of its own
 
     def look(self):
-        with suppress(OSError, ValueError):
-            self.note.write_at(b"", 0)
+        self.note.add(b"")   # an older copy of the file has an older digest
         before, self.edits = self.edits, self.note.last[2]
         if before != self.edits and words_cut(self.note.file.name):   # not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
             self.at = max(self.note.last[0], _WORDS_AT)

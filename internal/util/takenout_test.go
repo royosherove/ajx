@@ -147,7 +147,11 @@ func TestAnEditorThatWasOpenedInTheMiddleOfAWordSavesLater(t *testing.T) {
 	if err := os.WriteFile(StreamNote(raw), []byte(strings.ReplaceAll(string(opened), "q7blueotter", "taken out by the owner")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	write("go on", "tool", "done")
+	write("go on", "tool", "q7blu")
+	if err := os.WriteFile(StreamNote(raw), opened[:len(opened)-3], 0o644); err != nil { // nothing taken out, but an old one
+		t.Fatal(err)
+	}
+	write("eotter", "tool", "done")
 	n.said.add(textOver)
 	said, got := SaidNow(raw, M{"execute": M{"output_note": true}}), ""
 	for _, record := range texts {
@@ -156,7 +160,7 @@ func TestAnEditorThatWasOpenedInTheMiddleOfAWordSavesLater(t *testing.T) {
 		said(Get(row, "at"), MapOr(ev))
 		got += "|" + S(Get(ev, "data", "update", "content", "text"))
 	}
-	if want := "|first taken out by the owner|||||go on||done"; got != want {
+	if want := "|first q7blueotter||||||||||done"; got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
