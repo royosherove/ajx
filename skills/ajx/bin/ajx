@@ -1463,13 +1463,20 @@ def _tell_other_ajx(args):
             print(f"Note: {line}", file=sys.stderr, flush=True)
 
 
+def _trial_in(path):
+    """The trial file of a trial folder, as in the Go CLI, also with a runs/ of the person or of output_dir in it; else the
+    path as it is. ajx 1.2.3 could write its plan and runs/ right into the trial folder: that stays an output folder."""
+    is_output = (path / "runs").is_dir() and (path / "matrix-plan.json").is_file()
+    return path / "trial.toml" if (path / "trial.toml").is_file() and not is_output else path
+
+
 def _keep_output(args):
     """Note what a command printed into a file before the first run (`ajx validate trial.toml > logs/plan.txt`): the
     run then knows whose words these are. Later commands are noted when they load the trial, also in a pipe; here a
     pipe is not enough, because these commands leave nothing in the folder."""
     if printed.into_a_file() and (args.cmd in ("validate", "doctor", "status") or args.cmd == "run" and args.dry_run):
         path = Path(args.trial or ".")
-        path = path / "trial.toml" if args.cmd == "status" and path.is_dir() and not (path / "runs").is_dir() else path
+        path = _trial_in(path) if args.cmd == "status" else path
         if args.trial and path.is_file():
             printed.keep(path.resolve().parent / ".ajx-console")
 
@@ -1585,10 +1592,7 @@ def _starts(args, spec, stages, only_runs, log):
 
 
 def cmd_status(args):
-    path = Path(args.trial)
-    # a trial folder (trial.toml and no runs/) is read as its trial file, as the Go CLI does
-    if path.is_dir() and not (path / "runs").is_dir() and (path / "trial.toml").is_file():
-        path = path / "trial.toml"
+    path = _trial_in(Path(args.trial))
     if not path.exists():
         raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory{kept_reports.way_back(path)}")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
@@ -2133,7 +2137,7 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
     if util.edited_page(run_dir / "asks.md")[0]:
-        print(f"asks.md in {run_dir} was changed, or an older ajx wrote it. {name} is made from asks.json and telemetry.execute.json: what you took out "
+        print(f"asks.md in {run_dir} was changed, or an older ajx wrote it. {name} is made from asks.json and events.jsonl: what you took out "
               "of asks.md can be in it. Clean those first, then type this again", file=sys.stderr)
     print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     left = summary["could_be_secret"]

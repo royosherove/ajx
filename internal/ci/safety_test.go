@@ -129,7 +129,7 @@ func TestRefusedOutputPreservesPriorArtifacts(t *testing.T) {
 	}
 }
 
-func TestInvalidReusePolicyPreservesPriorArtifacts(t *testing.T) {
+func TestAnInvalidReuseKeepsWhatAjxDidNotWrite(t *testing.T) {
 	trial := writeTrial(t, 1, oneCheck)
 	out := filepath.Join(t.TempDir(), "out")
 	mustWrite(t, filepath.Join(out, "runs", "a-r1", "state.json"), "{}")

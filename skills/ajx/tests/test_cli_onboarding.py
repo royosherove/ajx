@@ -155,7 +155,9 @@ class OnboardingTest(unittest.TestCase):
                     self.assertEqual(named[0], 0, named)
                     self.assertEqual(ajx(command[0], folder, *command[1:]), named)
             (folder / "runs").mkdir()
-            self.assertIn("No runs yet", ajx("status", folder)[1])   # an output folder, with or without a trial.toml
+            self.assertEqual(ajx("status", folder), ajx("status", folder / "trial.toml"))   # of the person, or output_dir = "runs"
+            (folder / "matrix-plan.json").write_text("{}")   # an output folder of ajx 1.2.3, with or without a trial.toml
+            self.assertIn("No runs yet", ajx("status", folder)[1])
             self.assertNotIn("start with: ", ajx("status", folder)[1])
             (folder / "trial.toml").unlink()
             for trial in ("missing", "a folder"):

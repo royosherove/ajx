@@ -299,7 +299,7 @@ func (s *Session) run(ctx context.Context) int {
 			return s.refuseOutput(spec.Errorf("--output %s", problem))
 		}
 		if err := s.claimOutput(output); err != nil {
-			return s.refuseOutput(err)
+			return s.refuse(err)
 		}
 	}
 	pol, err := LoadPolicy(o.Policy)
@@ -363,7 +363,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	if s.lock == nil {
 		if err := s.claimOutput(out); err != nil {
-			return s.refuseOutput(err)
+			return s.refuse(err)
 		}
 	}
 	plan, err := spec.RunPlan(sp, o.Cells)
@@ -406,17 +406,13 @@ func (s *Session) run(ctx context.Context) int {
 	// A worker that may still run is no fault of the settings: the run below says it, and the result names it.
 	var worker *runner.ProcessRecoveryError
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
-		return s.refuseOutput(err)
+		return s.refuse(err)
 	}
 	unsure := []any{} // the result files are read without the log
 	if err := runner.RefuseUnsure(ctx, sp, util.Strings(planned), func(line string) {
 		s.o.Say("ci: " + line)
 		unsure = append(unsure, reason("inputs_unsure", SevWarning, line, nil))
 	}); err != nil && !util.Interrupted(err) {
-		// The result files that are there can say "passed", of another build: a job that keeps them gets this answer.
-		s.mu.Lock()
-		s.suppressWrites = false
-		s.mu.Unlock()
 		text := s.command(err.Error())
 		if worker != nil {
 			text += ". " + worker.Error()

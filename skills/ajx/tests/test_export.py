@@ -368,7 +368,7 @@ class ExportCliTest(unittest.TestCase):
             (at / "asks.md").write_text("mine\n")
             code, _, stderr = _run_cli(["export", str(out), "--run", run, "--ask", "ASK-001", "--format", "issue"])
             self.assertEqual(code, 0, stderr)
-            self.assertIn("ASK-001-issue.md is made from asks.json and telemetry.execute.json: what you took out of asks.md can be in it", stderr)
+            self.assertIn("ASK-001-issue.md is made from asks.json and events.jsonl: what you took out of asks.md can be in it", stderr)
 
     def test_trial_file_mode_and_error_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

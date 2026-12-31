@@ -164,6 +164,39 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 	}
 }
 
+// TestParityTheWorkspaceStaysWhileACleanupThatLeftTheTrialIsOwed: the cleanup needs a file that git ignores, and failed.
+// Then the [[teardown]] leaves the trial file. The printed command must not delete that file: once the block is back,
+// the same command cleans up.
+func TestParityTheWorkspaceStaysWhileACleanupThatLeftTheTrialIsOwed(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		for name, more := range map[string]string{"plain": "", "in an environment": inEnvironment} {
+			for _, other := range []string{"", "[[teardown]]\nrun = \"true\"\nlocation = \"host\"\n"} {
+				dir := printedTrial(t, "echo id > .env", "true", "test -e HERE/online && cat .env >> HERE/cleaned'''\nlocation = '''host", more)
+				put(t, dir+"fixture/.gitignore", ".env\n")
+				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+				home, whole := workspaceOf(dir), readFile(dir+"trial.toml")
+				before, rest, _ := strings.Cut(whole, "[[teardown]]")
+				_, after, _ := strings.Cut(rest, "[[cells]]")
+				put(t, dir+"trial.toml", before+other+"[[cells]]"+after)
+				status := runCLI(t, order[1], dir, "status", "trial.toml").stdout
+				stages := regexp.MustCompile("stay in .* --stages ([a-z,]+)").FindStringSubmatch(status)
+				if stages == nil {
+					t.Fatalf("%s %v: no command for the files\n%s", name, order, status)
+				}
+				again := []string{"run", "trial.toml", "--no-synthesis", "--runs", "a-r1", "--stages", stages[1]}
+				if got := runCLI(t, order[1], dir, again...); got.code != 1 || readFile(home+"/.env") != "id\n" {
+					t.Errorf("%s %v %q: code %d, the file that the owed cleanup needs is gone\n%s%s", name, order, other, got.code, got.stdout, got.stderr)
+				}
+				put(t, dir+"trial.toml", whole)
+				put(t, dir+"online", "")
+				if got := runCLI(t, order[1], dir, again...); readFile(dir+"cleaned") != "id\n" || here(home) {
+					t.Errorf("%s %v %q: code %d, not cleaned up\n%s%s", name, order, other, got.code, got.stdout, got.stderr)
+				}
+			}
+		}
+	}
+}
+
 // TestParityAFailedRetryKeepsTheWorkspace: ajx said that the files stay until the teardown ended
 // well. A retry that finds the container gone does not end well, so they stay, until the
 // person says that the cleanup is done or gives it up.

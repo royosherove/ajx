@@ -58,7 +58,7 @@ func TestCIFailedArtifactWriteIsNotAdvertisedAsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, text, stderr := run(t, "ci", dir, "--output", out, "--result", badResult, "--no-synthesis")
-	if code != 2 || !strings.Contains(text, "artifact_write_error") || !strings.Contains(text, "result not written") {
+	if code != 2 || !strings.Contains(text, "artifact_write_error") || !strings.Contains(text, "result not written") || strings.Contains(text, "Not the answer") {
 		t.Fatalf("exit=%d\n%s\n%s", code, text, stderr)
 	}
 	if strings.Contains(text, "ci: decision passed") || strings.Contains(text, "ci: result "+badResult) {
@@ -79,7 +79,7 @@ func TestCIPreservesCompletedResultWhenFreshnessCheckRefuses(t *testing.T) {
 	}
 	path := filepath.Join(out, "ci-result.json")
 	before, _ := os.ReadFile(path)
-	if code, text, _ := run(t, "ci", dir, "--output", out, "--no-synthesis"); code != 2 || !strings.Contains(text, "output_not_fresh") {
+	if code, text, _ := run(t, "ci", dir, "--output", out, "--no-synthesis"); code != 2 || !strings.Contains(text, "output_not_fresh") || !strings.Contains(text, "Not the answer of this call: ") || !strings.Contains(text, "/ci-result.json, ") {
 		t.Fatalf("second exit=%d\n%s", code, text)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) || util.ReadMap(path)["decision"] != "passed" {
@@ -87,9 +87,10 @@ func TestCIPreservesCompletedResultWhenFreshnessCheckRefuses(t *testing.T) {
 	}
 }
 
-func TestCIReuseContractRefusalPreservesArtifacts(t *testing.T) {
+// The refusal stands in the three result files: they would still say "passed". The attempts and their reports stay as they are.
+func TestCIReuseContractRefusalIsWritten(t *testing.T) {
 	offline(t)
-	for _, change := range []string{"check", "prompt", "missing-state"} {
+	for _, change := range []string{"check", "prompt", "missing-state", "broken", "policy"} {
 		for _, explicitOutput := range []bool{false, true} {
 			t.Run(change+"/explicit-output="+strconv.FormatBool(explicitOutput), func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "demo")
@@ -125,6 +126,18 @@ func TestCIReuseContractRefusalPreservesArtifacts(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("A different synthetic task.\n"), 0o644); err != nil {
 						t.Fatal(err)
 					}
+				case "broken":
+					if !explicitOutput {
+						t.Skip("without --output a trial that does not load names no folder")
+					}
+					if err := os.WriteFile(trialPath, append(trial, "[[verify"...), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				case "policy":
+					if !explicitOutput {
+						t.Skip("the policy is read before the trial")
+					}
+					args = append(args, "--policy", trialPath)
 				case "missing-state":
 					if err := os.Remove(filepath.Join(out, "runs", "demo-r1", "state.json")); err != nil {
 						t.Fatal(err)
@@ -132,7 +145,7 @@ func TestCIReuseContractRefusalPreservesArtifacts(t *testing.T) {
 				}
 				before := snapshotCIArtifacts(t, out)
 				code, text, stderr := run(t, append(args, "--allow-reuse")...)
-				if code != 2 || !strings.Contains(text, "invalid_config") || !strings.Contains(text, "result not written") {
+				if code != 2 || !strings.Contains(text, "invalid_config") || strings.Contains(text, "result not written") {
 					t.Fatalf("refusal exit=%d\n%s\n%s", code, text, stderr)
 				}
 				after := snapshotCIArtifacts(t, out)
@@ -140,12 +153,16 @@ func TestCIReuseContractRefusalPreservesArtifacts(t *testing.T) {
 					t.Fatalf("refusal changed the output file count: %d -> %d", len(before), len(after))
 				}
 				for path, old := range before {
+					if path == "ci-result.json" || path == "junit.xml" || path == "ci-summary.md" || path == ".lock" {
+						continue
+					}
 					if current, ok := after[path]; !ok || current != old {
 						t.Errorf("refusal rewrote or removed %s", path)
 					}
 				}
-				if util.ReadMap(filepath.Join(out, "ci-result.json"))["decision"] != "passed" {
-					t.Fatal("refusal replaced the previously passed summary")
+				if util.ReadMap(filepath.Join(out, "ci-result.json"))["decision"] != "inconclusive" || !strings.Contains(after["junit.xml"].content, `errors="1"`) ||
+					!strings.HasPrefix(after["ci-summary.md"].content, "## AJX: ⚠️ inconclusive") {
+					t.Fatalf("the files still give the answer of the earlier call: %v", after)
 				}
 			})
 		}

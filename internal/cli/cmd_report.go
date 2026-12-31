@@ -295,7 +295,7 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
 	}
 	if edited, _ := util.EditedPage(filepath.Join(runDir, "asks.md")); edited {
-		fmt.Fprintf(Stderr, "asks.md in %s was changed, or an older ajx wrote it. %s is made from asks.json and telemetry.execute.json: what you took out of asks.md can be in it. "+
+		fmt.Fprintf(Stderr, "asks.md in %s was changed, or an older ajx wrote it. %s is made from asks.json and events.jsonl: what you took out of asks.md can be in it. "+
 			"Clean those first, then type this again\n", runDir, name)
 	}
 	fmt.Fprintln(Stderr, maskedLine)

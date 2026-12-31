@@ -2819,8 +2819,12 @@ func (r *Run) canHaveIt(said string, names ...string) string {
 	if len(names) == 0 {
 		return ""
 	}
+	in := util.ShellQuote(r.OutDir)
+	if _, err := os.Readlink(filepath.Join(r.OutDir, "runs")); err == nil { // grep passes by a link in it
+		in += " " + util.ShellQuote(r.OutDir+"/runs/")
+	}
 	return fmt.Sprintf(". "+said+", and so can an export. `grep -rlF 'part-of-it' %s` (a part of it in the place of `part-of-it`) names each file of these reports that has it. Take it out there first, then %s makes the pages anew",
-		strings.Join(names, ", "), util.ShellQuote(r.OutDir), spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
+		strings.Join(names, ", "), in, spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
 }
 
 // writePlain writes a page without a mark. What a person wrote in the one of before is kept beside it.
@@ -3407,7 +3411,7 @@ func (r *Run) leaveNoSignIn() {
 	} else if r.Status("archive") != "error" { // that one has said it
 		r.Log(fmt.Sprintf("[%s] ajx copied no sign-in, but could not look for one that the worker may have left: %s", r.RunID, pyMessage(err)))
 	}
-	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
+	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && !r.cleansUp()) {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
 		if err := r.removeHostContext(); err != nil {
 			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",

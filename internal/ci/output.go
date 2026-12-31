@@ -62,23 +62,22 @@ func (s *Session) claimOutput(out string) error {
 	if err != nil {
 		return err
 	}
-	if attempts && !s.o.AllowReuse {
+	if attempts && !s.o.AllowReuse { // the earlier evaluation was not given up: its files stay
 		return &notFreshError{out}
-	} else if s.o.AllowReuse { // else new attempts are ordered
-		if err := runner.Question(out, true); err != nil {
-			return err
-		}
 	}
 	if found := s.foreignFiles(out); len(found) > 0 {
 		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})
 	}
 	s.mu.Lock()
 	if !s.done {
-		// Reuse does not authorize replacing a prior result with an input
-		// validation refusal. Publish only once preflight accepts this run.
-		s.suppressWrites = attempts
+		// From here on a refusal is written too: the files that are there can say
+		// "passed", and a job that posts or keeps them would take that for this call's.
+		s.suppressWrites = false
 	}
 	s.mu.Unlock()
+	if s.o.AllowReuse { // else new attempts are ordered
+		return runner.Question(out, true)
+	}
 	return nil
 }
 
@@ -107,10 +106,15 @@ func (s *Session) foreignFiles(out string) []string {
 	return append(found, render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256")))...)
 }
 
+// refuseOutput writes nothing: the folder is not one for results.
 func (s *Session) refuseOutput(err error) int {
 	s.mu.Lock()
 	s.suppressWrites = true
 	s.mu.Unlock()
+	return s.refuse(err)
+}
+
+func (s *Session) refuse(err error) int {
 	code, why := ExitInvalid, "invalid_config"
 	var locked *runner.LockedError
 	var used *notFreshError
