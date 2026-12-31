@@ -72,7 +72,7 @@ func TestExportCopiesAChangedPageAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--ask", "ASK-001", "--format", "issue"); code != 0 ||
-		!strings.Contains(errText, "ASK-001-issue.md is made from asks.json and telemetry.execute.json: what you took out of asks.md can be in it") {
+		!strings.Contains(errText, "ASK-001-issue.md is made from asks.json and events.jsonl: what you took out of asks.md can be in it") {
 		t.Fatal(code, errText)
 	}
 }

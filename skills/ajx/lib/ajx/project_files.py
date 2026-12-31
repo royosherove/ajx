@@ -712,10 +712,8 @@ def _looks_owed(project):
                 elif kept.same_folder(state.get("project_folder"), project, path):
                     today = kept.moved(was, project, out)
                     there = Path(today) / "runs" / path.parent.name
-                    if not (token := kept_reports.token_of(there)) or token != state.get("run_token"):
-                        found.append((path, out))
-                    elif os.path.lexists(there / FILE):   # the reports went along
-                        found.append((there / FILE, today))
+                    if (token := kept_reports.token_of(there)) and token == state.get("run_token") and os.path.lexists(there / FILE):
+                        found.append((there / FILE, today))   # the reports went along. Else orphans tells: a look at the copy here would make it newer than the reports that a person puts back
     return sorted(found)
 
 
@@ -776,6 +774,8 @@ def _asks_elsewhere(out, asks=True):
         apart, owed, then = os.path.basename(place) != "reports", owes_in(place, name, Path(copy)), kept_reports._record(f"{place}/{PLACE}")
         if not token or token not in made and (apart and not owed or not moved_to(place, of, out, of)):
             continue
+        if token not in made and not kept.same_folder(then, out, f"{place}/{PLACE}") and os.path.lexists(f"{kept.store(out).at(name)}/state.json"):
+            continue   # a whole folder was put there, and nothing in it would be paid again
         plan = plan or kept_reports._record(f"{place}/matrix-plan.json")   # it went with the folder
         (here, whole, own), (there, every, theirs) = _holds(out, copy), _holds(of, copy)
         if there == token and runner.at_work(of) or every and theirs and not runner._copy_of(then, of):
@@ -820,15 +820,18 @@ def _asks_elsewhere(out, asks=True):
 
 
 def later_there(out):
-    """Tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own: a backup can have been copied over
-    them since, or this is a copy from before them. Nobody can tell, so it is no question."""
-    plan = kept_reports._record(f"{out}/matrix-plan.json")
-    was = str(plan.get("output_dir") or "")
-    if not was or os.path.lexists(was) or _asks_elsewhere(out):
+    """Tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own or before: a backup can have been copied
+    over them since, the folder was made anew, or this is a copy. Nothing here would be paid again, so it is no question."""
+    plan, said = kept_reports._record(f"{out}/matrix-plan.json"), []
+    if not plan.get("output_dir") or _asks_elsewhere(out):
         return []
-    return [f"{os.path.basename(copy)} was made later in `{was}`, and its cleanup is not confirmed. What ajx has of it lies in `{copy}`. If this folder is the one that stood there, move it back and type `ajx status {shlex.quote(was)}`. "
-            "Else there is nothing to do here." for copy, of in sorted(kept_reports.elsewhere(out)) if of == was and owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))
-            and kept_reports.token_of(copy) not in kept_reports.run_tokens(plan)]
+    for copy, was in sorted(kept_reports.elsewhere(out)):
+        name, place = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
+        if (was == str(plan["output_dir"]) and not os.path.lexists(was) or moved_to(place, was, out, was)) and owes_in(place, name, Path(copy)) and kept_reports.token_of(copy) not in kept_reports.run_tokens(plan):
+            when = "later" if kept_reports.last_time(kept.store(out).at(name)) < kept_reports.last_time(copy) else "earlier"
+            said.append(f"{name} was made {when} in `{was}`, and its cleanup is not confirmed. What ajx has of it lies in `{copy}`. If this folder is the one that stood there, move it back and type `ajx status {shlex.quote(was)}`. "
+                        "Else there is nothing to do here.")
+    return said
 
 
 def left_elsewhere(out):
@@ -920,6 +923,10 @@ def _owed_elsewhere(spec):
                 said.append(_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) | (_in_console(owed) if was else {}))
         store = kept_reports.place(out)   # those in question there
         said += [_part(_earlier([f"{name} in {out}"]), "", kept.Now(), [], False, True) | _in_console(owed) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
+        for text in later_there(out):
+            now = kept.Now()
+            now.lines = [text]
+            said.append(_part("NOTE", "", now, [], False, False))
         said += [part | {"who": _earlier([f"{part['who']} in {out}"]), "owed": True, "earlier": True} for part in _asks_elsewhere(out, False)]
         said += [part for part in apart_parts(out) if part["owed"]]
     return said

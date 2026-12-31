@@ -2171,6 +2171,7 @@ def of_project(project):
 def orphans(project):
     """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
     [(the store, the output folder, where the copies lie, what to say when they came from another folder)]"""
+    from . import kept_reports   # it imports this module
     found = []
     for place, out in _outputs():
         if not os.path.isdir(f"{out}/runs") and (not os.path.isdir(f"{place}/reports/runs") or store(out).looks()):   # else it was looked at since
@@ -2181,5 +2182,9 @@ def orphans(project):
                     if was == project or _of_folder(f"{place}/{name}", project):
                         of.append(f"`{place}/{name}/f`")
                         away, today = away or in_another(f"{place}/{name}", project, "f"), moved(was, project, out)
-            found += [(place, out, of, away)] if of and not os.path.isdir(f"{today}/runs") else []
+            if today != out:   # what went along with the project is looked at there
+                left = [path for path in store(out).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
+                if not left and (os.path.isdir(f"{today}/runs") or os.path.isdir(f"{place}/reports/runs")):
+                    continue
+            found += [(place, out, of, away)] if of else []
     return found

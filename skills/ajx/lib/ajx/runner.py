@@ -4363,7 +4363,8 @@ class Run(held_sign_in.Holder):
         if not (names := [name for name in names if os.path.lexists(self.run_dir / name)]):
             return ""
         render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
-        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` (a part of it in the place of `part-of-it`) names each file "
+        places = shlex.quote(str(self.out_dir)) + (" " + shlex.quote(f"{self.out_dir}/runs/") if (self.out_dir / "runs").is_symlink() else "")   # grep passes by a link in it
+        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file "
                 f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
 
     def _write_plain(self, name, text):
@@ -4705,7 +4706,7 @@ class Run(held_sign_in.Holder):
                          f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
             elif self.status("archive") != "error":  # that one has said it
                 self.log(f"[{self.run_id}] ajx copied no sign-in, but could not look for one that the worker may have left: {known_values.message(exc)}")
-        if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]):
+        if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self._cleans_up()):
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
             except (OSError, RuntimeError) as exc:
@@ -4734,14 +4735,18 @@ class Run(held_sign_in.Holder):
                     raise RuntimeError(f"could not remove {host_context}, the private home of your checks: {exc}. Everything else "
                                        f"is in place. To finish: `{self._take_back(host_context)}`, then run the trial again") from exc
 
+    def _cleans_up(self):
+        """The trial has a [[teardown]], or it had one when the attempt ran, and that is not confirmed."""
+        return bool(self.spec["teardown"] or any(self._owed_teardown()))
+
     def _still_needed(self):
         """What has not finished yet and runs in the workspace: it can need what is not kept with the reports."""
         waits = []
         if self.spec["verify"] and self.status("execute") in TERMINAL and self.status("verify") != "done" \
                 and not self._checks_refused():  # one that is not asked again, because its cleanup ran, needs nothing
             waits.append("verify")
-        if self.spec["teardown"] and (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
-                and (self.state.get("teardown") or {}).get("status") != "ok" \
+        if (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
+                and (self.state.get("teardown") or {}).get("status") != "ok" and self._cleans_up() \
                 and (not render.teardown_gone(self.state) or self.state.get("workspace_promised") is True):
             waits.append("teardown")
         return waits
@@ -6485,10 +6490,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 setups = run.state.get("setups") or {}
                 if isinstance(stop, KeyboardInterrupt) and run.held_back and setups and setups["ended"] < setups["of"]:
-                    log(f"[{run.run_id}] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. "
+                    run.log(f"[{run.run_id}] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. "
                         f"{render.cleanup_way(run.state, leftover.cleanup_command(run.state, run.run_id))}")
                 if left := left_running(run.state, run.run_dir):
-                    log(f"[{run.run_id}] {left}")
+                    run.log(f"[{run.run_id}] {left}")
             project_files.stopped_says(spec, runs, log)
             raise
         finally:

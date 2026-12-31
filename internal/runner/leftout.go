@@ -633,11 +633,18 @@ func (r *Run) stillNeeded() (waits []string) {
 	if len(util.List(r.Spec["verify"])) > 0 && ran && r.Status("verify") != "done" && r.checksRefused() == "" {
 		waits = append(waits, "verify")
 	}
-	if len(util.List(r.Spec["teardown"])) > 0 && (r.setupStarted() || ran) && util.Get(r.State, "teardown", "status") != "ok" &&
+	if (r.setupStarted() || ran) && util.Get(r.State, "teardown", "status") != "ok" && r.cleansUp() &&
 		(!render.TeardownGone(r.State) || r.State["workspace_promised"] == true) {
 		waits = append(waits, "teardown")
 	}
 	return waits
+}
+
+// cleansUp: the trial has a [[teardown]], or it had one when the attempt ran, and that is not confirmed.
+func (r *Run) cleansUp() bool {
+	now := util.Maps(r.Spec["teardown"])
+	carry, owed := r.owedTeardown(now)
+	return len(now)+len(carry)+len(owed) > 0
 }
 
 // notKept are the paths of the workspace that leftOut finds for this attempt.

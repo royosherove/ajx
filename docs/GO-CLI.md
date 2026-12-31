@@ -20,12 +20,12 @@ The Go CLI adds:
   `inconclusive` and writes `ci-result.json`, `junit.xml` and `ci-summary.md`;
 - `ajx version` and `ajx completion bash|zsh|fish`;
 - `ajx update`, with separate CLI and skill choices and a read-only update check;
-- a trial folder for `ajx ci` too, and for `ajx export` unless the folder has a
-  `runs` folder.
+- a trial folder for `ajx ci` too, and for `ajx export`.
 
 In both CLIs `validate`, `doctor`, `run`, `report` and `console` also take a trial
 folder: `ajx validate trials/my-cli` reads its `trial.toml`. So does `ajx status`,
-unless the folder has a `runs` folder: then it is read as an output folder.
+also when a folder `runs` lies in it. (Only a trial folder that ajx 1.2.3 used as
+its output folder too, with a `matrix-plan.json` in it, is read as an output folder.)
 
 ## Download and install
 
@@ -841,7 +841,9 @@ your own that does it. These are the parts of a job, not a whole workflow:
       pull-requests: write
     steps:
       - name: Agent usability check
-        run: exec ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+        run: |
+          rm -f "$RUNNER_TEMP/ajx/ci-summary.md"
+          exec ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
       - name: Comment the summary on the pull request
         if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
@@ -852,6 +854,9 @@ your own that does it. These are the parts of a job, not a whole workflow:
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
             --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
 ```
+
+The `rm` is for a folder that a cache brought back: when `ajx ci` refuses it, the
+summary of the earlier job would be posted as this one's.
 
 Keep the `exec`, keep `ajx ci` the last command of its step, and do not pipe
 its output (`| tee`): in a pipe the `exec` has no effect. The step needs bash
@@ -875,9 +880,11 @@ Each run of the comment step adds a new comment.
 The condition skips pull requests from forks, where the token cannot comment;
 the step summary still works there. Dependabot pull requests also get a
 read-only token. The file names local paths and whatever the checks and asks say. Review what a
-public comment would show before you turn the step on. A refused invocation
-(busy or used output folder) leaves an earlier `ci-summary.md` as it is and
-still appends its refusal to the step summary. If the summary cannot be written,
+public comment would show before you turn the step on. An invocation that is
+refused because the output folder is busy, holds another tool's file, or holds
+attempts and `--allow-reuse` was not given, leaves an earlier `ci-result.json`,
+`junit.xml` and `ci-summary.md` as they are, says so, and still appends its
+refusal to the step summary. If the summary cannot be written,
 `ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and
 exit code. A `GITHUB_STEP_SUMMARY` inside the output folder, or one that names
 the result, JUnit or doctor file, is refused.
@@ -1039,9 +1046,9 @@ ajx cannot tell.
 `ajx ci --allow-reuse` answers "passed", so it refuses (exit 2) where `run` and `doctor` only say the line: a hidden part that ajx cannot
 compare, a `product_version_cmd` that gave the version here when the attempts were made and gives none now,
 and a folder that holds an attempt of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
-fails or is gone, the cell runs in a container, the image has no recorded id). Take a new `--output`. The same version in such a folder goes on. When `ci`
-refuses because of the version or the image, `ci-result.json`, `junit.xml` and `ci-summary.md` are written with that reason, in place of
-those that an earlier evaluation left there. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in
+fails or is gone, the cell runs in a container, the image has no recorded id). Take a new `--output`. The same version in such a folder goes on. When `ci --allow-reuse`
+refuses the attempts of the folder, for these or another reason (a changed file, check or prompt, a trial or policy with an error), `ci-result.json`, `junit.xml` and `ci-summary.md` are written with that reason, in place of
+those that an earlier evaluation left there: they would still say "passed". Undo the change and type the command again, and they are made anew from the attempts. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in
 a place as private as the variables themselves, or take a new `--output`. `status` and `results` do not run `product_version_cmd`; they
 print the recorded version.
 
