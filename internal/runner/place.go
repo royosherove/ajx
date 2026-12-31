@@ -211,7 +211,7 @@ func (r *Run) ownFolder() error {
 		if err := os.MkdirAll(r.RunDir, 0o755); err != nil {
 			return err
 		}
-		if !ajxsCopy(r.RunDir) { // it can go back to its place
+		if !ajxsCopy(r.RunDir) && !(r.looks && r.madeIn != "") { // it can go back to its place
 			place := placeOf(r.RunDir)
 			if was := wasIn(r.RunDir, r.State, r.madeIn); was != "" && r.projectBefore == nil && exists(filepath.Join(r.RunDir, projectFile)) { // the second look at the project is still to come, and the first was not taken here
 				place["was"] = was

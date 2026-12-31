@@ -1670,19 +1670,16 @@ def is_another(ino, project):
 
 def in_another(copies, project, top):
     """What to say when another folder stands at the path of the project that these copies are of, "" when it is that one, nothing, or not known."""
-    return (f"Another folder stands at `{project}` now, not the one that these files came from, so ajx puts nothing into it. {_by_hand(copies, project, top)} "
+    return (f"Another folder stands at `{project}` now, not the one that these files came from, so ajx puts nothing into it. {_lies_in(copies, top)} "
             "Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.") if is_another(_ino_of(copies), project) else ""
 
 
-def _by_hand(copies, project, top):
-    """Never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since."""
-    if not os.path.isdir(f"{copies}/{top}") or not os.listdir(f"{copies}/{top}"):
-        return f"What ajx kept lies in `{copies}`."
-    beside = os.path.dirname(project)
-    while not os.path.isdir(beside):
-        beside = os.path.dirname(beside)
-    source, to = shlex.quote(f"{copies}/{top}/."), shlex.quote(os.path.join(beside, f"{os.path.basename(project)}-{os.path.basename(copies)}"))
-    return (f"What ajx kept lies in `{copies}`. This copies the files of the project out of it into a new folder: `mkdir {to} && cp -a {source} {to}`. Look there for what you miss, and bring it over yourself. "
+def _lies_in(copies, top):
+    """Prints no command: ajx lays copies nowhere but back into the very folder that they came from. In another one a database of two times
+    loses what was written since, and git can take a file there that it ignored in the project."""
+    inner = os.path.isdir(f"{copies}/{top}") and os.listdir(f"{copies}/{top}")
+    files = f" The files of the project are in `{shlex.quote(f'{copies}/{top}')}`." if inner else ""
+    return (f"What ajx kept lies in `{shlex.quote(copies)}`, closed to other users and left out by git.{files} Take from there what you need. "
             "Never mix the files of a database or a repository from two times.")
 
 
@@ -1720,7 +1717,7 @@ def put_back(folder):
     with suppress(*_DAMAGED):
         of = os.fsdecode(base64.b64decode(head[3]))
     if of and not os.path.isdir(of) and (head[0] != 2 or not os.path.isdir(os.path.dirname(of))):
-        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. {_by_hand(real, *_project_in(real))}"
+        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. {_lies_in(real, _project_in(real)[1])}"
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)
@@ -2047,10 +2044,14 @@ def lines(records):
 def now_of(records, asked=None):
     """not_back for what these attempts have on record, with the rest that a person is told of them. Only folders of this
     person's own store count, whatever a record says."""
-    folders, missing, more, stays, place = [], [], 0, None, home()
+    folders, missing, more, stays, place, unasked = [], [], 0, None, home(), []
     for record in sorted((record for record in records if isinstance(record, dict)), key=lambda record: str(record.get("since"))):
         folders += [folder for folder in record.get("kept") or [] if os.path.dirname(os.path.dirname(os.path.dirname(folder))) == place]
         lost = record.get("no_copy") or {}
+        if lost.get("in"):
+            names = lost.get("files") or []
+            unasked.append(f"ajx did not look for its copies of {_some(names + [''] * ((lost.get('count') or 0) - len(names)))}: it put them into `{shlex.quote(lost['in'])}`, and works with another store now. Look there.")
+            lost = {}
         missing += [name for name in lost.get("files") or [] if name not in missing]
         more = max(more, (lost.get("count") or 0) - len(lost.get("files") or []))
         held = record.get("stays") or {}
@@ -2062,6 +2063,7 @@ def now_of(records, asked=None):
         missing, more = [name for name in missing if name not in told], 0
     if missing:
         said.append(f"ajx has no earlier copy of {_some(missing + [''] * more)}.")
+    said += dict.fromkeys(unasked)
     if stays:
         said.append(f"{stays['why']}, so ajx removed none of its copies: your files as they were before lie in `{stays['in']}`. Delete that folder when you "
                     "do not need them.")

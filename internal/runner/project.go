@@ -68,7 +68,7 @@ func (r *Run) projectOpens(mark func() error) error {
 	if err != nil {
 		record["not_looked"] = pyMessage(err)
 	} else {
-		record["ino"] = r.projectBefore.Ino
+		record["ino"], record["store"] = r.projectBefore.Ino, filepath.Dir(store.Reports())
 	}
 	if was != nil { // an earlier command of the person ran a part of this attempt
 		record["earlier"] = M{"count": was["count"], "files": was["files"], "not_looked": was["not_looked"], "paused": was["paused"]}
@@ -113,7 +113,7 @@ func (r *Run) projectCloses() {
 	var files, unread, noCopy []string
 	var now *spec.ProjectFiles
 	var err error
-	copies, why, stays, quiet := "", "", "", 0
+	copies, why, stays, in, quiet := "", "", "", "", 0
 	if before == nil {
 		if before, err = spec.ReadProjectFiles(path); err == nil {
 			before.Ino = util.S(record["ino"])
@@ -147,6 +147,9 @@ func (r *Run) projectCloses() {
 		if copies, noCopy, full = store.Lost(before, now, r.RunID); full != nil { // the disk, for one
 			stays = spec.KeptWhy(full)
 		}
+		if made := util.S(record["store"]); len(noCopy) > 0 && made != filepath.Dir(store.Reports()) { // of a copied folder, or with another HOME
+			in = made
+		}
 		files = append(files, now.Beside...)
 		slices.Sort(files)
 		files = slices.Compact(files)
@@ -178,6 +181,7 @@ func (r *Run) projectCloses() {
 	}
 	if !left {
 		delete(record, "earlier")
+		delete(record, "store")
 	}
 	old, was, all := util.Strings(record["kept"]), util.MapOr(earlier["no_copy"]), util.Strings(earlier["kept"])
 	if copies != "" {
@@ -207,6 +211,9 @@ func (r *Run) projectCloses() {
 	}
 	if len(names) > 0 {
 		record["no_copy"] = M{"count": int64(len(names) + more), "files": anyList(names[:min(maxProjectNames, len(names))])}
+		if in = util.OrStr(in, util.S(was["in"])); in != "" {
+			util.Map(record["no_copy"])["in"] = in
+		}
 	}
 	if err := r.save(); err == nil { // on record first
 		for _, folder := range old { // of a look that was not the last one
@@ -231,7 +238,11 @@ func (r *Run) projectCloses() {
 }
 
 // projectWas is where the project of an attempt lay when it was made, and the store of its output folder then: since then a folder was renamed. nil when none was.
+// In ajx's copy of the reports it is the store that this copy lies in, and no place.
 func (r *Run) projectWas() (string, *spec.Kept) {
+	if from := spec.ApartFrom(r.OutDir); from != "" {
+		return "", spec.KeptFor(from)
+	}
 	made := wasIn(r.RunDir, r.State, r.madeIn)
 	if made == "" || r.copied {
 		return "", nil
@@ -886,7 +897,7 @@ func looksAgain(sp M, out string, log func(string)) {
 		sp := util.Copy(sp)
 		sp["trial"] = util.Copy(util.MapOr(sp["trial"]))
 		util.Map(sp["trial"])["output_dir"] = of
-		run := &Run{Spec: sp, RunID: filepath.Base(dir), OutDir: of, RunDir: dir, StatePath: filepath.Join(dir, "state.json"), State: state, Log: log, projectOpen: true, copied: stored, gitAsked: stored, madeIn: madeIn[path]}
+		run := &Run{Spec: sp, RunID: filepath.Base(dir), OutDir: of, RunDir: dir, StatePath: filepath.Join(dir, "state.json"), State: state, Log: log, projectOpen: true, copied: stored, gitAsked: stored, looks: true, madeIn: madeIn[path]}
 		if !stored {
 			run.reports = spec.ReportsHeld(of, run.RunID) // else the state from before this look could come back
 		}

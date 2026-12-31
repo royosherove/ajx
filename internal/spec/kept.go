@@ -1901,7 +1901,7 @@ func inAnother(copies, project, top string) string {
 		return ""
 	}
 	return fmt.Sprintf("Another folder stands at `%s` now, not the one that these files came from, so ajx puts nothing into it. %s Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.",
-		project, byHand(copies, project, top))
+		project, liesIn(copies, top))
 }
 
 // IsAnother: the folder at that path is not the one with this number.
@@ -1910,18 +1910,15 @@ func IsAnother(ino, project string) bool {
 	return ino != "" && is != "" && is != ino
 }
 
-// byHand never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since.
-func byHand(copies, project, top string) string {
-	if inner, _ := os.ReadDir(copies + "/" + top); len(inner) == 0 {
-		return "What ajx kept lies in `" + copies + "`."
+// liesIn prints no command: ajx lays copies nowhere but back into the very folder that they came from. In another one a database of two times loses
+// what was written since, and git can take a file there that it ignored in the project.
+func liesIn(copies, top string) string {
+	files := ""
+	if inner, _ := os.ReadDir(copies + "/" + top); len(inner) > 0 {
+		files = " The files of the project are in `" + util.ShellQuote(copies+"/"+top) + "`."
 	}
-	beside := filepath.Dir(project)
-	for !isDir(beside) {
-		beside = filepath.Dir(beside)
-	}
-	from, to := util.ShellQuote(copies+"/"+top+"/."), util.ShellQuote(filepath.Join(beside, filepath.Base(project)+"-"+filepath.Base(copies)))
-	return fmt.Sprintf("What ajx kept lies in `%s`. This copies the files of the project out of it into a new folder: `mkdir %s && cp -a %s %s`. Look there for what you miss, and bring it over yourself. Never mix the files of a database or a repository from two times.",
-		copies, to, from, to)
+	return "What ajx kept lies in `" + util.ShellQuote(copies) + "`, closed to other users and left out by git." + files +
+		" Take from there what you need. Never mix the files of a database or a repository from two times."
 }
 
 // projectIn is the project, and the folder in these copies that stands for the project itself.
@@ -1953,7 +1950,7 @@ func PutBack(folder string) (said string, err error) {
 	project, ok := storedPath(head, 3)
 	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
 		_, top := projectIn(real)
-		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. %s", project, byHand(real, project, top))
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. %s", project, liesIn(real, top))
 	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
@@ -2320,7 +2317,7 @@ func KeptNowAsked(asked *Asked, records ...any) Now {
 	}
 	slices.SortStableFunc(all, func(a, b M) int { return strings.Compare(util.S(a["since"]), util.S(b["since"])) })
 	var folders, missing []string
-	more, stays, home := 0, M(nil), KeptHome()
+	more, stays, home, unasked := 0, M(nil), KeptHome(), []string(nil)
 	for _, rec := range all {
 		for _, folder := range util.Strings(rec["kept"]) {
 			if filepath.Dir(filepath.Dir(filepath.Dir(folder))) == home {
@@ -2329,6 +2326,10 @@ func KeptNowAsked(asked *Asked, records ...any) Now {
 		}
 		lost := util.MapOr(rec["no_copy"])
 		names := util.Strings(lost["files"])
+		if in := util.S(lost["in"]); in != "" {
+			unasked = append(unasked, fmt.Sprintf("ajx did not look for its copies of %s: it put them into `%s`, and works with another store now. Look there.", firstFive(names, util.Int(lost["count"], 0)-len(names)), util.ShellQuote(in)))
+			names, lost = nil, nil
+		}
 		missing, more = util.Uniq(append(missing, names...)), max(more, util.Int(lost["count"], 0)-len(names))
 		if held := util.Map(rec["stays"]); held != nil && filepath.Dir(util.S(held["in"])) == home && len(allsIn(util.S(held["in"]))) > 0 {
 			stays = held
@@ -2349,6 +2350,7 @@ func KeptNowAsked(asked *Asked, records ...any) Now {
 	if len(missing) > 0 {
 		said = append(said, "ajx has no earlier copy of "+firstFive(missing, more)+".")
 	}
+	said = append(said, util.Uniq(unasked)...)
 	if stays != nil {
 		said = append(said, fmt.Sprintf("%s, so ajx removed none of its copies: your files as they were before lie in `%s`. Delete that folder when you "+
 			"do not need them.", util.S(stays["why"]), util.S(stays["in"])))

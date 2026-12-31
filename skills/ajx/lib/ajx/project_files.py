@@ -1045,7 +1045,7 @@ class Watch:
             self.kept.open.discard(self.run.run_id)
             raise
         self.open = True   # a stop until here came before any command
-        record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED} | ({} if why else {"ino": self.before.ino})
+        record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED} | ({} if why else {"ino": self.before.ino, "store": self.kept.dir})
         if was:   # an earlier command of the person ran a part of this attempt
             record["earlier"] = {key: was.get(key) for key in ("count", "files", "not_looked", "paused")} | {key: was[key] for key in ("kept", "no_copy", "stays") if key in was}
             record.update({key: was[key] for key in ("since", "count", "files", "kept", "no_copy", "stays") if key in was})
@@ -1055,8 +1055,11 @@ class Watch:
         self.run.save()
 
     def _was(self):
-        """(Where the project of an attempt lay when it was made, the store of its output folder then): since then a folder was renamed. None when none was."""
+        """(Where the project of an attempt lay when it was made, the store of its output folder then): since then a folder was renamed. None when none was.
+        In ajx's copy of the reports it is the store that this copy lies in, and no place."""
         from . import runner   # it imports this module
+        if of := kept_reports.apart_from(self.run.out_dir):
+            return "", kept.store(of)
         made = runner.was_in(self.run.run_dir, self.run.state, getattr(self.run, "made_in", ""))
         if not made or self.run.copied:
             return "", None
@@ -1074,7 +1077,7 @@ class Watch:
         if not before and not self.path.exists():   # the first look failed, and the record says why
             self.open = False
             return
-        files, quiet, why, copies, no_copy, stays, former, own = [], 0, "", "", [], "", None, self.kept
+        files, quiet, why, copies, no_copy, stays, former, own, made = [], 0, "", "", [], "", None, self.kept, ""
         try:
             fresh, before = before, before or read(self.path)
             before.ino = before.ino or record.get("ino") or ""
@@ -1096,6 +1099,8 @@ class Watch:
                 copies, no_copy = self.kept.lost(before, found, self.run.run_id)
             except OSError as exc:   # the disk is full, for one
                 stays = exc.strerror or str(exc)
+            if no_copy and record.get("store") != self.kept.dir:   # of a copied folder, or with another HOME
+                made = record.get("store")
             files = sorted({*files, *(f"{_plain(name)} ({what})" for name, what in found.beside.items())}, key=os.fsencode)
             if found.lacks:
                 stays = f"Commits, or files in them, are gone from {inputfiles.listing([_plain(name) for name in found.lacks])}"
@@ -1119,12 +1124,13 @@ class Watch:
         paused = bool(record.get("paused") or earlier.get("paused"))
         record.update(count=count, files=files, quiet=quiet, until=now())
         for key, value in (("paused", paused), ("not_looked", why), ("kept", all_kept), ("stays", stays or earlier.get("stays")),
-                           ("no_copy", names and {"count": len(names) + more, "files": names[:MAX_NAMES]})):
+                           ("no_copy", names and {"count": len(names) + more, "files": names[:MAX_NAMES]} | ({"in": made} if (made := made or was.get("in")) else {}))):
             record.pop(key, None)
             if value:
                 record[key] = value
         if not left:
             record.pop("earlier", None)
+            record.pop("store", None)
         try:
             self.run.save()   # on record first
             for folder in old:
