@@ -905,7 +905,9 @@ func TestWhatWasTakenOutWhileAjxWorkedStaysSaid(t *testing.T) {
 				t.Fatal(said)
 			}
 			if want == "" {
-				k.sh("test ! -e " + out + "/cut-again.json")
+				if said := spec.CutAgain(out, true); (said == "") != (cut == "cd '"+out+"/runs/a-r1' && true") {
+					t.Fatal("what is handed on:", said)
+				}
 				return
 			}
 			k.sh("grep -q river1234 " + out + "/runs/a-r1/execute.raw.jsonl && ! grep river1234 " + out + "/cut-again.json")

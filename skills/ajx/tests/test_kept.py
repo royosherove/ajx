@@ -1225,7 +1225,7 @@ class KeptTests(unittest.TestCase):
                 self.assertEqual(self.gone() == "", want == "", self.gone())
                 self.assertIn(want, self.gone())
                 record = self.out / "cut-again.json"
-                self.assertEqual(record.exists(), want != "")
+                self.assertEqual(kept_reports.cut_again.text(self.out, True) == "", cut.endswith("true"))   # what is handed on
                 if want:
                     self.sh(f"grep -q river1234 {self.out}/runs/a-r1/execute.raw.jsonl && ! grep river1234 {record}")
                     text = record.read_bytes()

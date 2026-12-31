@@ -388,10 +388,10 @@ class Reports:
             self.cuts.hold(_grows)
 
     def _cleaned(self):
-        """A command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is as good as its act: ajx
-        cannot tell a person's `rm` of one file from it any more, and only the NOTE of this run says it."""
+        """A command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is most likely its
+        act, and ajx cannot tell a person's cut from it any more. The same when the person asked for what is gone."""
         if self.runs_was is None:
-            return False
+            return self.mine
         with suppress(OSError):
             return not os.path.samestat(os.stat(self.kept.runs()), os.fstat(self.runs_was))   # it is open, so its number is not given again
         return True
@@ -399,7 +399,8 @@ class Reports:
     def goes(self, name, *files):
         """For files that ajx made from what it had read before somebody changed the ones that they are made from."""
         with self.kept.lock, suppress(OSError):
-            self.cuts.goes_back(name, self.kept.at(name), files, made=True)
+            self.cuts.goes_back(name, self.kept.at(name), files)
+            self.cuts.ours -= {(name, file) for file in files}   # they can be made anew from what stands there now
 
     def _out_own(self):
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
@@ -508,16 +509,16 @@ class Reports:
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
-        came, whole = False, folder == self.kept.out or self._cleaned()
+        came = False
         for file in names:
             path, at, new = f"{folder}/{file}", f"{copies}/{file}", f"{self.kept.dir}/reports/next"
             there, copy = _info(path), _info(at)
             if not there and copy and file != "state.json":
                 os.makedirs(folder, exist_ok=True)
                 self.cuts.swept = self.cuts.swept or file == "matrix-plan.json"
-                if not whole:   # a person can have deleted it for what is in it
+                if folder != self.kept.out:   # a person can have deleted it for what is in it
                     with suppress(OSError):
-                        self.cuts.goes_back(os.path.basename(folder), copies, [file])
+                        self.cuts.goes_back(os.path.basename(folder), copies, [file], self._cleaned())
                 came = bool(_gives(at, path)) or came
                 wrote(path)
             elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
@@ -620,10 +621,10 @@ class Reports:
                     with suppress(OSError):
                         os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
                         self.cuts.swept = self.cuts.swept or name == "matrix-plan.json"
-                        gone_now = missing(copy, there)[:100] if mark and not self.mine and not self._cleaned() else []   # shortcut: of a whole workspace the first ones tell enough
+                        gone_now = missing(copy, there)[:100] if mark else []   # shortcut: of a whole workspace the first ones tell enough
                         made = self._second(copy, there)
                         if made and gone_now:
-                            self.cuts.goes_back(name, there, gone_now)
+                            self.cuts.goes_back(name, there, gone_now, self._cleaned())
                 if made and mark:
                     back.append(name)
                     self.again = True

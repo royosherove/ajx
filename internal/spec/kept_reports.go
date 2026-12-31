@@ -547,11 +547,11 @@ func give(source, target string, room bool) (linked, copied bool) {
 	return false, err == nil
 }
 
-// cleaned: a command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is as good as its act: ajx cannot tell a
-// person's `rm` of one file from it any more, and only the NOTE of this run says it.
+// cleaned: a command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is most likely its act, and
+// ajx cannot tell a person's cut from it any more. The same when the person asked for what is gone.
 func (r *Reports) cleaned() bool {
 	if r.runsWas == nil {
-		return false
+		return r.mine
 	}
 	was, _ := r.runsWas.Stat() // it is open, so its number is not given again
 	is, err := os.Stat(r.kept.runs())
@@ -560,14 +560,13 @@ func (r *Reports) cleaned() bool {
 
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
-	all := from == r.kept.out || r.cleaned()
 	for _, name := range names {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)
 		switch {
 		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
-			if r.swept = r.swept || name == "matrix-plan.json"; !all { // a person can have deleted it for what is in it
-				_ = r.goesBack(filepath.Base(from), to, false, name)
+			if r.swept = r.swept || name == "matrix-plan.json"; from != r.kept.out { // a person can have deleted it for what is in it
+				_ = r.goesBack(filepath.Base(from), to, r.cleaned(), name)
 			}
 			linked, copied := give(to+"/"+name, from+"/"+name, true)
 			came = came || linked || copied
@@ -642,7 +641,7 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 // Begin keeps what is there before the first command. What a killed ajx left has done its work: all of it is there.
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
-	if CutAgain(r.kept.out) == "" {
+	if CutAgain(r.kept.out, true) == "" {
 		_ = os.Remove(r.kept.out + "/" + CutFile) // each was changed again
 	}
 	r.undone = r.cuts()
@@ -836,12 +835,12 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			missing := []string(nil)
-			if r.swept = r.swept || id == "matrix-plan.json"; mark != "" && !r.mine && !r.cleaned() {
+			if r.swept = r.swept || id == "matrix-plan.json"; mark != "" {
 				missing = Missing(copied, there)
 				missing = missing[:min(len(missing), 100)] // shortcut: of a whole workspace the first ones tell enough
 			}
 			if made, err = r.second(copied, there); len(missing) > 0 && made > 0 && err == nil {
-				_ = r.goesBack(id, there, false, missing...)
+				_ = r.goesBack(id, there, r.cleaned(), missing...)
 			}
 		}
 		switch {

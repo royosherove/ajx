@@ -22,8 +22,9 @@ import (
 const CutFile = "cut-again.json"
 
 // goesBack notes files of an attempt, or beside the attempts ("" for id), that hold again what somebody changed. from has them as they are then. It is written before
-// they are put back: on a full disk nothing comes back unsaid. made: ajx made them from what it had read before the change. The caller holds the lock.
-func (r *Reports) goesBack(id, from string, made bool, names ...string) error {
+// they are put back: on a full disk nothing comes back unsaid. all: they were
+// gone with the whole `runs/`, most likely by a command of the trial (cleaned), so only a command that hands the reports on says it. The caller holds the lock.
+func (r *Reports) goesBack(id, from string, all bool, names ...string) error {
 	doc := r.cuts()
 	attempts := util.Copy(util.MapOr(doc["attempts"]))
 	one := util.Copy(util.MapOr(attempts[id]))
@@ -36,8 +37,8 @@ func (r *Reports) goesBack(id, from string, made bool, names ...string) error {
 			continue
 		}
 		if is, err := os.Lstat(from + "/" + name); err == nil && is.Mode().IsRegular() && is.Size() > 0 {
-			r.ours[id+"/"+name] = !made
-			files[name] = M{"bytes": is.Size(), "sha256": sumUpTo(from+"/"+name, is.Size()), "made": made}
+			r.ours[id+"/"+name] = true
+			files[name] = M{"bytes": is.Size(), "sha256": sumUpTo(from+"/"+name, is.Size()), "all": all && (files[name] == nil || util.Get(files, name, "all") == true)}
 		}
 	}
 	if len(files) == 0 {
@@ -66,7 +67,10 @@ func (r *Reports) Goes(id string, names ...string) {
 	if r != nil {
 		r.kept.mu.Lock()
 		defer r.kept.mu.Unlock()
-		_ = r.goesBack(id, r.kept.at(id), true, names...)
+		_ = r.goesBack(id, r.kept.at(id), false, names...)
+		for _, name := range names {
+			delete(r.ours, id+"/"+name) // it can be made anew from what stands there now
+		}
 	}
 }
 
@@ -85,13 +89,13 @@ func (r *Reports) cutsHold() {
 			}
 		}
 		if len(names) > 0 {
-			_ = r.goesBack(id, folder, false, names...)
+			_ = r.goesBack(id, folder, true, names...) // the mark stays as it was
 		}
 	}
 }
 
-// CutAgain is what a person is told of the files on that record that are still as ajx put them back, "" for none.
-func CutAgain(out string) string {
+// CutAgain is what a person is told of the files on that record that are still as ajx put them back, "" for none. handsOn: for a command that hands them on.
+func CutAgain(out string, handsOn bool) string {
 	var said []string
 	r := &Reports{kept: KeptFor(out)}
 	attempts := util.MapOr(r.cuts()["attempts"])
@@ -100,17 +104,11 @@ func CutAgain(out string) string {
 		if anotherToken(TokenOf(folder), util.MapOr(attempts[id])) {
 			continue // another attempt
 		}
-		files, made, cut := util.MapOr(util.Get(attempts, id, "files")), []string(nil), false
+		files := util.MapOr(util.Get(attempts, id, "files"))
 		for _, name := range util.SortedKeys(files) {
-			still, one := isStill(folder+"/"+name, files[name]), util.Get(files, name, "made") == true
-			if cut = cut || one && !still; still && one {
-				made = append(made, name)
-			} else if still {
+			if (handsOn || util.Get(files, name, "all") != true) && isStill(folder+"/"+name, files[name]) {
 				names = append(names, name)
 			}
-		}
-		if !cut { // not each of these has what was taken out: when one was changed, the person has seen to it
-			names = append(names, made...)
 		}
 		if len(names) > 0 {
 			said = append(said, InputList(names)+" of "+cmp.Or(InputList([]string{id}), "the output folder"))

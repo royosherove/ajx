@@ -627,16 +627,16 @@ def in_question(out):
     return [] if runner.at_work(out) else kept_reports.left(out)
 
 
-def undone_parts(out):
+def undone_parts(out, hands_on=False):
     """They tell of the files that a person changed while ajx worked, and that ajx put back (cut_again.text). None, or one."""
     now = kept.Now()
-    now.lines = [text for text in [cut_again.text(out)] if text]
+    now.lines = [text for text in [cut_again.text(out, hands_on)] if text]
     return [_part("What was taken out can be back", "", now, [], False, False) | {"owed": True, "reports": True}] if now.lines else []
 
 
-def say_undone(out, log):
-    """For a command that hands these reports on: before it does."""
-    for part in undone_parts(out):
+def say_undone(out, log, hands_on=False):
+    """For a command that makes pages or a file of these reports: before it does."""
+    for part in undone_parts(out, hands_on):
         log(f"NOTE {line(part)}")
 
 

@@ -1006,7 +1006,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 	for _, part := range runner.ApartParts(s.paths.out) {
 		reasons = append(reasons, reason("earlier_attempt", SevWarning, runner.ProjectLine(part), nil))
 	}
-	for _, part := range runner.UndoneParts(s.paths.out) {
+	for _, part := range runner.UndoneParts(s.paths.out, false) {
 		reasons = append(reasons, reason("taken_out_is_back", SevWarning, runner.ProjectLine(part), nil))
 	}
 	for _, line := range runner.ProjectLines(nil, ids, looks, false) {

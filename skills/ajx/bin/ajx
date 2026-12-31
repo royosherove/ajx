@@ -2100,7 +2100,7 @@ def cmd_export(args):
     changed = since.since() if since else ""
     if changed:
         print(_changed_line(changed), file=sys.stderr)
-    project_files.say_undone(out, lambda line: print(line, file=sys.stderr))   # before a file that is made to be handed on
+    project_files.say_undone(out, lambda line: print(line, file=sys.stderr), True)   # before a file that is made to be handed on
     if issue:
         return _export_ask_issue(args, run_dir, dest, lambda summary: _note_export(out, spec, summary))
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
