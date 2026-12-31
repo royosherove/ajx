@@ -462,7 +462,8 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 	for copied, of := range spec.Elsewhere(out) {
 		id, token, place := filepath.Base(copied), spec.TokenOf(copied), filepath.Dir(filepath.Dir(copied))
 		apart, owes, then := filepath.Base(place) != "reports", owesIn(copied), util.ReadMap(filepath.Join(place, placeFile))
-		if token == "" || !slices.Contains(made, token) && (apart && !owes || movedTo(place, of, out, of) == "") {
+		if token == "" || !slices.Contains(made, token) && (apart && !owes || movedTo(place, of, out, of) == "" ||
+			!spec.SameFolder(then, out, filepath.Join(place, placeFile)) && lexists(filepath.Join(spec.AttemptAt(out, id), "state.json"))) { // a whole folder was put there, and nothing in it would be paid again
 			continue
 		} else if len(plan) == 0 { // it went with the folder
 			plan = util.ReadMap(filepath.Join(place, "matrix-plan.json"))
@@ -531,18 +532,22 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 	return parts
 }
 
-// laterThere tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own: a backup can have been
-// copied over them since, or this is a copy from before them. Nobody can tell, so it is no question.
+// laterThere tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own or before: a backup can have been
+// copied over them since, the folder was made anew, or this is a copy. Nothing here would be paid again, so it is no question.
 func laterThere(out string) (lines []string) {
 	plan, copies := util.ReadMap(filepath.Join(out, "matrix-plan.json")), spec.Elsewhere(out)
 	was := util.S(plan["output_dir"])
-	if was == "" || lexists(was) || len(askElsewhere(out)) > 0 {
+	if was == "" || len(askElsewhere(out)) > 0 {
 		return nil
 	}
 	for _, copied := range util.SortedKeys(copies) {
-		if copies[copied] == was && owesIn(copied) && !slices.Contains(util.Strings(plan["run_tokens"]), spec.TokenOf(copied)) {
-			lines = append(lines, fmt.Sprintf("%s was made later in `%s`, and its cleanup is not confirmed. What ajx has of it lies in `%s`. If this folder is the one that stood there, move it back and type `ajx status %s`. "+
-				"Else there is nothing to do here.", filepath.Base(copied), was, copied, util.ShellQuote(was)))
+		if was, when := copies[copied], "earlier"; (was == util.S(plan["output_dir"]) && !lexists(was) || movedTo(filepath.Dir(filepath.Dir(copied)), was, out, was) != "") &&
+			owesIn(copied) && !slices.Contains(util.Strings(plan["run_tokens"]), spec.TokenOf(copied)) {
+			if spec.OlderAttempt(spec.AttemptAt(out, filepath.Base(copied)), copied) {
+				when = "later"
+			}
+			lines = append(lines, fmt.Sprintf("%s was made %s in `%s`, and its cleanup is not confirmed. What ajx has of it lies in `%s`. If this folder is the one that stood there, move it back and type `ajx status %s`. "+
+				"Else there is nothing to do here.", filepath.Base(copied), when, was, copied, util.ShellQuote(was)))
 		}
 	}
 	return lines
@@ -642,6 +647,9 @@ func owedElsewhere(trial, here string) (parts []M) {
 		}
 		for _, id := range spec.ReportsLeft(out) { // in question there
 			tell(id, spec.KeptFor(out).Reports())
+		}
+		for _, line := range laterThere(out) {
+			parts = append(parts, partOf("NOTE", "", spec.Now{Lines: []string{line}}, nil, false, false))
 		}
 		for _, part := range waitElsewhere(out, false) {
 			part["who"], part["owed"], part["earlier"] = earlierAttempts([]string{util.S(part["who"]) + " in " + out}), true, true

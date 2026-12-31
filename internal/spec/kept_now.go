@@ -271,10 +271,8 @@ func LooksOwed(project string) map[string]string {
 			} else if SameFolder(util.MapOr(state["project_folder"]), Resolve(project), path) {
 				now := Moved(look.Folder, Resolve(project), out)
 				there := now + "/runs/" + filepath.Base(filepath.Dir(path))
-				if token := TokenOf(there); token == "" || token != util.S(state["run_token"]) {
-					outs[path] = out
-				} else if lexistsThere(there + "/project-files") { // the reports went along
-					outs[there+"/project-files"] = now
+				if token := TokenOf(there); token != "" && token == util.S(state["run_token"]) && lexistsThere(there+"/project-files") {
+					outs[there+"/project-files"] = now // the reports went along. Else Orphans tells: a look at the copy here would make it newer than the reports that a person puts back
 				}
 			}
 		}
@@ -321,7 +319,13 @@ func Orphans(project string) (found []Orphan) {
 				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, Resolve(project), "f"))
 			}
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") && !isDir(now+"/runs") && (!isDir(store+"/reports/runs") || len(KeptFor(out).looks()) > 0) { // else it was looked at since
+		looks := KeptFor(out).looks()
+		if now != out { // what went along with the project is looked at there
+			looks = slices.DeleteFunc(looks, func(path string) bool {
+				return TokenOf(filepath.Dir(path)) == TokenOf(now+"/runs/"+filepath.Base(filepath.Dir(path)))
+			})
+		}
+		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (!isDir(store+"/reports/runs") || len(looks) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})

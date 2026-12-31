@@ -713,37 +713,27 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 	}
 }
 
-// TestParityAnAttemptUnderABackupIsAskedAbout: an older backup was copied over the output folder, with new change times, and then the project was renamed. The
-// folder of the trial is the one from then, so ajx asks. In a copy of it nobody can tell, so one line tells it and nothing is refused.
-func TestParityAnAttemptUnderABackupIsAskedAbout(t *testing.T) {
-	for _, copied := range []bool{false, true} {
-		bothWays(t, func(t *testing.T, first, other string) {
-			dir := copiesTrial(t)
-			away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
-			runCLI(t, first, dir, runTrial...)
-			moved(t, dir+"own", notes(dir)+"backup")
-			put(t, notes(dir)+"bad", "")
-			runCLI(t, first, dir, runTrial...)
-			if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
-				t.Fatal(err)
+// TestParityAnAttemptUnderABackupIsNamed: an older backup was copied over the output folder, with new change times, and then the project was renamed.
+// Nobody can tell that folder from a copy that was made before, so one line tells it and nothing is refused.
+func TestParityAnAttemptUnderABackupIsNamed(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		runCLI(t, first, dir, runTrial...)
+		moved(t, dir+"own", notes(dir)+"backup")
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, first, dir, runTrial...)
+		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+			t.Fatal(err)
+		}
+		moved(t, notes(dir)+"backup", dir+"own")
+		moved(t, dir, away)
+		for _, args := range [][]string{{"status", "own"}, runTrial} {
+			if r := runCLI(t, other, away, args...); !passed(r) || !strings.Contains(r.stdout+r.stderr, "a-r1 was made later in `"+dir+"own`") || starts(dir) != 4 {
+				t.Fatal(args, r.code, starts(dir), r.stdout, r.stderr)
 			}
-			moved(t, notes(dir)+"backup", dir+"own")
-			if !copied {
-				moved(t, dir, away)
-				settleThere(t, other, dir, away)
-				return
-			}
-			copyTree(t, dir, away)
-			if err := os.RemoveAll(dir); err != nil {
-				t.Fatal(err)
-			}
-			for _, args := range [][]string{{"status", "own"}, runTrial} {
-				if r := runCLI(t, other, away, args...); !strings.Contains(r.stdout+r.stderr, "a-r1 was made later in `"+dir+"own`") || starts(dir) != 4 {
-					t.Fatal(args, r.code, starts(dir), r.stdout, r.stderr)
-				}
-			}
-		})
-	}
+		}
+	})
 }
 
 // TestParityAnOlderAttemptFromGitHidesNoNewerOne: the reports are in git, new ones are made, and git brings the older ones back before the rename.
@@ -873,12 +863,25 @@ func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
 				for _, args := range [][]string{runTrial, look, runTrial, {"run", "trial.toml", "--dry-run"}, runTrial} {
 					r := runCLI(t, other, away, args...)
 					said := r.stdout + r.stderr
-					if args[0] == "run" && len(args) == 3 && args[2] == "--dry-run" {
+					if args[len(args)-1] == "--dry-run" {
+						continue
+					}
+					if how == "cleanup owed and a run" { // both attempts are there anew, so nothing would be paid again: it is told, and stops nobody
+						if r.code == 2 || starts(dir) != paid || !strings.Contains(said, "a-r1 was made earlier in `"+dir+"own`, and its cleanup is not confirmed") {
+							t.Fatal(args, r.code, starts(dir), paid, said)
+						}
 						continue
 					}
 					if !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") || !strings.Contains(said, "`ajx status "+dir) || starts(dir) != paid || args[0] == "run" && r.code != 2 {
 						t.Fatal(args, r.code, starts(dir), paid, said)
 					}
+				}
+				if how == "cleanup owed and a run" {
+					moved(t, away, dir)
+					if there := typed(t, other, dir, "ajx status "+dir+"own"); !strings.Contains(there, "its cleanup is not confirmed") {
+						t.Fatal(there)
+					}
+					return
 				}
 				// the way that it prints, word for word
 				said := runCLI(t, first, away, runTrial...).stderr
