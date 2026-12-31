@@ -85,6 +85,7 @@ class OnboardingTest(unittest.TestCase):
                 with self.subTest(text=text):
                     own.write_bytes(text)
                     self.assertEqual(told(), f"Next: describe the task in {own}." if missing else "Next:")
+            self.assertEqual(told('"gone/../own.md"'), "Next:")   # as a trial that loads finds it
             own.unlink()
             os.mkfifo(own)
             self.assertEqual(told(), f"Next: describe the task in {own}.")
