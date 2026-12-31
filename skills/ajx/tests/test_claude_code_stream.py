@@ -278,7 +278,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
         def over(tool):
             return kiro(sessionUpdate="tool_call_update", toolCallId=tool, status="completed")
         streams = {
-            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, kiro(sessionUpdate="plan", status="completed"), chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
                          shows("t2", "other"), shows("t1", "lueotter z"), over("t2"), over("t1"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
             "gemini-cli": [{"type": "init", "session_id": "s"}, *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("The key is q7bl", "ueotter.")),
                            {"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": {}}, {"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"},

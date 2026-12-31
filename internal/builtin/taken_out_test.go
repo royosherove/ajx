@@ -122,7 +122,7 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 		events []any
 		whole  []string
 	}{
-		{"kiro-cli", []any{chunk("The key is q7bl"), M{"type": "metadata", "data": M{"sessionId": "s"}}, M{"type": "heartbeat"}, M{"type": "x", "data": nil}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+		{"kiro-cli", []any{chunk("The key is q7bl"), M{"type": "metadata", "data": M{"sessionId": "s"}}, M{"type": "heartbeat"}, M{"type": "x", "data": nil}, kiro(M{"sessionUpdate": "plan", "status": "completed"}), chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
 			shows("t2", "other"), shows("t1", "lueotter z"), over("t2"), over("t1"), chunk("do"), chunk("ne"), M{"type": "runFinished", "data": M{"finalText": "do"}}},
 			[]string{"The key is q7blueotter.", "a q7blueotter z", "other", "done"}},
 		{"gemini-cli", []any{M{"type": "init", "session_id": "s"}, says("The key is q7bl"), says("ueotter."), M{"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": M{}},

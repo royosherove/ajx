@@ -125,7 +125,7 @@ func (w *saidWords) add(record []byte) {
 			w.waits, w.shown[of] = append(w.waits, text...), append(was, text...)
 		}
 	}
-	if status := Get(ev, "data", "update", "status"); status == "completed" || status == "failed" {
+	if status := Get(ev, "data", "update", "status"); strings.HasPrefix(of, "shown") && (status == "completed" || status == "failed") {
 		w.over(of)
 	}
 	w.flush()
