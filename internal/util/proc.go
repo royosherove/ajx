@@ -1697,7 +1697,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	copyLaunch(path, rec, o.Container)
 	// Read from the start: a worker can run and write although the answer to its start is late.
 	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path), note: newStreamNote(outPath, o.Pieces)}, &recording{file: errFile, room: filepath.Dir(path)}
-	errRecord.note = newNoteLine("", 1, outRecord.note.file)
+	errRecord.note = newNoteLine("", 1, outRecord.note.file, outRecord.note.last)
 	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err

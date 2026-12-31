@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/reporter"
@@ -132,8 +133,12 @@ func TestAChangeWhileTheJourneyIsToldIsSaid(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for name, text := range map[string]string{"telemetry.execute.json": "{}", "digest.md": "Synthetic evidence.", "execute.raw.jsonl": "all of it"} {
+		for name, text := range map[string]string{"telemetry.execute.json": "{}", "digest.md": "Synthetic evidence.", "execute.raw.jsonl": "all of it", "events.jsonl": ""} {
 			write(name, text)
+		}
+		at := time.Now().Add(-time.Minute) // the events were made from it
+		if err := errors.Join(os.Chtimes(filepath.Join(r.RunDir, "execute.raw.jsonl"), at, at), os.Chtimes(filepath.Join(r.RunDir, "events.jsonl"), at.Add(time.Second), at.Add(time.Second))); err != nil {
+			t.Fatal(err)
 		}
 		r.Harness = &toldHarness{narrationFailureHarness{fakeHarness: fakeHarness{BaseHarness: plugin.BaseHarness{CanResume: true}}, tel: M{"final_text": "# Journey: synthetic"}}, func() {
 			if change {
@@ -147,6 +152,13 @@ func TestAChangeWhileTheJourneyIsToldIsSaid(t *testing.T) {
 		}
 		if strings.Contains(said, "changed while the agent told its journey") != change || strings.Contains(said, "narrate.raw.jsonl, telemetry.narrate.json can have") != change {
 			t.Error(change, said)
+		}
+		said = ""
+		if err := r.stageRender(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(said, "after the events were made from it. report.html and pretty-journey.html, which are made now, and events.jsonl, digest.md, journey.md can have what was taken out") != change || !change && said != "" {
+			t.Error("before the pages", change, said)
 		}
 	}
 }

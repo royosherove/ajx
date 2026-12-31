@@ -17,7 +17,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import plugins  # noqa: E402
+from ajx import plugins, util  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
 from ajx.taken_out import output_changed, stream_changed  # noqa: E402
@@ -274,9 +274,12 @@ class MultiResultNormalizeTest(unittest.TestCase):
 
         def calls(tool):
             return kiro(sessionUpdate="tool_call", toolCallId=tool, title=tool, kind="execute")
+
+        def over(tool):
+            return kiro(sessionUpdate="tool_call_update", toolCallId=tool, status="completed")
         streams = {
-            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
-                         shows("t2", "other"), shows("t1", "lueotter z"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
+            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, kiro(sessionUpdate="plan", status="completed"), chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+                         shows("t2", "other"), shows("t1", "lueotter z"), over("t2"), over("t1"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
             "gemini-cli": [{"type": "init", "session_id": "s"}, *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("The key is q7bl", "ueotter.")),
                            {"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": {}}, {"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"},
                            *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("do", "ne"))]}
@@ -289,7 +292,8 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     (lambda note: b"\n".join(line for line in note.split(b"\n") if b"q7blueotter" not in line), [text if text in ("other", "done", "fine") else "" for text in as_was], "runner.printed.execute.json"),
                     (lambda note: note.replace(b"[ajx: ", b"["), gone, "runner.printed.execute.json"),
                     (lambda note: b"", gone, "runner.printed.execute.json"),
-                    (lambda note: note.replace(b"q7blueotter", b"q7b" + b"\0" * 40 + b"lueotter"), [" ".join(" " if "q7blue" in word else word for word in text.split(" ")).strip() for text in as_was], "runner.printed.execute.json"),
+                    (lambda note: note.replace(b"q7blueotter", b"q7b" + b"\0" * 40 + b"lueotter"), ["" if "q7blue" in text else text for text in as_was], "runner.printed.execute.json"),
+                    (lambda note: note.removesuffix(b"\n[ajx: end]\n"), [*as_was[:-1], ""], "runner.printed.execute.json"),   # changed after a kill: no text ended there
                     ("stderr", as_was, "execute.stderr.txt")):
                 with self.subTest(name=name, want=want), tempfile.TemporaryDirectory() as tmp:
                     ctx = _ctx(tmp, {"execute": {"session_id": "s", "output_note": True}})
@@ -305,29 +309,84 @@ class MultiResultNormalizeTest(unittest.TestCase):
                         stream_note(raw).write_bytes(change(stream_note(raw).read_bytes()))
                     tel = plugins.get("harness", name)().normalize(ctx, "execute")
                     self.assertEqual([ev["text"] if ev["kind"] == "text" else ev["output"] for ev in tel["events"]], want)
-                    self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1], file))
+                    self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1] or want[0], file))
 
     def test_a_cut_while_the_agent_works_is_not_written_again(self):
-        def shows(tool, text):
-            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}})
-        for change, want in ((lambda note: note.replace(b"q7blueotter", b"gone"), "gone and more"), (lambda note: b"", " and more")):
-            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+        def shows(tool, text, **more):
+            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}], **more}}})
+        calls = "; ".join("echo '" + json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": f"t{n}", "title": "x"}}}) + "'" for n in (1, 2, 3, 4))
+        over = {"status": "completed"}
+        for new in (b"gone", b"q7brownbear", b"taken out by the owner of it", None, b"q7blueotter"):   # shorter, as long, longer, emptied
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
-                script = f"echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t1', ' and more')}'"
+                script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x', **over)}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y', **over)}'"
                 worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", script], tmp, raw, Path(tmp) / "err", 30), kwargs={"pieces": True})
                 worker.start()
-                while b"t2" not in (raw.read_bytes() if raw.exists() else b""):
+                while b"t3" not in (raw.read_bytes() if raw.exists() else b""):
                     time.sleep(0.02)
                 time.sleep(0.1)
                 data = stream_note(raw).read_bytes()
                 with stream_note(raw).open("r+b") as handle:   # in place, as nano and vim do it
                     handle.truncate(0)
-                    handle.write(change(data))
+                    handle.write(data.replace(b"q7blueotter", new) + b"\n" if new else b"")   # vim ends a file so
                 go.touch()
                 worker.join(30)
-                note = stream_note(raw).read_text()
-                self.assertNotIn("q7blueotter", note)
-                self.assertIn("and more", note)
+                tel = plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")
+                self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in tel["events"]}, {"t1": "q7blueotteragain q7blueotter" if new == b"q7blueotter" else "", "t2": "x" if new else "", "t3": "q7blueotter" if new == b"q7blueotter" else "", "t4": "y"})
+
+    def test_an_editor_that_was_opened_in_the_middle_of_a_word_saves_later(self):
+        """What it saves has the half of a text that was over long ago. And a change just between ajx's own looks at the file is seen."""
+        def said(text):
+            return json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}}})}).encode() + b"\n"
+
+        def shows(tool, text="", **more):
+            return json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}], **more}}})}).encode() + b"\n"
+        tool = b"".join(json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": name, "title": "x"}}})}).encode() + b"\n" for name in ("t0", "t1", "t2"))
+        for between in (False, True):
+            with self.subTest(between=between), tempfile.TemporaryDirectory() as tmp:
+                raw = Path(tmp) / "execute.raw.jsonl"
+                output = util._Recording(raw, pieces=True)
+                for text in ("first q7blueotter", None, "Again: q7blu"):
+                    output.write(said(text) if text else tool + shows("t0", "whole", status="completed") + shows("t1", "a q7blu") + shows("t2", "side by side"))
+                    time.sleep(0.02)
+                opened = stream_note(raw).read_bytes().replace(b"q7blueotter", b"taken out by the owner")
+                if between:
+                    write = os.pwrite
+
+                    def saved(fd, data, at):
+                        done = write(fd, data, at)
+                        if b"eotter" in data:
+                            stream_note(raw).write_bytes(opened)
+                        return done
+                    with mock.patch.object(util.os, "pwrite", saved):
+                        output.write(said("eotter."))
+                else:
+                    for text in ("eotter.", None):
+                        output.write(said(text) if text else shows("t1", "eotter", status="completed") + shows("t2", status="completed"))
+                    time.sleep(0.02)
+                    stream_note(raw).write_bytes(opened)
+                for text in ("go on", None, "done"):
+                    output.write(said(text) if text else tool)
+                    time.sleep(0.02)
+                output.close()
+                events = plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")["events"]
+                self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in events if ev.get("output")}, {"t0": "whole"})
+                texts = [ev["text"] for ev in events if ev["kind"] == "text"]
+                self.assertNotIn("q7b", "".join(texts))
+                self.assertEqual((texts[0], texts[-1]), ("first taken out by the owner", "done"))
+
+    def test_a_long_text_is_whole_when_its_tool_is_over(self):
+        """When another text came between: half a word would hide from the search."""
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, word = Path(tmp) / "execute.raw.jsonl", "q7blueotter" * 60
+            output = util._Recording(raw, pieces=True)
+            for update in ({"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": [{"content": {"text": f"key {word} " * 20 + word[:300]}}]},
+                           {"sessionUpdate": "agent_message_chunk", "content": {"text": "I read it."}},
+                           {"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": [{"content": {"text": word[300:] + "."}}]},
+                           {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}):
+                output.write(json.dumps({"at": now(), "line": json.dumps({"data": {"update": update}})}).encode() + b"\n")
+            output.close()
+            self.assertTrue(stream_note(raw).read_text(encoding="utf-8").endswith("\n[ajx: shown by t]\n" + f"key {word} " * 20 + word + ".\n[ajx: end]\n"))
 
     def test_words_that_come_all_at_once_are_joined_too(self):
         with tempfile.TemporaryDirectory() as tmp:
