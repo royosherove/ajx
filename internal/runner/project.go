@@ -116,8 +116,9 @@ func (r *Run) projectCloses() {
 		before, err = spec.ReadProjectFiles(path)
 	}
 	place, former := r.projectWas()
-	if err == nil && former != nil && before.Folder == place && r.projectBefore == nil { // the copies lie in the store of the old path
-		before.Folder, store = spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir"))), former
+	today := spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir")))
+	if err == nil && former != nil && (before.Folder == place || before.Folder == today) && r.projectBefore == nil { // the copies lie in the store of the old path
+		before.Folder, store = today, former
 	} else {
 		former = nil
 	}
@@ -321,6 +322,9 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
 		parts = append(parts, owedElsewhere(util.S(sp["path"]), here)...)
+		for _, line := range laterThere(here) {
+			parts = append(parts, partOf("NOTE", "", spec.Now{Lines: []string{line}}, nil, false, false))
+		}
 	}
 	if project == "" {
 		return parts
@@ -400,11 +404,16 @@ func askElsewhere(out string) (parts []M) {
 	for _, of := range util.SortedKeys(waits) {
 		trial, has, settle := util.S(plan["trial_file"]), "its reports", "Settle it there"
 		was, is := of, spec.Resolve(out)
-		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(is, rel)) {
+		tops := []string{} // the folder of the trial, and that of the starting files around it, when they moved along
+		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(is, rel)) && filepath.Join(is, rel) != trial {
+			files, first := util.S(util.Get(plan, "task_inputs", "fixture_dir")), filepath.Dir(trial)
 			trial = filepath.Join(is, rel)
+			tops = append(tops, filepath.Dir(trial))
+			if around := filepath.Join(tops[0], files); around != filepath.Join(first, files) && holdsPath(around, trial) {
+				tops = append(tops, around)
+			}
 		}
-		fixture := filepath.Join(filepath.Dir(trial), util.S(util.Get(plan, "task_inputs", "fixture_dir")))
-		for filepath.Base(was) == filepath.Base(is) && was != "/" && is != "/" && (!holdsPath(is, trial) || !holdsPath(is, fixture) || !isDir(filepath.Dir(was))) { // the project's folder, or the first one above that is gone too
+		for filepath.Base(was) == filepath.Base(is) && was != "/" && is != "/" && (!isDir(filepath.Dir(was)) || slices.ContainsFunc(tops, func(top string) bool { return top != is && holdsPath(top, is) })) {
 			was, is = filepath.Dir(was), filepath.Dir(is)
 		}
 		left, _ := LeftTexts(of, "", trial, false)
@@ -421,6 +430,23 @@ func askElsewhere(out string) (parts []M) {
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// laterThere tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own: a backup can have been
+// copied over them since, or this is a copy from before them. Nobody can tell, so it is no question.
+func laterThere(out string) (lines []string) {
+	plan, copies := util.ReadMap(filepath.Join(out, "matrix-plan.json")), spec.Elsewhere(out)
+	was := util.S(plan["output_dir"])
+	if was == "" || lexists(was) || len(askElsewhere(out)) > 0 {
+		return nil
+	}
+	for _, copied := range util.SortedKeys(copies) {
+		if copies[copied] == was && owesIn(copied) && !slices.Contains(util.Strings(plan["run_tokens"]), spec.TokenOf(copied)) {
+			lines = append(lines, fmt.Sprintf("%s was made later in `%s`, and its cleanup is not confirmed. What ajx has of it lies in `%s`. If this folder is the one that stood there, move it back and type `ajx status %s`. "+
+				"Else there is nothing to do here.", filepath.Base(copied), was, copied, util.ShellQuote(was)))
+		}
+	}
+	return lines
 }
 
 // LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing.

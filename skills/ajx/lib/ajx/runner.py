@@ -2244,8 +2244,8 @@ class Run(held_sign_in.Holder):
             self.run_dir.mkdir(parents=True, exist_ok=True)
             if not _ajxs_copy(self.run_dir):   # it can go back to its place
                 was = was_in(self.run_dir, self.state, self.made_in)
-                # the look at the project is still to come
-                self.state["place"] = _place_of(self.run_dir) | ({"was": was} if was and (self.run_dir / project_files.FILE).exists() else {})
+                # the second look at the project is still to come, and the first was not taken here
+                self.state["place"] = _place_of(self.run_dir) | ({"was": was} if was and not self.project.before and (self.run_dir / project_files.FILE).exists() else {})
         if self.reports:
             self.reports.own(self.run_id)   # before it is written over
         write_record(self.state_path, self.state)
@@ -6274,6 +6274,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
+            for line in project_files.later_there(out):
+                log(f"NOTE {line}")
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
             another = kept_reports.another_trials(out)

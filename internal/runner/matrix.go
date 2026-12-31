@@ -759,6 +759,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
+		for _, line := range laterThere(out) {
+			log("NOTE " + line)
+		}
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
 		if another = o.Anew || spec.AnotherTrials(out); o.Anew {

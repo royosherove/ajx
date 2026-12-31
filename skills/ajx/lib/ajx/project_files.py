@@ -514,6 +514,10 @@ def not_back(spec, attempts, asked=None):
     attempts, asked = list(attempts), asked or kept.Asked()
     said, places = _parts_of(attempts, asked)
     said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    for text in later_there(spec["trial"]["output_dir"]) if spec else ():
+        now = kept.Now()
+        now.lines = [text]
+        said.append(_part("NOTE", "", now, [], False, False))
     project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
@@ -728,12 +732,13 @@ def _asks_elsewhere(out):
     listed = lambda found: inputfiles.listing(sorted({name for name, _, _ in found}, key=os.fsencode))  # noqa: E731
     for of, found in sorted(waits.items(), key=lambda one: os.fsencode(one[0])):
         now, trial, has, settle, was, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", of, os.path.realpath(out)
-        if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))):
-            trial = at
-        inputs = plan.get("task_inputs")
-        parts = [trial, os.path.normpath(os.path.join(os.path.dirname(trial), str(inputs.get("fixture_dir") or "") if isinstance(inputs, dict) else ""))]
-        while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder) and not (
-                all(f"{part}/".startswith(f"{folder}/") for part in parts) and os.path.isdir(os.path.dirname(was))):   # the project's folder, or the first one above that is gone too
+        tops, inputs = [], plan.get("task_inputs")   # the folder of the trial, and that of the starting files around it, when they moved along
+        if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))) and at != trial:
+            files, first, trial = str(inputs.get("fixture_dir") or "") if isinstance(inputs, dict) else "", os.path.dirname(trial), at
+            around, tops = os.path.normpath(os.path.join(os.path.dirname(trial), files)), [os.path.dirname(trial)]
+            tops += [around] if around != os.path.normpath(os.path.join(first, files)) and trial.startswith(f"{around}/") else []
+        while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder) and (
+                not os.path.isdir(os.path.dirname(was)) or any(folder.startswith(f"{top}/") for top in tops)):
             was, folder = os.path.dirname(was), os.path.dirname(folder)
         left = left_worker.texts(of, None, trial, False)[0]
         if owes := [one for one in found if one[1]]:
@@ -746,6 +751,18 @@ def _asks_elsewhere(out):
                      f"Or set a new output_dir, where all attempts are paid again. {left}".strip()]
         said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left})
     return said
+
+
+def later_there(out):
+    """Tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own: a backup can have been copied over
+    them since, or this is a copy from before them. Nobody can tell, so it is no question."""
+    plan = kept_reports._record(f"{out}/matrix-plan.json")
+    was = str(plan.get("output_dir") or "")
+    if not was or os.path.lexists(was) or _asks_elsewhere(out):
+        return []
+    return [f"{os.path.basename(copy)} was made later in `{was}`, and its cleanup is not confirmed. What ajx has of it lies in `{copy}`. If this folder is the one that stood there, move it back and type `ajx status {shlex.quote(was)}`. "
+            "Else there is nothing to do here." for copy, of in sorted(kept_reports.elsewhere(out)) if of == was and owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))
+            and kept_reports.token_of(copy) not in kept_reports.run_tokens(plan)]
 
 
 def left_elsewhere(out):
@@ -1045,8 +1062,9 @@ class Watch:
         try:
             fresh, before = before, before or read(self.path)
             was, there = self._was()
-            if there and before.folder == was and not fresh:   # the copies lie in the store of the old path
-                before.folder, self.kept, former = os.path.realpath(self.run.spec["task"]["fixture_dir"]), there, there
+            today = os.path.realpath(self.run.spec["task"]["fixture_dir"])
+            if there and before.folder in (was, today) and not fresh:   # the copies lie in the store of the old path
+                before.folder, self.kept, former = today, there, there
             if os.path.realpath(before.folder) != before.folder or not os.path.isdir(before.folder):   # a link is in its place, or nothing
                 why, found = f"{before.folder} is not there", Look(before.folder, now(), {})
             elif before.folder != os.path.realpath(self.run.spec["task"]["fixture_dir"]):
