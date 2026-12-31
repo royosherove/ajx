@@ -73,7 +73,7 @@ func foldersLeft(trial, out string, entries []M) []any {
 		}
 	}
 	for _, from := range append(folders, runner.KilledElsewhere(trial, spec.Resolve(out))...) {
-		if seen[from] {
+		if seen[from] || runner.RenamedFrom(from) != "" { // the commands need its old path: runner.NotBack says how
 			continue
 		}
 		seen[from] = true

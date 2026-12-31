@@ -836,7 +836,7 @@ func TestParityWhatWasPrintedComesBackWithTheReports(t *testing.T) {
 // TestParityWhatWaitsIsFoundByTheFolderAfterARename: the plan with the tokens of the attempts is gone, or an older one stands there, and the project has another
 // path. ajx knows the folder of the trial by its number on the disk: nothing is paid again, and what waits is named each time.
 func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
-	for _, how := range []string{"all reports deleted", "cleanup owed, then a run", "an older folder put back"} {
+	for _, how := range []string{"all reports deleted", "cleanup owed and a run", "an older folder put back"} {
 		t.Run(how, func(t *testing.T) {
 			bothWays(t, func(t *testing.T, first, other string) {
 				dir := copiesTrial(t)
@@ -844,7 +844,7 @@ func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
 				switch how {
 				case "all reports deleted":
 					killedAtTheSecond(t, first, dir, runTrial...)
-				case "cleanup owed, then a run":
+				case "cleanup owed and a run":
 					put(t, notes(dir)+"bad", "")
 					runCLI(t, first, dir, runTrial...)
 					if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
@@ -856,7 +856,7 @@ func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
 					copyTree(t, dir+"own", notes(dir)+"backup")
 					killedAtTheSecond(t, first, dir, runTrial...)
 				}
-				if how != "cleanup owed, then a run" {
+				if how != "cleanup owed and a run" {
 					if err := os.RemoveAll(dir + "own"); err != nil {
 						t.Fatal(err)
 					}
@@ -866,15 +866,26 @@ func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
 				}
 				moved(t, dir, away)
 				paid := starts(dir)
-				for _, args := range [][]string{runTrial, {"status", "own"}, runTrial, {"run", "trial.toml", "--dry-run"}, runTrial} {
+				look := []string{"status", "own"}
+				if !here(away + "own") {
+					look[1] = "trial.toml"
+				}
+				for _, args := range [][]string{runTrial, look, runTrial, {"run", "trial.toml", "--dry-run"}, runTrial} {
 					r := runCLI(t, other, away, args...)
 					said := r.stdout + r.stderr
 					if args[0] == "run" && len(args) == 3 && args[2] == "--dry-run" {
 						continue
 					}
-					if !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") || !strings.Contains(said, "`ajx status "+dir+"own`") || starts(dir) != paid || args[0] == "run" && r.code != 2 {
+					if !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") || !strings.Contains(said, "`ajx status "+dir) || starts(dir) != paid || args[0] == "run" && r.code != 2 {
 						t.Fatal(args, r.code, starts(dir), paid, said)
 					}
+				}
+				// the way that it prints, word for word
+				said := runCLI(t, first, away, runTrial...).stderr
+				way := regexp.MustCompile("Then type `(ajx status [^`]+)`").FindStringSubmatch(said)
+				moved(t, away, dir)
+				if there := typed(t, other, dir, way[1]); !aCopy.MatchString(there) && !strings.Contains(there, "its cleanup is not confirmed") {
+					t.Fatal(way[1], there)
 				}
 			})
 		})
@@ -929,6 +940,34 @@ func TestParityOwnFilesAreNamedAfterARename(t *testing.T) {
 		}
 		if r := runCLI(t, first, away, "status", "trial.toml"); strings.Contains(r.stdout+r.stderr, "ajx kept") {
 			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityARunInANewFolderLooksAfterARename: killed before ajx looked, all reports there, then a rename and a new output folder. That run looks, as it does
+// without the rename, and the cleanup that is owed is named with a way that works.
+func TestParityARunInANewFolderLooksAfterARename(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		away := beside + "/renamed/"
+		moved(t, dir, away)
+		trial := readFile(away + "trial.toml")
+		put(t, away+"trial.toml", strings.Replace(trial, `"own"`, `"fresh"`, 1))
+		r := runCLI(t, other, away, runTrial...)
+		said := r.stdout + r.stderr
+		back := regexp.MustCompile("`(ajx put-back [^`]+/runs/[^`]+)`").FindStringSubmatch(said)
+		way := regexp.MustCompile("back to `([^`]+)`, type `(ajx status [^`]+)`").FindStringSubmatch(said)
+		if back == nil || way == nil || strings.Contains(said, "no earlier copy") || strings.Contains(said, "did not look") {
+			t.Fatal(said)
+		}
+		typed(t, first, away, back[1])
+		if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" {
+			t.Fatal(back[1])
+		}
+		moved(t, away, way[1])
+		put(t, dir+"trial.toml", trial)
+		if there := typed(t, first, dir, way[2]); !strings.Contains(there, "CLEANUP NOT CONFIRMED a-r1") {
+			t.Fatal(way[2], there)
 		}
 	})
 }

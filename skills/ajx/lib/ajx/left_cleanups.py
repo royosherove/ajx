@@ -63,7 +63,7 @@ def folders(trial, out, entries, state_of):
     named = [e.get("from") for e in entries if e.get("kind") in ("fresh_output", "restart_requested")]
     named = [os.path.normpath(Path(trial).parent / folder) for folder in named if folder and isinstance(folder, str)]
     for folder in named + project_files.killed_elsewhere(trial, out):
-        if folder in seen:
+        if folder in seen or project_files.renamed_from(folder):   # the commands need its old path: not_back says how
             continue
         seen.add(folder)
         if (attempts := in_folder(trial, folder, state_of)) and not _anothers(trial, folder):

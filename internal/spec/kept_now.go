@@ -107,10 +107,10 @@ func isOfFolder(copies, project string) bool {
 // own attempt, and all look at the same folders. Never keep one for later.
 type Asked struct {
 	Project string // where it stands now: copies of it from an earlier path are compared there
-	units  map[string]keptRead
-	backs  map[[2]string]bool
-	others map[string][]string // by project
-	stands map[string][]string // of a stash that only files can hold now: the places of these
+	units   map[string]keptRead
+	backs   map[[2]string]bool
+	others  map[string][]string // by project
+	stands  map[string][]string // of a stash that only files can hold now: the places of these
 }
 
 type keptRead struct {
@@ -266,9 +266,16 @@ func LooksOwed(project string) map[string]string {
 				continue
 			}
 			state := util.ReadMap(filepath.Dir(path) + "/state.json")
-			now := Moved(look.Folder, Resolve(project), out) + "/runs/" + filepath.Base(filepath.Dir(path)) // it went along, and its own run looks
-			if look.Folder == Resolve(project) || SameFolder(util.MapOr(state["project_folder"]), Resolve(project), path) && (TokenOf(now) == "" || TokenOf(now) != util.S(state["run_token"])) {
+			if look.Folder == Resolve(project) {
 				outs[path] = out
+			} else if SameFolder(util.MapOr(state["project_folder"]), Resolve(project), path) {
+				now := Moved(look.Folder, Resolve(project), out)
+				there := now + "/runs/" + filepath.Base(filepath.Dir(path))
+				if token := TokenOf(there); token == "" || token != util.S(state["run_token"]) {
+					outs[path] = out
+				} else if lexistsThere(there + "/project-files") { // the reports went along
+					outs[there+"/project-files"] = now
+				}
 			}
 		}
 	})
