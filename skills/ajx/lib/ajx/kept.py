@@ -197,7 +197,7 @@ class Store:
                         self.drop_run(f"{self.dir}/runs/{name}")   # the same bytes stand in the project
         self.begun = True
         with suppress(OSError):
-            _sweep(place, self.dir)
+            _sweep(place, self.dir, say)
 
     def waits(self):
         """An attempt has not looked again yet."""
@@ -267,7 +267,7 @@ class Store:
         which ajx has no copy)."""
         with self.lock:
             if os.path.isdir(self.dir):
-                self._begin(lambda text: None)   # an ajx that was stopped made it
+                self._begin(lambda text: print(text, file=sys.stderr))   # an ajx that was stopped made it
             else:
                 self.have = {}   # a command of the trial removed it
             return _Lost(self, before, found, attempt).run()
@@ -324,7 +324,7 @@ def _drop_empty(folder):
         os.rmdir(folder)
 
 
-def _sweep(place, mine):
+def _sweep(place, mine, say):
     """What no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now."""
     for ident in os.listdir(place):
         folder = f"{place}/{ident}"
@@ -342,7 +342,13 @@ def _sweep(place, mine):
                     gone.unlink(missing_ok=True)
                 elif not gone.exists():
                     gone.touch(0o600)   # the days are counted from now on
-                elif time.time() - gone.stat().st_mtime > FORGOTTEN:
+                elif time.time() - gone.stat().st_mtime <= FORGOTTEN:
+                    continue
+                elif os.path.basename(path).startswith("all-") and not os.path.lexists(f"{path}/held"):   # nobody was told of them
+                    Path(f"{path}/held").touch(0o600)
+                    os.utime(gone)
+                    say(f"NOTE an ajx was killed in `{out}`, and nobody looked since. The files of the project as they were then lie in `{path}/f`. Take what you need: ajx deletes them in 90 days.")
+                else:
                     _drop(path)
             if folder != mine and not os.path.isdir(out):
                 _drop_empty(folder)
