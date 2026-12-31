@@ -69,6 +69,25 @@ func TestAChangeWhileTheWorkerWorksIsKnown(t *testing.T) {
 	}
 }
 
+// A tool's long text is whole again before its end, when another text came between: half a word would hide from the search.
+func TestALongTextIsWholeWhenItsToolIsOver(t *testing.T) {
+	raw, word := filepath.Join(t.TempDir(), "execute.raw.jsonl"), strings.Repeat("q7blueotter", 60)
+	n := newStreamNote(raw, true)
+	for _, update := range []M{
+		{"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": []any{M{"content": M{"text": strings.Repeat("key "+word+" ", 20) + word[:300]}}}},
+		{"sessionUpdate": "agent_message_chunk", "content": M{"text": "I read it."}},
+		{"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": []any{M{"content": M{"text": word[300:] + "."}}}},
+		{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"},
+	} {
+		n.said.add([]byte(Compact(M{"at": Now(), "line": Compact(M{"data": M{"update": update}})})))
+	}
+	note, _ := os.ReadFile(StreamNote(raw))
+	texts := saidMark.Split(string(note), -1)
+	if whole := texts[len(texts)-2]; strings.Count(whole, word) != 21 || strings.ReplaceAll(whole, word, "") != strings.Repeat("key  ", 20)+"." || !strings.HasSuffix(string(note), "\n[ajx: end]\n") {
+		t.Errorf("the text before the end is not the whole one: %.300s", whole)
+	}
+}
+
 // While the agent is just saying it, a word is changed with a shorter, an equal or a longer text: what goes on can end it, so it is dropped up to
 // its next mark. Texts that were over stay, and those that begin later.
 func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
@@ -83,7 +102,7 @@ func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 		raw, again, done := filepath.Join(dir, "execute.raw.jsonl"), filepath.Join(dir, "go"), make(chan error, 1)
 		go func() {
 			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", shows("t1", "q7blueotter") + shows("t2", "x") + strings.Replace(shows("t2", ""), `"content"`, `"status":"completed","content"`, 1) + shows("t3", "q7blu") + "while [ ! -e '" + again +
-				"' ]; do sleep 0.05; done; " + shows("t3", "eotter") + shows("t1", "again q7blueotter") + shows("t4", "y")}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
+				"' ]; do sleep 0.05; done; " + shows("t3", "eotter") + shows("t1", "again q7blueotter") + strings.Replace(shows("t4", "y"), `"content"`, `"status":"completed","content"`, 1)}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
 			done <- err
 		}()
 		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {

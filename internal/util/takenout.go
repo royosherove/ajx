@@ -63,7 +63,7 @@ func newStreamNote(path string, pieces bool) (n streamNote) {
 		n = newNoteLine(path, 0, file, &[3]int64{})
 		newNoteLine("", 1, file, n.last)
 		if words := newNoteLine("", 2, file, n.last); pieces && file != nil {
-			n.said = &saidWords{note: words, at: 3 * noteLineSize, edits: n.last[2], shown: map[string][2]int64{}}
+			n.said = &saidWords{note: words, at: 3 * noteLineSize, edits: n.last[2], shown: map[string][]byte{}}
 		}
 	}
 	return n
@@ -87,10 +87,11 @@ func (n *streamNote) add(data []byte) {
 
 type saidWords struct { // it writes the words, each before its piece is in the raw file
 	note      streamNote
-	at, edits int64               // where the next one goes
-	waits     []byte              // for a full disk
-	of        string              // whose text grows at the end
-	shown     map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now. {0, -1}: a person changed the words before it was over
+	at, edits int64             // where the next one goes
+	waits     []byte            // for a full disk
+	of        string            // whose text grows at the end
+	far       bool              // only the end of what it had before stands there
+	shown     map[string][]byte // each text that is not over, also a tool's when another one speaks. nil: a person changed the words before
 }
 
 func (w *saidWords) add(record []byte) {
@@ -104,42 +105,42 @@ func (w *saidWords) add(record []byte) {
 		w.edits = last[2]
 		w.note.add(nil)                   // an older copy of the file has an older digest
 		if WordsCut(w.note.file.Name()) { // not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
-			w.at = max(last[0], 3*noteLineSize)
+			w.at, w.waits = max(last[0], 3*noteLineSize), nil
 			for text := range w.shown {
-				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
-				w.shown[text] = [2]int64{0, -1}
+				w.waits, w.shown[text] = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text), nil
 			}
 		}
 	}
 	if of != "" && of != w.of {
-		if (w.of == "said" || of == "other") && w.shown[w.of][1] > 0 { // a tool is not over when another one speaks
-			w.waits = append(w.waits, "\n[ajx: end]\n"...)
-		}
-		w.of = ""
+		w.over("said")
 		delete(w.shown, "said") // each text of its own
 	}
-	for _, part := range append(parts, M{}) { // the empty one: when a tool is over, all of its text stands before its end
-		if text := S(part[key]); w.shown[of][1] > 0 || text != "" && w.shown[of][1] == 0 {
+	for _, part := range parts {
+		was, begun := w.shown[of]
+		if text := S(part[key]); text != "" && (was != nil || !begun) {
 			if w.of == "" {
-				w.of = of
-				far := make([]byte, min(w.shown[of][1]-w.shown[of][0], 6000)) // the report has 1500 signs of it
-				_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
-				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
-				w.shown[of] = [2]int64{w.end()}
-				w.waits = append(w.waits, far...)
+				w.of, w.far = of, len(was) > 6000 // the end is enough to find a word after a kill
+				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n%s", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))), was[max(0, len(was)-6000):])
 			}
-			w.waits = append(w.waits, text...)
-			w.shown[of] = [2]int64{w.shown[of][0], w.end()}
+			w.waits, w.shown[of] = append(w.waits, text...), append(was, text...)
 		}
 	}
-	if status := Get(ev, "data", "update", "status"); w.shown[of][1] > 0 && (status == "completed" || status == "failed") {
-		w.add(textOver)
-		delete(w.shown, of)
+	if status := Get(ev, "data", "update", "status"); status == "completed" || status == "failed" {
+		w.over(of)
 	}
 	w.flush()
 }
 
-func (w *saidWords) end() int64 { return w.at + int64(len(w.waits)) }
+func (w *saidWords) over(of string) { // only a text with its end counts in the report, and all of it stands before that. A tool is not over when another one speaks
+	if was := w.shown[of]; was != nil {
+		if w.of != of || w.far {
+			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n%s", of, was)
+		}
+		w.waits = append(w.waits, "\n[ajx: end]\n"...)
+		delete(w.shown, of)
+	}
+	w.of = ""
+}
 
 func (w *saidWords) flush() {
 	n, _ := w.note.writeAt(w.waits, w.at)
@@ -174,8 +175,7 @@ func SaidNow(path string, state M) func(at any, ev M) {
 	if !changed {
 		return func(any, M) {}
 	}
-	now, texts := map[string]string{}, saidMark.Split(words, -1)
-	marks := saidMark.FindAllStringSubmatch(words, -1)
+	now, texts, marks := map[string]string{}, saidMark.Split(words, -1), saidMark.FindAllStringSubmatch(words, -1)
 	for i, mark := range marks {
 		if strings.HasPrefix(mark[1], "shown") {
 			now[mark[1]] = ""

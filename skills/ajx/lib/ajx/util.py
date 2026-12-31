@@ -706,42 +706,42 @@ class _StreamNote:
 class _SaidWords:
     """Writes the words, each before its piece is in the raw file."""
 
-    def __init__(self, note):
+    def __init__(self, note):   # shown: each text that is not over, also a tool's when another one speaks. None: a person changed the words before
         self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, note.last[2], b"", "", {}   # waits: for a full disk. of: whose text grows at the end
 
-    def over(self, of="other"):   # only a text with its end counts in the report
-        if of and of != self.of:
-            self.waits += b"\n[ajx: end]\n" if (self.of == "said" or of == "other") and self.shown.get(self.of, (0, 0))[1] > 0 else b""   # a tool is not over when another one speaks
-            self.of = ""
-            self.shown.pop("said", None)   # each text of its own
+    def over(self, of):   # only a text with its end counts in the report, and all of it stands before that. A tool is not over when another one speaks
+        if text := self.shown.get(of):
+            self.waits += (self.mark(of) + text if self.of != of or self.far else b"") + b"\n[ajx: end]\n"
+            del self.shown[of]
+        self.of = ""
+
+    def mark(self, of):
+        return f"\n[ajx: {of}]\n".encode("utf-8", "surrogatepass")
 
     def look(self):
         self.note.add(b"")   # an older copy of the file has an older digest
         before, self.edits = self.edits, self.note.last[2]
         if before != self.edits and words_cut(self.note.file.name):   # not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
             self.at = max(self.note.last[0], _WORDS_AT)
-            self.waits += "".join(f"\n[ajx: {of}]\n" for of in self.shown).encode("utf-8", "surrogatepass")
-            self.shown = dict.fromkeys(self.shown, (0, -1))
+            self.waits, self.shown = b"".join(map(self.mark, self.shown)), dict.fromkeys(self.shown)
 
     def add(self, records):
         for record in records.splitlines():
             self.look()
             with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
-                row = json.loads(record)
-                of, parts = pieces(ev := json.loads(row["line"]))
-                self.over(of)
-                texts = [*(part.get(key) for part, key in parts), ""]   # the empty one: when a tool is over, all of its text stands before its end
-                for text in (text for text in texts if isinstance(text, str) and (self.shown.get(of, (0, 0))[1] or len(text)) > 0):
-                    if not self.of:   # another tool can come between: then a text begins again, as it stands there now
-                        self.of, (start, end) = of, self.shown.get(of, (0, 0))
-                        self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
-                        self.shown[of] = self.at + len(self.waits), 0
-                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000))   # the report has 1500 signs of it
-                    self.waits += text.encode("utf-8", "surrogatepass")
-                    self.shown[of] = self.shown[of][0], self.at + len(self.waits)
-                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed") and self.shown.get(of, (0, 0))[1] > 0:
-                    self.over()
-                    self.shown.pop(of, None)
+                of, parts = pieces(ev := json.loads((row := json.loads(record))["line"]))
+                if of and of != self.of:
+                    self.over("said")
+                    self.shown.pop("said", None)   # each text of its own
+                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str) and self.shown.get(of, b"") is not None):
+                    was = self.shown.setdefault(of, bytearray())
+                    if not self.of:
+                        self.of, self.far = of, len(was) > 6000   # only the end of it stands here again: enough to find a word after a kill
+                        self.waits += self.mark(row["at"] if of == "said" else of) + was[-6000:]
+                    self.waits += (text := text.encode("utf-8", "surrogatepass"))
+                    was += text
+                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed"):
+                    self.over(of)
             self.flush()   # each: the next one can need what stands there
 
     def flush(self):
@@ -847,7 +847,7 @@ class _Recording:
             self.error = None
         if self.said:
             self.said.look()
-            self.said.over()
+            self.said.over("said")
             self.said.flush()
         self.note.add(b"")   # a full disk can have refused this line
         try:

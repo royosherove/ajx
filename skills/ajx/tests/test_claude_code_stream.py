@@ -318,7 +318,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
         for new in (b"gone", b"q7brownbear", b"taken out by the owner of it", None, b"q7blueotter"):   # shorter, as long, longer, emptied
             with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
-                script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x', status="completed")}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y')}'"
+                script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x', status="completed")}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y', status="completed")}'"
                 worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", script], tmp, raw, Path(tmp) / "err", 30), kwargs={"pieces": True})
                 worker.start()
                 while b"t3" not in (raw.read_bytes() if raw.exists() else b""):
@@ -373,6 +373,19 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 texts = [ev["text"] for ev in events if ev["kind"] == "text"]
                 self.assertNotIn("q7b", "".join(texts))
                 self.assertEqual((texts[0], texts[-1]), ("first taken out by the owner", "done"))
+
+    def test_a_long_text_is_whole_when_its_tool_is_over(self):
+        """When another text came between: half a word would hide from the search."""
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, word = Path(tmp) / "execute.raw.jsonl", "q7blueotter" * 60
+            output = util._Recording(raw, pieces=True)
+            for update in ({"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": [{"content": {"text": f"key {word} " * 20 + word[:300]}}]},
+                           {"sessionUpdate": "agent_message_chunk", "content": {"text": "I read it."}},
+                           {"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": [{"content": {"text": word[300:] + "."}}]},
+                           {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}):
+                output.write(json.dumps({"at": now(), "line": json.dumps({"data": {"update": update}})}).encode() + b"\n")
+            output.close()
+            self.assertTrue(stream_note(raw).read_text(encoding="utf-8").endswith("\n[ajx: shown by t]\n" + f"key {word} " * 20 + word + ".\n[ajx: end]\n"))
 
     def test_words_that_come_all_at_once_are_joined_too(self):
         with tempfile.TemporaryDirectory() as tmp:
