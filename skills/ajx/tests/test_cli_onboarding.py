@@ -57,6 +57,9 @@ class OnboardingTest(unittest.TestCase):
             task = f"describe the task in {trial / 'task-prompt.md'}"
             check = f"add a [[verify]] check of the requested outcome to {trial / 'trial.toml'}"
             self.assertIn(f"Next: {task} and {check}. Validate with ", next_line())
+            (trial / "task-prompt.md").rename(trial / "real.md")
+            (trial / "task-prompt.md").symlink_to("real.md")
+            self.assertIn(f"Next: {task} and {check}. Validate with ", next_line())   # by the name init wrote it to
             self.assertIn(f"Next: {check}. Validate with ", next_line("--force", "--task", "Install demo."))
             with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
                 fh.write('\n[[verify]]\nname = "there"\nrun = "test -f done"\n')

@@ -215,10 +215,11 @@ def _missing(raw, trial, prompt):
         return [f"fix {trial}: ajx can read no settings in it"]
     missing = []
     named = raw.get("task", {}).get("prompt_file")
-    if isinstance(named, str) and named:
-        prompt = trial.resolve().parent / named
     try:
-        prompt = prompt.resolve()   # as spec.load finds it
+        if isinstance(named, str) and named:
+            own, prompt = prompt, trial.resolve().parent / named
+            prompt = prompt.resolve()   # as spec.load finds it
+            prompt = own if prompt == own.resolve() else prompt
         text = prompt.read_bytes().decode("utf-8") if prompt.is_file() else ""   # reading a pipe never ends
         described = text.strip(PROMPT_SPACE) and not _holds_placeholder(text)
     except (OSError, ValueError, RuntimeError, MemoryError):   # RuntimeError: a loop of links, before Python 3.13
