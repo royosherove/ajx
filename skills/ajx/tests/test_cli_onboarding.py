@@ -5,6 +5,8 @@ import importlib.util
 import io
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+import re
+import shutil
 import tempfile
 import unittest
 import warnings
@@ -60,6 +62,33 @@ class OnboardingTest(unittest.TestCase):
             self.assertEqual(words[at - 1], "ajx", line)
             self.assertIn(words[at + 1], (str(path), str(path) + after), line)
             self.assertIn(f"ajx {action} '", line)
+
+    def test_a_trial_folder_is_read_as_its_trial_file(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "trial"
+            shutil.copytree(SKILL / "examples" / "console-demo", folder)
+
+            def ajx(command, trial, *options):
+                output, diagnostic = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                    code = cli.main([command, str(trial), *options])
+                return code, re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z", "", output.getvalue()), diagnostic.getvalue()   # the plan has the time
+            for command in (["validate"], ["doctor", "--offline"], ["run", "--dry-run"], ["report"]):
+                with self.subTest(command=command):
+                    named = ajx(command[0], folder / "trial.toml", *command[1:])
+                    self.assertEqual(named[0], 0, named)
+                    self.assertEqual(ajx(command[0], folder, *command[1:]), named)
+            (folder / "runs").mkdir()
+            self.assertIn("No runs yet", ajx("status", folder)[1])   # an output folder, with or without a trial.toml
+            self.assertNotIn("start with: ", ajx("status", folder)[1])
+            (folder / "trial.toml").unlink()
+            for trial in ("missing", "a folder"):
+                with self.subTest(trial=trial):
+                    code, _, said = ajx("validate", folder)
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"cannot read trial file {folder}: ", said)
+                (folder / "trial.toml").mkdir(exist_ok=True)
 
     def test_root_help_entry_points_share_banner(self):
         cli = load_cli()

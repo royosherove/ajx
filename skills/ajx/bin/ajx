@@ -2527,6 +2527,9 @@ def main(argv=None):
             if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
+    if args.cmd in ("doctor", "validate", "run", "report") and args.trial:   # a trial folder is its trial file, as in the Go CLI
+        inside = os.path.join(args.trial, "trial.toml")
+        args.trial = inside if os.path.isfile(inside) else args.trial
     try:
         try:
             _tell_other_ajx(args)
