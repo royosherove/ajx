@@ -816,6 +816,21 @@ func TestTrialDirectoryIsAcceptedWhereATrialFileIs(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "run ") {
 		t.Fatalf("status <dir> exit %d\n%s", code, out)
 	}
+	if err := os.MkdirAll(filepath.Join(dir, "runs", "mine"), 0o755); err != nil { // of the person, or output_dir = "runs"
+		t.Fatal(err)
+	}
+	for _, command := range []string{"status", "results"} {
+		_, named, _ := run(t, command, filepath.Join(dir, "trial.toml"))
+		if _, got, _ := run(t, command, dir); got != named {
+			t.Errorf("%s <dir> with a folder runs\n%s\nthe trial file\n%s", command, got, named)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "matrix-plan.json"), []byte("{}"), 0o644); err != nil { // of ajx 1.2.3
+		t.Fatal(err)
+	}
+	if _, got, _ := run(t, "status", dir); strings.Contains(got, "start with: ") {
+		t.Errorf("an output folder of an older ajx is not read as one\n%s", got)
+	}
 }
 
 func TestInitRefusesAModelNameNoAgentAcceptsAndSlugsOddFolderNames(t *testing.T) {

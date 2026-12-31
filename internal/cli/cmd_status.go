@@ -48,10 +48,11 @@ func isDir(p string) bool {
 }
 
 // outputOf resolves a trial file (loaded read-only) or a matrix directory.
-// A trial directory (holding trial.toml and no runs/) is read as its trial
-// file, the way `ajx console` accepts either.
+// A trial directory (holding trial.toml) is read as its trial file, the way
+// `ajx console` accepts either, also with a runs/ of the person or of output_dir
+// in it. ajx 1.2.3 could write its plan and runs/ right into it: that stays an output.
 func outputOf(path string) (string, util.M, error) {
-	if isDir(path) && !isDir(filepath.Join(path, "runs")) && isFile(filepath.Join(path, "trial.toml")) {
+	if isFile(filepath.Join(path, "trial.toml")) && !(isDir(filepath.Join(path, "runs")) && isFile(filepath.Join(path, "matrix-plan.json"))) {
 		path = filepath.Join(path, "trial.toml")
 	}
 	if isFile(path) {

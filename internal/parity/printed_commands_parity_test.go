@@ -3,6 +3,7 @@ package parity
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -124,6 +125,57 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 					t.Errorf("%s\n%s\n%s", command, text, after)
 				}
 			})
+		}
+	}
+}
+
+// TestParityEachLineOfASetupThatWasCutNamesItsFolder: the attempts are in another folder than the trial file names. Without
+// --output the printed cleanup would work on an attempt of the same name in that one.
+func TestParityEachLineOfASetupThatWasCutNamesItsFolder(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "sh down.sh", "[[setup]]\nrun = \"test ! -e HERE/slow || { touch HERE/began; sleep 30; }\"\n[[setup]]\nrun = \"true\"\n")
+		put(t, dir+"fixture/down.sh", "true\n")
+		twice := strings.Replace(readFile(dir+"trial.toml"), "[trial]", "[trial]\nrepetitions = 2", 1)
+		put(t, dir+"trial.toml", twice)
+		runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1")
+		put(t, dir+"trial.toml", strings.Replace(twice, `output_dir = "own"`, `output_dir = "other"`, 1))
+		put(t, dir+"slow", "")
+		args := []string{goBin}
+		if which == "py" {
+			args = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+		}
+		var said strings.Builder
+		cmd := exec.Command(args[0], append(args[1:], "run", "trial.toml", "--output", "own", "--runs", "a-r2")...)
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env(), &said, &said
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		appears(t, dir+"began")
+		_ = cmd.Process.Signal(syscall.SIGINT)
+		_ = endsWithin(t, cmd, 60*time.Second, "run")
+		if text := said.String(); !strings.Contains(text, "commands had started can still be there") || !strings.Contains(text, "`ajx run <trial> --output ") || strings.Contains(text, "ajx run <trial> --runs") {
+			t.Errorf("%s: a line without the folder\n%s", which, text)
+		}
+	}
+}
+
+// TestParityThePrintedSearchFollowsALinkedRunsFolder: grep passes by a link that lies in the folder it is given.
+func TestParityThePrintedSearchFollowsALinkedRunsFolder(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo pumpkin-lantern", "true", "true", "")
+		if err := errors.Join(os.MkdirAll(dir+"own", 0o755), os.Mkdir(dir+"disk", 0o755), os.Symlink(dir+"disk", dir+"own/runs")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		raw := dir + "own/runs/a-r1/execute.raw.jsonl"
+		put(t, raw, strings.ReplaceAll(readFile(raw), "pumpkin-lantern", "gone"))
+		again := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "normalize")
+		found := regexp.MustCompile("`(grep -rlF 'part-of-it' [^`]+)`").FindStringSubmatch(again.stdout + again.stderr)
+		if found == nil {
+			t.Fatalf("%s: no search is printed\n%s%s", which, again.stdout, again.stderr)
+		}
+		if named := typed(t, which, dir, strings.Replace(found[1], "part-of-it", "pumpkin", 1)); !strings.Contains(named, "/a-r1/report.html") {
+			t.Errorf("%s: %s names only\n%s", which, found[1], named)
 		}
 	}
 }

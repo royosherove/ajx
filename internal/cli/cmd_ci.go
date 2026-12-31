@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,7 +220,15 @@ func cmdCI(ns *Namespace) (int, error) {
 	if resultPath != "" {
 		say("ci: result " + resultPath)
 	} else {
-		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)")
+		older, claimed := "", sess.Claimed()
+		if claimed[0] != "" {
+			claimed[0] = filepath.Join(claimed[0], ci.SummaryFile)
+		}
+		there := slices.DeleteFunc([]string{claimed[1], claimed[2], claimed[0]}, func(at string) bool { return !isFile(at) || at == junitPath || at == sess.SummaryPath() })
+		if len(there) > 0 {
+			older = ". Not the answer of this call: " + strings.Join(there, ", ")
+		}
+		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)" + older)
 	}
 	if junitPath != "" {
 		say("ci: junit  " + junitPath)
