@@ -83,7 +83,7 @@ func (r *recording) end() (int, error) {
 	if len(r.waiting) > 0 {
 		r.drop()
 	}
-	r.note.said.add(nil) // what a full disk did not take
+	r.note.said.add(nil) // its end, and what a full disk did not take
 	r.note.add(nil)      // a full disk can have refused this line
 	printedAll(r.file)
 	err := r.file.Close()

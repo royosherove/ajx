@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -149,7 +150,8 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 			{"a hole in a word", func(text string) string {
 				return strings.ReplaceAll(text, "q7blueotter", "q7b"+strings.Repeat("\x00", 40)+"lueotter")
 			},
-				strings.Split(strings.NewReplacer(" q7blueotter.", "", "q7blueotter", " ").Replace(strings.Join(agent.whole, "|")), "|"), note},
+				only("other", "done", "fine"), note},
+			{"changed after a kill: the last text never ended", func(text string) string { return strings.Replace(text, "\n[ajx: end]\n", "", 1) }, append(only(agent.whole...)[:len(agent.whole)-1], ""), note},
 			{"errors", nil, agent.whole, "execute.stderr.txt"},
 		} {
 			t.Run(agent.name+" "+tc.name, func(t *testing.T) {
@@ -186,7 +188,7 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 					got = append(got, util.S(util.Or(ev["text"], ev["output"])))
 				}
 				eq(t, got, tc.want, "events")
-				eq(t, tel["final_text"], tc.want[len(tc.want)-1], "final text")
+				eq(t, tel["final_text"], cmp.Or(tc.want[len(tc.want)-1], tc.want[0]), "final text")
 				eq(t, util.OutputChanged(ctx.RunDir, ctx.State), tc.file, "changed")
 			})
 		}

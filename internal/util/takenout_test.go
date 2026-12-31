@@ -69,28 +69,36 @@ func TestAChangeWhileTheWorkerWorksIsKnown(t *testing.T) {
 	}
 }
 
-// A tool shows more after another one came between: what it had shown is written again as it stands there now, not as it was.
+// While the agent is just saying it, a word is changed with a shorter, an equal or a longer text: what goes on can end it, so it is dropped up to
+// its next mark. Texts that were over stay, and those that begin later.
 func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 	shows := func(tool, text string) string {
-		return `{"data":{"n":1e999,"update":{"sessionUpdate":"tool_call_update","toolCallId":"` + tool + `","content":[{"content":{"text":"` + text + `"}}]}}}`
+		return "echo '" + `{"data":{"n":1e999,"update":{"sessionUpdate":"tool_call_update","toolCallId":"` + tool + `","content":[{"content":{"text":"` + text + `"}}]}}}` + "'; "
 	}
-	for _, change := range []func(string) string{nil, func(s string) string { return strings.ReplaceAll(s, "q7blueotter", "gone") }, func(string) string { return "" }} {
+	for _, tc := range []struct{ now, want string }{
+		{"q7blueotter", "|t1:q7blueotteragain q7blueotter|t2:x|t3:q7blueotter|t4:y"}, {"gone", "|t1:|t2:x|t3:|t4:y"}, {"q7brownbear", "|t1:|t2:x|t3:|t4:y"},
+		{"taken out by the owner of it", "|t1:|t2:x|t3:|t4:y"}, {"", "|t1:|t2:|t3:|t4:y"},
+	} {
 		dir := t.TempDir()
 		raw, again, done := filepath.Join(dir, "execute.raw.jsonl"), filepath.Join(dir, "go"), make(chan error, 1)
 		go func() {
-			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", "echo '" + shows("t1", "q7blueotter") + "'; echo '" + shows("t2", "x") + "'; while [ ! -e '" + again +
-				"' ]; do sleep 0.05; done; echo '" + shows("t1", " and more") + "'"}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
+			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", shows("t1", "q7blueotter") + shows("t2", "x") + shows("t3", "q7blu") + "while [ ! -e '" + again +
+				"' ]; do sleep 0.05; done; " + shows("t3", "eotter") + shows("t1", "again q7blueotter") + shows("t4", "y")}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
 			done <- err
 		}()
 		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-			if data, _ := os.ReadFile(raw); strings.Contains(string(data), "t2") {
+			if data, _ := os.ReadFile(raw); strings.Contains(string(data), "t3") {
 				break
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 		was, _ := os.ReadFile(StreamNote(raw))
-		if change != nil {
-			if err := os.WriteFile(StreamNote(raw), []byte(change(string(was))), 0o644); err != nil { // in place, as nano and vim do it
+		now := []byte(strings.ReplaceAll(string(was), "q7blueotter", tc.now))
+		if tc.now == "" {
+			now = nil
+		}
+		if tc.now != "q7blueotter" {
+			if err := os.WriteFile(StreamNote(raw), now, 0o644); err != nil { // in place, as nano and vim do it
 				t.Fatal(err)
 			}
 		}
@@ -100,9 +108,19 @@ func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		note, _ := os.ReadFile(StreamNote(raw))
-		if has := strings.Contains(string(note), "q7blueotter"); has != (change == nil) || !strings.Contains(string(note), " and more") || change == nil && !strings.Contains(string(note), "q7blueotter and more") {
-			t.Errorf("%q", note)
+		said, shown := SaidNow(raw, M{"execute": M{"output_note": true}}), map[string]string{}
+		for _, line := range ReadJSONL(raw) {
+			ev, _ := DecodeJSON([]byte(S(Get(line, "line"))))
+			said(Get(line, "at"), MapOr(ev))
+			update := Get(ev, "data", "update")
+			shown[S(Get(update, "toolCallId"))] += S(Get(Maps(Get(update, "content"))[0], "content", "text"))
+		}
+		got := ""
+		for _, tool := range SortedKeys(shown) {
+			got += "|" + tool + ":" + shown[tool]
+		}
+		if got != tc.want {
+			t.Errorf("%q: %s, want %s", tc.now, got, tc.want)
 		}
 	}
 }

@@ -120,6 +120,8 @@ harness = "fake"
                 run, said = self.make_run(tmp), []
                 run.log, run.harness.can_resume, raw = said.append, True, run.run_dir / "execute.raw.jsonl"
                 raw.write_text("all of it")
+                (run.run_dir / "events.jsonl").write_text("")
+                os.utime(raw, (1, 1))   # the events were made from it
                 run.state.update(execute={"session_id": "synthetic-session"}, pages={raw.name: runner.kept_reports.page_sums(raw)})
                 run.mark("execute", "done")
                 write_json(run.run_dir / "telemetry.execute.json", {})
@@ -134,6 +136,10 @@ harness = "fake"
                      mock.patch.object(runner.reporter, "reconstruct", return_value={"text": "# Journey: synthetic", "proc": {"exit_code": 0}}):
                     run.stage_narrate()
                 self.assertEqual(any("changed while the agent told its journey" in line and "narrate.raw.jsonl, telemetry.narrate.json can have" in line for line in said), change, said)
+                said.clear()
+                run.stage_render()
+                self.assertEqual(any("after the events were made from it. report.html and pretty-journey.html, which are made now, and events.jsonl, digest.md, journey.md can have what was taken out" in line for line in said),
+                                 change, said)
 
     def test_what_normalize_did_not_make_anew_is_named(self):
         # hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid

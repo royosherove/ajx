@@ -16,7 +16,8 @@ import (
 )
 
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
-var saidMark, hole = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`), regexp.MustCompile(`\S{0,200}\x00+\S{0,200}`)
+var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`)
+var noteLock sync.Mutex // the errors have a line in it too
 
 // Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
 var Streams sync.Map // path -> string
@@ -35,7 +36,24 @@ type streamNote struct {
 	line, size int64
 	sum        hash.Hash
 	file       *os.File
+	last       *noteState
 	said       *saidWords
+}
+
+type noteState struct { // how ajx left the note. Its size and time tell when somebody else wrote into it, but not a text as long as before in the same tick of the clock.
+	os.FileInfo
+	edits int64
+}
+
+func (n *streamNote) writeAt(data []byte, at int64) (int, noteState) {
+	noteLock.Lock()
+	defer noteLock.Unlock()
+	if is, err := n.file.Stat(); err == nil && n.last.FileInfo != nil && (is.Size() != n.last.Size() || !is.ModTime().Equal(n.last.ModTime())) {
+		n.last.edits++
+	}
+	done, _ := n.file.WriteAt(data, at)
+	n.last.FileInfo, _ = n.file.Stat()
+	return done, *n.last
 }
 
 // newStreamNote is the first line, and of an agent that speaks in pieces its words.
@@ -43,36 +61,38 @@ func newStreamNote(path string, pieces bool) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
 		file, _ := os.Create(StreamNote(path))
 		Wrote(StreamNote(path), true)
-		n = newNoteLine(path, 0, file)
-		newNoteLine("", 1, file)
-		if words := newNoteLine("", 2, file); pieces && file != nil {
-			n.said = &saidWords{note: words, shown: map[string][2]int64{}}
+		n = newNoteLine(path, 0, file, &noteState{})
+		newNoteLine("", 1, file, n.last)
+		if words := newNoteLine("", 2, file, n.last); pieces && file != nil {
+			n.said = &saidWords{note: words, at: 3 * noteLineSize, shown: map[string][2]int64{}}
 		}
 	}
 	return n
 }
 
-func newNoteLine(path string, line int64, file *os.File) streamNote {
-	n := streamNote{path: path, line: line, sum: sha256.New(), file: file}
+func newNoteLine(path string, line int64, file *os.File, last *noteState) streamNote {
+	n := streamNote{path: path, line: line, sum: sha256.New(), file: file, last: last}
 	n.add(nil)
 	return n
 }
 
-func (n *streamNote) add(data []byte) {
+func (n *streamNote) add(data []byte) (last noteState) {
 	if n.file != nil {
 		n.size += int64(len(data))
 		n.sum.Write(data)
 		sum := fmt.Sprintf("%x", n.sum.Sum(nil))
-		Streams.Store(n.path, sum)                                                          // only the first line has a path
-		_, _ = n.file.WriteAt(fmt.Appendf(nil, noteLine, n.size, sum), n.line*noteLineSize) // it can be behind on a full disk, never before
+		Streams.Store(n.path, sum)                                                        // only the first line has a path
+		_, last = n.writeAt(fmt.Appendf(nil, noteLine, n.size, sum), n.line*noteLineSize) // it can be behind on a full disk, never before
 	}
+	return last
 }
 
 type saidWords struct { // it writes the words, each before its piece is in the raw file
-	note  streamNote
-	waits []byte              // for a full disk
-	of    string              // whose text grows at the end
-	shown map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now
+	note      streamNote
+	at, edits int64               // where the next one goes
+	waits     []byte              // for a full disk
+	of        string              // whose text grows at the end
+	shown     map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now. {.., -1}: the words were changed before its end
 }
 
 func (w *saidWords) add(record []byte) {
@@ -82,6 +102,19 @@ func (w *saidWords) add(record []byte) {
 	row, _ := DecodeJSON(record)
 	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 	of, key, parts := piecesIn(MapOr(ev))
+	if last := w.note.add(nil); last.edits != w.edits { // a text that goes on can end what a person took out: it is dropped up to its next mark
+		w.edits, w.at = last.edits, max(last.Size(), 3*noteLineSize)
+		w.note.sum.Write([]byte("cut")) // no digest fits any more
+		for of := range w.shown {
+			w.shown[of] = [2]int64{0, -1}
+		}
+		if w.of != "" {
+			w.waits = append(w.waits, 0)
+		}
+	}
+	if record == nil {
+		w.waits = append(w.waits, "\n[ajx: end]\n"...)
+	}
 	if of != "" && of != w.of {
 		w.of = ""
 		delete(w.shown, "said") // each text of its own
@@ -90,11 +123,15 @@ func (w *saidWords) add(record []byte) {
 		text := S(part[key])
 		if text != "" && w.of == "" {
 			w.of = of
-			far := make([]byte, min(w.shown[of][1]-w.shown[of][0], 6000)) // the report has 1500 signs of it
+			far := make([]byte, max(0, min(w.shown[of][1]-w.shown[of][0], 6000))) // the report has 1500 signs of it
 			_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
 			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
-			w.shown[of] = [2]int64{w.end()}
+			w.shown[of] = [2]int64{w.end(), min(0, w.shown[of][1])}
 			w.waits = append(w.waits, far...)
+		}
+		if w.shown[of][1] < 0 {
+			w.waits = append(w.waits, 0)
+			continue
 		}
 		w.waits = append(w.waits, text...)
 		w.shown[of] = [2]int64{w.shown[of][0], w.end()}
@@ -102,10 +139,11 @@ func (w *saidWords) add(record []byte) {
 	w.flush()
 }
 
-func (w *saidWords) end() int64 { return 3*noteLineSize + w.note.size + int64(len(w.waits)) }
+func (w *saidWords) end() int64 { return w.at + int64(len(w.waits)) }
 
 func (w *saidWords) flush() {
-	n, _ := w.note.file.WriteAt(w.waits, 3*noteLineSize+w.note.size)
+	n, _ := w.note.writeAt(w.waits, w.at)
+	w.at += int64(n)
 	w.note.add(w.waits[:n])
 	w.waits = w.waits[n:]
 }
@@ -137,13 +175,14 @@ func SaidNow(path string, state M) func(at any, ev M) {
 	if !changed {
 		return func(any, M) {}
 	}
-	words = hole.ReplaceAllString(words, " ") // where a shorter text took the place while the agent went on: the words at its two sides go too
 	now, texts := map[string]string{}, saidMark.Split(words, -1)
 	for i, mark := range saidMark.FindAllStringSubmatch(words, -1) {
 		if strings.HasPrefix(mark[1], "shown") {
 			now[mark[1]] = ""
 		}
-		now[mark[1]] += texts[i+1]
+		if i+2 < len(texts) && !strings.Contains(texts[i+1], "\x00") { // else a kill or a cut came before its end
+			now[mark[1]] += texts[i+1]
+		}
 	}
 	return func(at any, ev M) {
 		if ev["type"] == "runFinished" && ev["data"] != nil { // Kiro CLI repeats all that was said, also after a cut

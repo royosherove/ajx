@@ -4600,6 +4600,11 @@ class Run(held_sign_in.Holder):
     def stage_render(self):
         render.write_run_json(self.spec, self.cell, self.rep, self.run_dir, self.state, self.harness, self.auth,
                               self.runner)
+        for name in ("execute.raw.jsonl", "runner.printed.execute.json"):
+            with suppress(OSError):
+                if os.lstat(self.run_dir / name).st_mtime_ns > os.lstat(self.run_dir / "events.jsonl").st_mtime_ns and taken_out.output_changed(self.run_dir, self.state) == name:
+                    self.log(f"[{self.run_id}] NOTE {name}{taken_out.WAS_CHANGED}, after the events were made from it" + self._can_have_it(
+                        "report.html and pretty-journey.html, which are made now, and {} can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json"))
         render.run_report(self.run_dir)
 
     def _purge_credentials(self, again=False):
