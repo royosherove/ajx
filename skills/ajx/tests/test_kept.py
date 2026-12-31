@@ -366,7 +366,7 @@ class KeptTests(unittest.TestCase):
         kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)   # killed, and then the reports went
         self.sh("rm -rf trial/other trial/ajx-reports")
         self.trial("true", extra='output_dir = "fresh"')
-        self.assertRegex(self.earlier(), "ajx was stopped before it looked again, and the reports are gone[.] Your files as they were before lie in `.*/all-.*/f`[.] When your folder")
+        self.assertRegex(self.earlier(), "ajx was stopped before it looked again, and its reports are not there any more[.] Your files as they were before lie in `.*/all-.*/f`[.] When your folder")
 
     def test_each_moment_of_a_database_is_named_apart(self):
         self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal")

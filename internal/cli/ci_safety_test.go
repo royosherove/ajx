@@ -169,6 +169,38 @@ func TestCIReuseContractRefusalIsWritten(t *testing.T) {
 	}
 }
 
+// The folder of another trial keeps that one's answer: a refusal of this one is told, and written only where the person named a file.
+func TestCIRefusalStaysOutOfAnotherTrialsResults(t *testing.T) {
+	offline(t)
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		copyTree(t, filepath.Join(repoRoot(t), "skills", "ajx", "examples", "console-demo"), filepath.Join(root, name))
+	}
+	out, own := filepath.Join(root, "out"), filepath.Join(root, "own.json")
+	if code, text, stderr := run(t, "ci", filepath.Join(root, "a"), "--no-synthesis", "--output", out); code != 0 {
+		t.Fatal(code, text, stderr)
+	}
+	before := snapshotCIArtifacts(t, out)
+	for _, more := range [][]string{nil, {"--result", own}} {
+		code, text, stderr := run(t, append([]string{"ci", filepath.Join(root, "b"), "--no-synthesis", "--output", out, "--allow-reuse"}, more...)...)
+		after := snapshotCIArtifacts(t, out)
+		if code != 2 || !strings.Contains(text+stderr, "another trial") || !strings.Contains(text+stderr, "Not the answer of this call") {
+			t.Fatal(code, text, stderr)
+		}
+		for _, name := range []string{"ci-result.json", "junit.xml", "ci-summary.md"} {
+			if after[name] != before[name] {
+				t.Fatalf("%s is the refusal's now: %s", name, after[name].content)
+			}
+		}
+	}
+	if util.ReadMap(own)["decision"] != "inconclusive" {
+		t.Fatal("the file that the person named does not hold the answer")
+	}
+	if code, text, stderr := run(t, "ci", filepath.Join(root, "a"), "--no-synthesis", "--output", out, "--allow-reuse"); code != 0 {
+		t.Fatal(code, text, stderr)
+	}
+}
+
 type ciArtifactSnapshot struct {
 	content string
 	modTime time.Time

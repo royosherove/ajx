@@ -252,7 +252,7 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
-			for _, n := range slices.Concat(calm, spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
+			for _, n := range slices.Concat(runner.HeldElsewhere(sp), calm, spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
 				notes = append(notes, n)
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "NOTE %s\n", n)

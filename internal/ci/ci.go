@@ -95,6 +95,7 @@ type Session struct {
 	pages          util.M // digests of the text files that ajx ci wrote last
 	lock           *runner.MatrixLock
 	suppressWrites bool
+	others         bool // the output folder holds the results of another trial
 	sp             util.M
 	policy         Policy
 	plan           []spec.PlanItem
@@ -430,6 +431,7 @@ func (s *Session) run(ctx context.Context) int {
 		return code
 	}
 	s.suppressWrites = false
+	s.others = false
 	s.result["reasons"] = []any{reason("incomplete", SevInconclusive,
 		"the evaluation has not finished; this file is replaced when it does", nil)}
 	doctorKey := s.pageKey(DoctorFile)

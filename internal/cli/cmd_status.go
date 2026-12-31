@@ -66,7 +66,9 @@ func outputOf(path string) (string, util.M, error) {
 		}
 		return out, sp, nil
 	}
-	if !isDir(path) {
+	if !isDir(path) && runner.Unsettled(path) { // the folder is gone, and ajx still has something of it
+		return path, nil, nil
+	} else if !isDir(path) {
 		return "", nil, spec.Errorf("status input does not exist or is not readable: %s; pass a trial.toml or matrix output directory%s", path, spec.WayBack(path))
 	}
 	if !isDir(filepath.Join(path, "runs")) && !isFile(filepath.Join(path, "matrix-plan.json")) && !isFile(filepath.Join(path, "matrix.json")) {
@@ -110,7 +112,7 @@ func changedLine(changed string) string {
 // statusRunDirs distinguishes a valid, unstarted trial from unreadable output.
 func statusRunDirs(out string, sp util.M) ([]string, error) {
 	ids, err := spec.AttemptsIn(out, sp)
-	if os.IsNotExist(err) && (sp != nil || isFile(filepath.Join(out, "matrix-plan.json"))) {
+	if os.IsNotExist(err) && (sp != nil || isFile(filepath.Join(out, "matrix-plan.json")) || !isDir(out)) {
 		return nil, nil
 	}
 	if err != nil && runsElsewhere(out, statusRunner(out, sp)) != "" { // a link that leads to itself now

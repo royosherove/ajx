@@ -173,7 +173,7 @@ func TestParityOneCleanupIsNamedOnce(t *testing.T) {
 		put(t, dir+"trial.toml", strings.Replace(trial, `"own"`, `"own2"`, 1)) // and from another output folder
 		for _, which := range []string{first, other} {
 			if _, said := toStart(t, which, dir); strings.Count(said, "a-r1 --stages ") != 2 { // in the headline and in the list
-				t.Fatal(which, said)
+				t.Fatal(which, strings.Count(said, "a-r1 --stages "), said)
 			}
 		}
 		put(t, dir+"trial.toml", trial)
@@ -1016,7 +1016,7 @@ func TestParityAHealthyRenameOrCopyHearsNothing(t *testing.T) {
 		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"again"`, 1))
 		killedAtTheSecond(t, first, dir, runTrial...)
 		moved(t, dir, beside+"/moved/")
-		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "the reports are gone") || strings.Contains(r.stdout+r.stderr, "first move") {
+		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "its reports are not there") || strings.Contains(r.stdout+r.stderr, "first move") {
 			t.Fatal(r.stdout, r.stderr)
 		}
 	})

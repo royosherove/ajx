@@ -256,11 +256,11 @@ func (r *Run) projectWas() (string, *spec.Kept) {
 		return "", nil
 	}
 	project := spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir")))
-	was, is := apartAt(resolvePath(made), resolvePath(r.RunDir))
+	was, is := apartAt(made, resolvePath(r.RunDir))
 	if project == is || strings.HasPrefix(project, is+"/") {
 		project = was + project[len(is):]
 	}
-	return project, spec.KeptFor(filepath.Dir(filepath.Dir(made)))
+	return project, spec.KeptAt(filepath.Dir(filepath.Dir(made)))
 }
 
 func holdsPath(folder, path string) bool {
@@ -347,7 +347,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
 		parts = append(parts, owedElsewhere(util.S(sp["path"]), here)...)
-		for _, line := range laterThere(here) {
+		for _, line := range heldThere(sp, here, true) {
 			parts = append(parts, partOf("NOTE", "", spec.Now{Lines: []string{line}}, nil, false, false))
 		}
 	}
@@ -390,7 +390,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 			if len(spec.ReportsLeft(one.Out))+len(spec.ApartOf(one.Out)) > 0 {
 				done.Left = nil // nobody may delete these; `ajx status` of that trial asks
 			}
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone."+lie,
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and its reports are not there any more."+lie,
 				done, nil, true, true))
 		}
 	}
@@ -401,7 +401,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 // the project was renamed since.
 func KilledElsewhere(trial, here string) (outs []string) {
 	for _, of := range spec.KilledIn() {
-		store := filepath.Dir(spec.KeptFor(of).Reports())
+		store := filepath.Dir(spec.KeptAt(of).Reports())
 		for _, plan := range append(util.GlobIn(store, "apart/*/matrix-plan.json"), store+"/reports/matrix-plan.json") {
 			out, made := of, util.S(util.ReadMap(plan)["trial_file"])
 			if made == "" || trial == "" {
@@ -421,7 +421,9 @@ func KilledElsewhere(trial, here string) (outs []string) {
 func trialPlace(sp M) M {
 	folder := spec.Resolve(filepath.Dir(util.S(sp["path"])))
 	dev, ino := util.FileID(folder)
-	return M{"path": folder, "dev": dev, "ino": ino}
+	place := M{"path": folder, "dev": dev, "ino": ino}
+	place["changed"] = changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))
+	return place
 }
 
 // movedTo is where path lies now, when what stood at was stands at is, renamed together with the trial of the copies in place. "" when that is not so: then it is
@@ -458,24 +460,25 @@ func askElsewhere(out string) []M { return waitElsewhere(out, true) }
 // waitElsewhere: asks is false for who works in another output folder and is only told.
 func waitElsewhere(out string, asks bool) (parts []M) {
 	plan, waits, owed, drop := util.ReadMap(filepath.Join(out, "matrix-plan.json")), map[string][]string{}, map[string][]string{}, map[string][]string{}
-	made, stands, workers := util.Strings(plan["run_tokens"]), map[string]bool{}, map[string][]string{}
+	made, there, workers, plans := util.Strings(plan["run_tokens"]), map[string]bool{}, map[string][]string{}, map[string]M{}
 	for copied, of := range spec.Elsewhere(out) {
 		id, token, place := filepath.Base(copied), spec.TokenOf(copied), filepath.Dir(filepath.Dir(copied))
 		apart, owes, then := filepath.Base(place) != "reports", owesIn(copied), util.ReadMap(filepath.Join(place, placeFile))
 		if token == "" || !slices.Contains(made, token) && (apart && !owes || movedTo(place, of, out, of) == "" ||
-			!spec.SameFolder(then, out, filepath.Join(place, placeFile)) && lexists(filepath.Join(spec.AttemptAt(out, id), "state.json"))) { // a whole folder was put there, and nothing in it would be paid again
+			!(spec.SameFolder(then, out, filepath.Join(place, placeFile)) && spec.HoldsOlder(out, filepath.Join(place, placeFile))) && lexists(filepath.Join(spec.AttemptAt(out, id), "state.json"))) { // a whole folder was put there, and nothing in it would be paid again
 			continue
 		} else if len(plan) == 0 { // it went with the folder
 			plan = util.ReadMap(filepath.Join(place, "matrix-plan.json"))
 		}
 		here, whole, own := holds(out, copied)
-		there, all, theirs := holds(of, copied)
-		if there == token && LockError(of) != nil || all && theirs && !copyOf(then, of) {
+		at, all, theirs := holds(of, copied)
+		if at == token && LockError(of) != nil || all && theirs && !copyOf(then, of) {
 			continue // an ajx works on it, or the first folder has it: that very folder, and none that `ajx put-back` or a clone made there since
 		} else if here == token && (whole || !own || apart) || !owes && here != token && here != "" && !spec.OlderAttempt(spec.AttemptAt(out, id), copied) {
 			continue // it is here, or was made anew
 		}
-		stands[of] = isDir(of) && !copyOf(then, of)
+		plans[of] = util.ReadMap(filepath.Join(place, "matrix-plan.json"))
+		there[of] = isDir(of) && stands(then, of, out)
 		workers[of] = append(workers[of], util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"]))
 		if waits[of] = append(waits[of], id); owes {
 			owed[of] = append(owed[of], id)
@@ -486,27 +489,13 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 	list := func(ids []string) string { return spec.InputList(slices.Compact(slices.Sorted(slices.Values(ids)))) }
 	for _, of := range util.SortedKeys(waits) {
 		trial, has, settle := util.S(plan["trial_file"]), "its reports", "Settle it there"
-		was, is := of, spec.Resolve(out)
-		tops := []string{} // the folder of the trial, and that of the starting files around it, when they moved along
-		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(is, rel)) && filepath.Join(is, rel) != trial {
-			files, first := util.S(util.Get(plan, "task_inputs", "fixture_dir")), filepath.Dir(trial)
-			trial = filepath.Join(is, rel)
-			tops = append(tops, filepath.Dir(trial))
-			if around := filepath.Join(tops[0], files); around != filepath.Join(first, files) && holdsPath(around, trial) {
-				tops = append(tops, around)
-			}
-		}
-		for filepath.Base(was) == filepath.Base(is) && was != "/" && is != "/" && (!isDir(filepath.Dir(was)) || slices.ContainsFunc(tops, func(top string) bool { return top != is && holdsPath(top, is) })) {
-			was, is = filepath.Dir(was), filepath.Dir(is)
+		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(spec.Resolve(out), rel)) {
+			trial = filepath.Join(spec.Resolve(out), rel) // it moved along
 		}
 		first := spec.Moved(spec.Resolve(out), of, trial)                             // where the trial was then
 		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool { // when another folder came to that path, a worker can be of that one
-			return l.comparison() || first != trial && lexists(first) && !stands[of] && !slices.Contains(workers[of], l.Token)
+			return l.comparison() || first != trial && lexists(first) && !there[of] && !slices.Contains(workers[of], l.Token)
 		}), trial, false)
-		look := of
-		if there := map[bool]string{true: of, false: out}[stands[of]]; trial != "" && !isDir(filepath.Join(there, "runs")) && !exists(filepath.Join(there, "matrix-plan.json")) {
-			look = first // the output folder is gone, and `ajx status` cannot be asked about it
-		}
 		if len(owed[of]) > 0 {
 			has = "its reports, and the cleanup of " + list(owed[of]) + " is not confirmed"
 		}
@@ -517,13 +506,17 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 		if !asks {
 			lacks, starts, anew = "`"+spec.Resolve(out)+"` does not have all of it.", "", ""
 		}
-		says := fmt.Sprintf("made in `%s`, and %s ajx still has %s. "+
-			"%s: if `%s` was renamed, moved or deleted since, first move `%s` to that path (and what stands there now aside). Then type `ajx status %s`, do what it says of %s, and move the folder here again.%s %s",
-			of, lacks, has, settle, was, is, util.ShellQuote(look), list(waits[of]), anew, left)
-		if stands[of] {
+		says := fmt.Sprintf("made in `%s`, and %s ajx still has %s. What ajx has lies in `%s`. More than one folder was renamed or moved since, or its old place is gone, so ajx cannot name one move that brings all back.%s %s",
+			of, lacks, has, filepath.Dir(spec.KeptAt(of).Reports()), anew, left)
+		if is, was := wayBack(plans[of], of, out, trial); is != "" {
+			says = fmt.Sprintf("made in `%s`, and %s ajx still has %s. "+
+				"%s: if `%s` was renamed, moved or deleted since, first move `%s` to that path%s. Then type `ajx status %s`, do what it says of %s, and move the folder here again.%s %s",
+				of, lacks, has, settle, was, is, taken(was, " (before that, what stands there now aside)"), util.ShellQuote(of), list(waits[of]), anew, left)
+		}
+		if there[of] {
 			says = fmt.Sprintf("made in `%s`, and %s That folder still stands, and ajx has the only copy of %s. "+
 				"Type `ajx status %s` and do what it says of %s: `ajx put-back` brings the reports back there%s.%s %s",
-				of, lacks, has, util.ShellQuote(look), list(waits[of]), starts, anew, left)
+				of, lacks, has, util.ShellQuote(of), list(waits[of]), starts, anew, left)
 		}
 		part := partOf(list(waits[of]), "", spec.Now{Lines: []string{strings.TrimSpace(says)}}, nil, false, false)
 		part["reports"], part["left"] = true, left
@@ -532,25 +525,139 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 	return parts
 }
 
-// laterThere tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own or before: a backup can have been
-// copied over them since, the folder was made anew, or this is a copy. Nothing here would be paid again, so it is no question.
-func laterThere(out string) (lines []string) {
-	plan, copies := util.ReadMap(filepath.Join(out, "matrix-plan.json")), spec.Elsewhere(out)
-	was := util.S(plan["output_dir"])
-	if was == "" || len(askElsewhere(out)) > 0 {
+// heldThere has a line for each attempt of this trial that ajx holds from another place, when this folder can be the one that it was made in: its cleanup is owed, or
+// (starts) a start here would pay for it a second time. It looks at all copies, whatever was renamed since, and asks nothing: where it is sure, askElsewhere refuses.
+func heldThere(sp M, out string, starts bool) (lines []string) {
+	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+	if len(askElsewhere(out)) > 0 {
 		return nil
 	}
+	trial, project := util.OrStr(util.S(sp["path"]), util.S(plan["trial_file"])), util.S(util.Get(sp, "task", "fixture_dir"))
+	told := owedElsewhere(util.S(sp["path"]), spec.Resolve(out))
+	named := func(id, of string, pays bool) bool { // the cleanup alone, or also that ajx has the reports
+		return slices.ContainsFunc(told, func(part M) bool {
+			line := ProjectLine(part)
+			return (strings.Contains(line, id+" in ") || strings.Contains(line, id+",")) && strings.Contains(line, of) && (!pays || part["left"] != nil)
+		})
+	}
+	copies := spec.Elsewhere(out)
 	for _, copied := range util.SortedKeys(copies) {
-		if was, when := copies[copied], "earlier"; (was == util.S(plan["output_dir"]) && !lexists(was) || movedTo(filepath.Dir(filepath.Dir(copied)), was, out, was) != "") &&
-			owesIn(copied) && !slices.Contains(util.Strings(plan["run_tokens"]), spec.TokenOf(copied)) {
-			if spec.OlderAttempt(spec.AttemptAt(out, filepath.Base(copied)), copied) {
-				when = "later"
-			}
-			lines = append(lines, fmt.Sprintf("%s was made %s in `%s`, and its cleanup is not confirmed. What ajx has of it lies in `%s`. If this folder is the one that stood there, move it back and type `ajx status %s`. "+
-				"Else there is nothing to do here.", filepath.Base(copied), when, was, copied, util.ShellQuote(was)))
+		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
+		here, there, made := spec.AttemptAt(out, id), util.ReadMap(filepath.Join(place, placeFile)), util.ReadMap(filepath.Join(place, "matrix-plan.json"))
+		token, owes, file := spec.TokenOf(copied), owesIn(copied), util.S(made["trial_file"])
+		pays := starts && filepath.Base(place) == "reports" && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
+		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
+			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
+			continue
+		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
+			continue // the folder or the trial that it is of stands, or holds it
+		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
+			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
+			!slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) }) &&
+			!(owes && plan["output_dir"] == of && !lexists(of)) {
+			continue
 		}
+		when, what, way := "", "its cleanup is not confirmed", "Else there is nothing to do here."
+		if exists(filepath.Join(here, "state.json")) {
+			if when = "earlier "; spec.OlderAttempt(here, copied) {
+				when = "later "
+			}
+		}
+		if pays {
+			if what = "ajx still has its reports: a start here pays for it a second time"; owes {
+				what += ", and its cleanup is not confirmed"
+			}
+		}
+		if exists(filepath.Join(copied, projectFile)) {
+			if files := util.GlobIn(filepath.Dir(place), "all-*/f"); len(files) > 0 {
+				way += " ajx was stopped before it looked at your project again. Your files as they were before that attempt lie in `" + strings.Join(files, "`, `") + "`."
+			}
+		}
+		is, was := wayBack(made, of, out, trial)
+		if is != "" && (trial != file || spec.SameFolder(there, out, filepath.Join(place, placeFile))) {
+			way = fmt.Sprintf("If this folder is the one that stood there, let no ajx work here, %smove `%s` back to `%s`, type `ajx status %s`, do what it says of %s, and move the folder here again. ",
+				taken(was, "move what stands at `"+was+"` now aside, then "), is, was, util.ShellQuote(of), id) + way
+		} else if trial == file && isDir(filepath.Dir(of)) && !lexists(of) {
+			way = fmt.Sprintf("To go on with it, type `ajx status %s`, do what it says of %s, and set output_dir to that folder again. ", util.ShellQuote(of), id) + way
+		} else {
+			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
+		}
+		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool {
+			return l.Token != util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"])
+		}), trial, false)
+		lines = append(lines, strings.TrimSpace(fmt.Sprintf("%s was made %sin `%s`, and %s. What ajx has of it lies in `%s`. %s %s", id, when, of, what, copied, way, left)))
 	}
 	return lines
+}
+
+// HeldElsewhere is all that a start would say of what ajx holds from another place, for who only looks.
+func HeldElsewhere(sp M) (lines []string) {
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	for _, part := range owedElsewhere(util.S(sp["path"]), spec.Resolve(out)) {
+		lines = append(lines, ProjectLine(part))
+	}
+	return append(lines, heldThere(sp, out, true)...)
+}
+
+// sameTask: the same prompt and settings, so a new attempt would be that one a second time.
+func sameTask(made, sp M) bool {
+	prompt := util.S(util.Get(sp, "task", "prompt_sha256"))
+	return (prompt == "" || made["task_prompt_sha256"] == prompt) && (sp["cells"] == nil || len(ContractChanges(util.MapOr(made["cells_contract"]), CellsContract(sp))) == 0)
+}
+
+// stands: at that path is still the very folder that place names, not another one, no link to one, and not mine under a second path.
+func stands(place M, path, mine string) bool {
+	dev, ino := util.FileID(path)
+	if d, i := util.FileID(mine); d == dev && i == ino {
+		return false
+	}
+	return ino != "" && spec.Resolve(path) == path && (place["ino"] == nil || util.S(place["ino"]) == ino)
+}
+
+// changeTimes are those of the trial file and its prompt. A move to another disk and `cp -a` keep them; a clone, a checkout and `cp -r` do not. One of whole seconds
+// can come from an archive of a commit, that many folders are made from.
+func changeTimes(files ...string) []any {
+	times := []any{}
+	for _, file := range files {
+		if is, err := os.Stat(file); err == nil && is.ModTime().Nanosecond() != 0 {
+			times = append(times, fmt.Sprint(is.ModTime().UnixNano()))
+		}
+	}
+	return times
+}
+
+// wayBack are the folder to move and its path then, when that one move brings the output folder, the trial file and the starting files back to where they were when this
+// plan was made. "" when no single move does.
+func wayBack(plan M, of, out, trial string) (is, was string) {
+	then, files := util.S(plan["trial_file"]), util.S(util.Get(plan, "task_inputs", "fixture_dir"))
+	is = spec.Resolve(out)
+	if now := spec.Moved(then, trial, of); now != of { // it went along with the trial, whatever the trial names now
+		is = now
+	}
+	for was = of; then != "" && isFile(trial); is, was = filepath.Dir(is), filepath.Dir(was) {
+		back := func(path string) string {
+			if holdsPath(is, path) {
+				return was + path[len(is):]
+			}
+			return path
+		}
+		if lexists(is) && isDir(filepath.Dir(was)) && !holdsPath(was, is) && !holdsPath(is, was) && back(trial) == then &&
+			(files == "" || back(filepath.Join(filepath.Dir(trial), files)) == filepath.Join(filepath.Dir(then), files)) {
+			return is, was
+		} else if filepath.Base(is) != filepath.Base(was) || filepath.Dir(is) == is || filepath.Dir(was) == was {
+			break
+		}
+	}
+	return "", ""
+}
+
+// taken are the words for when something stands at the path that a folder is to go back to: `mv` would put it INTO that.
+func taken(path, words string) string {
+	if lexists(path) {
+		return words
+	}
+	return ""
 }
 
 // LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing.
@@ -627,13 +734,19 @@ func RenamedFrom(out string) string {
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
+		then := util.Map(util.ReadMap(filepath.Join(spec.KeptAt(out).Reports(), placeFile))["trial"])
+		another := spec.IsAnother(util.S(then["ino"]), filepath.Dir(trial)) && then["path"] == filepath.Dir(trial)
 		tell := func(id, folder string) {
 			if owed := cleanupOwed(trial, folder, id); owed != "" {
-				if was := RenamedFrom(folder); folder == out && was != "" { // no command works there before it is back
+				if was := RenamedFrom(folder); another { // no command of this trial reaches into the attempt of that one
+					owed = fmt.Sprintf("its cleanup is not confirmed, and another folder than this one stood at `%s` then. If that one was renamed, `ajx status` of its trial says how to go on. If it is gone, what ajx has of the attempt lies in `%s`.", filepath.Dir(trial), folder)
+				} else if folder == out && was != "" { // no command works there before it is back
 					why, again := CleanupLeftIn(out, id)
-					old, now := spec.ApartAt(was, spec.Resolve(out))
 					again = util.OrStr(again, "ajx status "+util.ShellQuote(was))
-					owed = fmt.Sprintf("its cleanup is not confirmed: %s. It was made in `%s`. Move `%s` back to `%s`, type `%s`, and give the folder its new name again.", why, was, now, old, again)
+					owed = fmt.Sprintf("its cleanup is not confirmed: %s. It was made in `%s`, and ajx cannot name one move that brings all back. Its reports lie in `%s`.", why, was, filepath.Join(folder, "runs", id))
+					if now, old := wayBack(util.ReadMap(filepath.Join(out, "matrix-plan.json")), was, out, trial); now != "" {
+						owed = fmt.Sprintf("its cleanup is not confirmed: %s. It was made in `%s`. %sMove `%s` back to `%s`, type `%s`, and give the folder its new name again.", why, was, taken(old, "Move what stands at `"+old+"` now aside. "), now, old, again)
+					}
 					owed = strings.ReplaceAll(spec.NameOutput(M{"trial": M{"output_dir": was}, "_own_output_dir": "?"}, owed), "<trial>", util.ShellQuote(spec.Moved(spec.Resolve(out), was, trial)))
 				}
 				part := partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true)
@@ -648,8 +761,11 @@ func owedElsewhere(trial, here string) (parts []M) {
 		for _, id := range spec.ReportsLeft(out) { // in question there
 			tell(id, spec.KeptFor(out).Reports())
 		}
-		for _, line := range laterThere(out) {
-			parts = append(parts, partOf("NOTE", "", spec.Now{Lines: []string{line}}, nil, false, false))
+		if another {
+			for _, dir := range spec.ApartOf(out) {
+				tell(filepath.Base(dir), filepath.Dir(filepath.Dir(dir)))
+			}
+			continue
 		}
 		for _, part := range waitElsewhere(out, false) {
 			part["who"], part["owed"], part["earlier"] = earlierAttempts([]string{util.S(part["who"]) + " in " + out}), true, true

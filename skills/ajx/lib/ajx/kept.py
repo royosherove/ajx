@@ -55,8 +55,13 @@ def home():
 
 
 def store(out):
+    return store_at(os.path.realpath(out))
+
+
+def store_at(out):
+    """store() for the path that a store or an attempt has on record: a link can stand there now, and lead to the renamed folder."""
     with _guard:
-        return _stores.setdefault((home(), os.path.realpath(out)), Store(out))
+        return _stores.setdefault((home(), out), Store(out, real=False))
 
 
 def state_of(info):
@@ -135,8 +140,8 @@ def _drop(path):
 class Store:
     """What is kept for one output folder. One ajx at a time works there: the lock of its reports sees to it."""
 
-    def __init__(self, out):
-        self.out = os.path.realpath(out)
+    def __init__(self, out, real=True):
+        self.out = os.path.realpath(out) if real else out
         self.dir = f"{home()}/{_id(self.out)}"
         self.lock, self.have, self.begun, self.told, self.no_clone = threading.RLock(), {}, False, set(), set()
         self.open = set()   # attempts that have not looked again
@@ -229,9 +234,10 @@ class Store:
 
     def looks(self):
         """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
+        from .kept_reports import token_of   # it imports this module
         stored = Path(f"{self.dir}/reports").glob("runs/*/project-files")
         return sorted(Path(self.out).glob("runs/*/project-files")) + sorted(
-            path for path in stored if not os.path.lexists(f"{self.out}/runs/{path.parent.name}/state.json"))
+            path for path in stored if not os.path.lexists(f"{(there := f'{self.out}/runs/{path.parent.name}')}/state.json") or token_of(there) != token_of(path.parent))   # or one of another project
 
     def closes(self, attempt):
         """The attempt has looked again. The second name of its look goes first, else it would come back."""
@@ -1680,9 +1686,22 @@ def ino_at(folder):
     return number_of(folder)[1]
 
 
+def _born(path):
+    """When the file or folder was made, in ns: no copy, move or change gives it another time. 0 when the disk does not tell."""
+    with suppress(OSError, AttributeError, ValueError):
+        if hasattr(info := os.stat(path), "st_birthtime"):
+            return int(info.st_birthtime * 1e9)
+        import ctypes
+        found = ctypes.create_string_buffer(256)   # struct statx
+        if _libc().statx(-100, os.fsencode(path), 0, 0x800, found) == 0 and int.from_bytes(found[0:4], sys.byteorder) & 0x800:
+            return int.from_bytes(found[80:88], sys.byteorder) * 10**9 + int.from_bytes(found[88:92], sys.byteorder)
+    return 0
+
+
 def same_folder(place, project, *written):
-    """project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so something in
-    it has to be older than what ajx wrote then: a clone or an unpacked folder is newer as a whole. written: these files."""
+    """project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so the folder has
+    to be made before ajx wrote then. Where the disk does not tell that, something in it has to be older: a clone or an unpacked folder is newer as a whole.
+    written: these files."""
     place, (dev, ino) = place if isinstance(place, dict) else {}, number_of(project)
     if not ino or ino != str(place.get("ino")) or dev != str(place.get("dev")):
         return False
@@ -1690,8 +1709,16 @@ def same_folder(place, project, *written):
     for path in written:
         with suppress(OSError):
             last = max(last, os.stat(path).st_mtime_ns)
-    with suppress(OSError), os.scandir(project) as entries:
-        return last <= time.time_ns() and any(entry.stat(follow_symlinks=False).st_ctime_ns < last for entry in entries)   # else the clock went back since
+    if last > time.time_ns():   # the clock went back since
+        return False
+    return born < last if (born := _born(project)) else holds_older(project, *written)
+
+
+def holds_older(folder, *written):
+    """Something in the folder is older than these files."""
+    with suppress(OSError), os.scandir(folder) as entries:
+        last = max((os.stat(path).st_mtime_ns for path in written if os.path.exists(path)), default=0)
+        return any(entry.stat(follow_symlinks=False).st_ctime_ns < last for entry in entries)
     return False
 
 
@@ -2174,7 +2201,7 @@ def orphans(project):
     from . import kept_reports   # it imports this module
     found = []
     for place, out in _outputs():
-        if not os.path.isdir(f"{out}/runs") and (not os.path.isdir(f"{place}/reports/runs") or store(out).looks()):   # else it was looked at since
+        if not os.path.isdir(f"{out}/runs") and (not glob.glob(f"{glob.escape(place)}/reports/runs/*") or store_at(out).looks()):   # else it was looked at since
             of, away, today, project = [], "", out, os.path.realpath(project)
             for name in sorted(_alls(place)):
                 with suppress(OSError, ValueError, TypeError, IndexError):
@@ -2183,8 +2210,8 @@ def orphans(project):
                         of.append(f"`{place}/{name}/f`")
                         away, today = away or in_another(f"{place}/{name}", project, "f"), moved(was, project, out)
             if today != out:   # what went along with the project is looked at there
-                left = [path for path in store(out).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
-                if not left and (os.path.isdir(f"{today}/runs") or os.path.isdir(f"{place}/reports/runs")):
+                left = [path for path in store_at(out).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
+                if not left and (os.path.isdir(f"{today}/runs") or glob.glob(f"{glob.escape(place)}/reports/runs/*")):
                     continue
             found += [(place, out, of, away)] if of else []
     return found
