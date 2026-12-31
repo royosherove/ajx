@@ -149,7 +149,7 @@ func (s *Session) writeSummaryLocked(kept error) {
 
 // mine: a refusal may be written there (anothers).
 func (s *Session) mine(path string) bool {
-	return !s.others || !strings.HasPrefix(filepath.Clean(path), filepath.Clean(s.paths.out)+"/")
+	return !s.others || existing(path) == nil || !strings.HasPrefix(filepath.Clean(path), filepath.Clean(s.paths.out)+"/")
 }
 
 // writeLocked writes JUnit first and JSON last. The JSON decision is the commit

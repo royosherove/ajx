@@ -799,7 +799,7 @@ def _asks_elsewhere(out, asks=True):
         drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy, *_ in found if copy), key=os.fsencode)
         if drop and not left:
             has, settle = f"{has}. When you do not need them, this deletes them for good, and a run pays for new ones: {' and '.join(drop)}", "Settle the rest there" if owes else "Else settle it there"
-        lacks, starts, anew = f"`{os.path.realpath(out)}` does not have all of it.", "", ""
+        lacks, starts, anew = f"`{os.path.realpath(out)}` does not have all of it.", "", " To go on with it, set output_dir to that folder again."
         if asks:
             lacks, starts = "this folder does not have all of it, so nothing is started or handed out here.", ", and then ajx starts here again"
             anew = " If this folder is a copy, you can also set a new output_dir, where all attempts are paid again."
@@ -837,11 +837,11 @@ def held_there(spec, out, starts=True):
             continue
         same = there.get("trial") if isinstance(there.get("trial"), dict) else {}
         other = os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
-        if _stands(there, of, out) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
+        if _stands(there, of, out) and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
             continue   # the folder or the trial that it is of stands, or holds it
         written = f"{place}/{PLACE}"
         if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
-                or {*_change_times(trial, spec["task"].get("prompt_path"))} & {*(same.get("changed") or [])} or owed and plan.get("output_dir") == of and not os.path.lexists(of)):
+                or same.get("dev") != kept.number_of(os.path.dirname(trial))[0] and {*_change_times(trial, spec["task"].get("prompt_path"))} & {at for at in (same.get("changed") if isinstance(same.get("changed"), list) else ()) if isinstance(at, str)} or owed and plan.get("output_dir") == of and not os.path.lexists(of)):
             continue
         when, what, way = "", "its cleanup is not confirmed", "Else there is nothing to do here."
         if os.path.exists(f"{folder}/state.json"):
@@ -852,9 +852,11 @@ def held_there(spec, out, starts=True):
             way += f" ajx was stopped before it looked at your project again. Your files as they were before that attempt lie in `{'`, `'.join(files)}`."
         folder, was = _way_back(made, of, out, trial)
         if folder and (trial != file or kept.same_folder(there, out, written)):
+            if (now := kept.moved(file, trial, of)) not in (of, os.path.realpath(out)):
+                way = f"To go on with it, set output_dir to `{now}` again. {way}"
             way = (f"If this folder is the one that stood there, let no ajx work here, {_taken(was, f"move what stands at `{was}` now aside, then ")}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
                    f"do what it says of {name}, and move the folder here again. {way}")
-        elif trial == file and os.path.isdir(os.path.dirname(of)) and not os.path.lexists(of):
+        elif trial == file and os.path.isdir(os.path.dirname(of)):
             way = f"To go on with it, type `ajx status {shlex.quote(of)}`, do what it says of {name}, and set output_dir to that folder again. {way}"
         else:
             way = f"If this folder is not the one that stood there, there{way.removeprefix('Else there')}"
@@ -883,8 +885,8 @@ def _stands(place, path, mine):
 
 
 def _change_times(*files):
-    """Those of the trial file and its prompt. A move to another disk and `cp -a` keep them; a clone, a checkout and `cp -r` do not. One of whole seconds can come
-    from an archive of a commit, that many folders are made from."""
+    """Those of the trial file and its prompt. A move to another disk keeps them, and so does `cp -a`: they count only on another disk than then. One of whole
+    seconds can come from an archive of a commit, that many folders are made from."""
     times = []
     for file in files:
         with suppress(OSError, TypeError):
@@ -905,7 +907,8 @@ def _way_back(plan, of, out, trial):
             path = os.path.normpath(path)
             return was + path[len(folder):] if f"{path}/".startswith(f"{folder}/") else path   # noqa: B023 - called in this turn only
         apart = not f"{folder}/".startswith(f"{was}/") and not f"{was}/".startswith(f"{folder}/")
-        if os.path.lexists(folder) and os.path.isdir(os.path.dirname(was)) and apart and back(trial) == then and (not files or back(f"{os.path.dirname(trial)}/{files}") == os.path.normpath(f"{os.path.dirname(then)}/{files}")):
+        above = os.path.dirname(was)   # behind a link the old path is this very folder
+        if os.path.lexists(folder) and os.path.isdir(above) and os.path.realpath(above) == above and apart and back(trial) == then and (not files or back(f"{os.path.dirname(trial)}/{files}") == os.path.normpath(f"{os.path.dirname(then)}/{files}")):
             return folder, was
         if os.path.basename(folder) != os.path.basename(was) or "/" in (folder, was):
             break

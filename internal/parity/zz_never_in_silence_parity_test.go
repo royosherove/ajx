@@ -51,20 +51,20 @@ func TestParityNoAttemptIsPaidAgainInSilence(t *testing.T) {
 			}
 			return beside + "/moved/"
 		}},
-		{"copied with all times and the first one deleted", own, func(t *testing.T, dir, beside string) string {
-			gone(t, dir+"own")
-			if out, err := exec.Command("cp", "-a", filepath.Clean(dir), beside+"/moved").CombinedOutput(); err != nil {
-				t.Fatal(string(out))
-			}
-			gone(t, dir)
-			return beside + "/moved/"
-		}},
 		{"a copy while the first one stands", healthy, func(t *testing.T, dir, beside string) string {
 			gone(t, dir+"own")
 			if out, err := exec.Command("cp", "-a", filepath.Clean(dir), beside+"/copy").CombinedOutput(); err != nil {
 				t.Fatal(string(out))
 			}
 			return beside + "/copy/"
+		}},
+		{"copied with all times and the first one deleted", healthy, func(t *testing.T, dir, beside string) string {
+			gone(t, dir+"own")
+			if out, err := exec.Command("cp", "-a", filepath.Clean(dir), beside+"/moved").CombinedOutput(); err != nil {
+				t.Fatal(string(out))
+			}
+			gone(t, dir)
+			return beside + "/moved/"
 		}},
 		{"made anew from the files and the first one deleted", healthy, func(t *testing.T, dir, beside string) string {
 			gone(t, dir+"own")

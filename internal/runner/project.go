@@ -421,9 +421,7 @@ func KilledElsewhere(trial, here string) (outs []string) {
 func trialPlace(sp M) M {
 	folder := spec.Resolve(filepath.Dir(util.S(sp["path"])))
 	dev, ino := util.FileID(folder)
-	place := M{"path": folder, "dev": dev, "ino": ino}
-	place["changed"] = changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))
-	return place
+	return M{"path": folder, "dev": dev, "ino": ino, "changed": changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))}
 }
 
 // movedTo is where path lies now, when what stood at was stands at is, renamed together with the trial of the copies in place. "" when that is not so: then it is
@@ -504,7 +502,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 		}
 		lacks, starts, anew := "this folder does not have all of it, so nothing is started or handed out here.", ", and then ajx starts here again", " If this folder is a copy, you can also set a new output_dir, where all attempts are paid again."
 		if !asks {
-			lacks, starts, anew = "`"+spec.Resolve(out)+"` does not have all of it.", "", ""
+			lacks, starts, anew = "`"+spec.Resolve(out)+"` does not have all of it.", "", " To go on with it, set output_dir to that folder again."
 		}
 		says := fmt.Sprintf("made in `%s`, and %s ajx still has %s. What ajx has lies in `%s`. More than one folder was renamed or moved since, or its old place is gone, so ajx cannot name one move that brings all back.%s %s",
 			of, lacks, has, filepath.Dir(spec.KeptAt(of).Reports()), anew, left)
@@ -540,6 +538,7 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 			return (strings.Contains(line, id+" in ") || strings.Contains(line, id+",")) && strings.Contains(line, of) && (!pays || part["left"] != nil)
 		})
 	}
+	starts = starts && (len(plan) > 0 || util.OrStr(util.S(sp["_own_output_dir"]), out) == out) // `ajx ci --output` with a new folder orders new attempts
 	copies := spec.Elsewhere(out)
 	for _, copied := range util.SortedKeys(copies) {
 		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
@@ -549,12 +548,12 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
 		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
 			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
-			!slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) }) &&
+			!(sameTrial["dev"] != trialPlace(sp)["dev"] && slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) })) &&
 			!(owes && plan["output_dir"] == of && !lexists(of)) {
 			continue
 		}
@@ -569,16 +568,17 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 				what += ", and its cleanup is not confirmed"
 			}
 		}
-		if exists(filepath.Join(copied, projectFile)) {
-			if files := util.GlobIn(filepath.Dir(place), "all-*/f"); len(files) > 0 {
-				way += " ajx was stopped before it looked at your project again. Your files as they were before that attempt lie in `" + strings.Join(files, "`, `") + "`."
-			}
+		if files := util.GlobIn(filepath.Dir(place), "all-*/f"); len(files) > 0 && exists(filepath.Join(copied, projectFile)) {
+			way += " ajx was stopped before it looked at your project again. Your files as they were before that attempt lie in `" + strings.Join(files, "`, `") + "`."
 		}
 		is, was := wayBack(made, of, out, trial)
 		if is != "" && (trial != file || spec.SameFolder(there, out, filepath.Join(place, placeFile))) {
+			if now := spec.Moved(file, trial, of); now != of && now != spec.Resolve(out) {
+				way = "To go on with it, set output_dir to `" + now + "` again. " + way
+			}
 			way = fmt.Sprintf("If this folder is the one that stood there, let no ajx work here, %smove `%s` back to `%s`, type `ajx status %s`, do what it says of %s, and move the folder here again. ",
 				taken(was, "move what stands at `"+was+"` now aside, then "), is, was, util.ShellQuote(of), id) + way
-		} else if trial == file && isDir(filepath.Dir(of)) && !lexists(of) {
+		} else if trial == file && isDir(filepath.Dir(of)) {
 			way = fmt.Sprintf("To go on with it, type `ajx status %s`, do what it says of %s, and set output_dir to that folder again. ", util.ShellQuote(of), id) + way
 		} else {
 			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
@@ -615,8 +615,7 @@ func stands(place M, path, mine string) bool {
 	return ino != "" && spec.Resolve(path) == path && (place["ino"] == nil || util.S(place["ino"]) == ino)
 }
 
-// changeTimes are those of the trial file and its prompt. A move to another disk and `cp -a` keep them; a clone, a checkout and `cp -r` do not. One of whole seconds
-// can come from an archive of a commit, that many folders are made from.
+// changeTimes: a move to another disk keeps them, and so does `cp -a`, so they count only on another disk. Whole seconds can come from an archive of a commit.
 func changeTimes(files ...string) []any {
 	times := []any{}
 	for _, file := range files {
@@ -642,7 +641,8 @@ func wayBack(plan M, of, out, trial string) (is, was string) {
 			}
 			return path
 		}
-		if lexists(is) && isDir(filepath.Dir(was)) && !holdsPath(was, is) && !holdsPath(is, was) && back(trial) == then &&
+		if above := filepath.Dir(was); lexists(is) && isDir(above) && spec.Resolve(above) == above && // else a link above it makes the old path this very folder
+			!holdsPath(was, is) && !holdsPath(is, was) && back(trial) == then &&
 			(files == "" || back(filepath.Join(filepath.Dir(trial), files)) == filepath.Join(filepath.Dir(then), files)) {
 			return is, was
 		} else if filepath.Base(is) != filepath.Base(was) || filepath.Dir(is) == is || filepath.Dir(was) == was {
