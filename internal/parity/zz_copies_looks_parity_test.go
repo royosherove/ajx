@@ -548,7 +548,8 @@ func TestParityARenameWhileARunWorksIsRefusedNext(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
 		dir := copiesTrial(t)
 		note, away := notes(dir), filepath.Dir(filepath.Clean(dir))+"/renamed/"
-		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "exec sleep 300; }", "rm "+dir+"fixture/.env; while [ ! -e "+note+"moved ]; do sleep 0.1; done; sleep 1; }", 1))
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "echo $$ > "+dir+"worker.pid; exec sleep 300; }", // the file is gone before the rename
+			"rm "+dir+"fixture/.env; echo $$ > "+dir+"worker.pid; while [ ! -e "+note+"moved ]; do sleep 0.1; done; sleep 1; }", 1))
 		put(t, dir+"fixture/.env", "K=1\n")
 		put(t, note+"slow", "")
 		cmd := exec.Command(ajxArgv(first)[0], append(ajxArgv(first)[1:], runTrial...)...)
@@ -557,6 +558,9 @@ func TestParityARenameWhileARunWorksIsRefusedNext(t *testing.T) {
 			t.Fatal(err)
 		}
 		appears(t, dir+"worker.pid")
+		if here(dir + "fixture/.env") {
+			t.Fatal("the worker did not delete it")
+		}
 		moved(t, dir, away)
 		put(t, note+"moved", "")
 		_ = cmd.Wait()
