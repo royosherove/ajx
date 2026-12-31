@@ -70,9 +70,10 @@ func TestHeadlessDecodeErrorsRemainTypedConfigurationErrors(t *testing.T) {
 // The same as the Python CLI's test: a refusal names the key and the line, not what was typed.
 func TestARefusedLineIsNamedWithoutItsValue(t *testing.T) {
 	for text, want := range map[string]string{
-		"[env]\nDB_PASSWORD = tigermoon\n":   "DB_PASSWORD: Expected a value; a text needs quotes (at line 2, column 15)",
-		"[env]\n  A.b=[\"x\", tigermoon]\n":  "A.b: Expected a value; a text needs quotes (at line 2, column 13)",
-		"[env]\nA = \"\"\"\ntiger = moon\\q": "Invalid escape in string '\\q' (at line 3, column 8)",
+		"[env]\nDB_PASSWORD = tigermoon\n":          "DB_PASSWORD: Expected a value; a text needs quotes (at line 2, column 15)",
+		"[env]\n  A.b=[\"x\", tigermoon]\n":         "A.b: Expected a value; a text needs quotes (at line 2, column 13)",
+		"[env]\nA = [\n  \"x\",\n  tiger=moon\n]\n": "Expected a value; a text needs quotes (at line 4, column 3)",
+		"[env]\nA = \"\"\"\ntiger = moon\\q":        "Invalid escape in string '\\q' (at line 3, column 8)",
 	} {
 		if _, err := DecodeTOML(text); err == nil || err.Error() != want {
 			t.Errorf("%q: %v", text, err)

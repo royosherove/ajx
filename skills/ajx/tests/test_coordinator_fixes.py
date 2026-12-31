@@ -185,6 +185,7 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         good = path.read_text(encoding="utf-8")
         for text, want in (("[env]\nDB_PASSWORD = tigermoon\n", "DB_PASSWORD: Invalid value (at line 2, column 15)"),
                            ("[env]\n  A.b=[\"x\", tigermoon]\n", "A.b: Invalid value (at line 2, column 13)"),
+                           ("[env]\nA = [\n  \"x\",\n  tiger=moon\n]\n", "Invalid value (at line 4, column 3)"),
                            ("[env]\nA = \"\"\"\ntiger = moon\\qx", "Unescaped '\\' in a string (at line 3, column 15)")):
             path.write_text(text, encoding="utf-8")
             self.assertEqual(self._run_cli("status", str(path))[2], f"trial file error: {want}\n")

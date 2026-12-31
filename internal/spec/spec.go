@@ -165,18 +165,21 @@ func DecodeTOML(text string) (M, error) { return decodeTOML(util.TOMLText(text))
 
 var lineKeyRe = regexp.MustCompile(`^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*[^= \t\r]`)
 
-// keyOfLine is "NAME: " for the key that a line of the file sets, or "": also in
-// a text over more than one line, where the line can be a part of a value.
+// keyOfLine is "NAME: " for the key that a line of the file sets, or "": also
+// where the lines above it are not whole, as the line is then a part of a value.
 func keyOfLine(text string, number int) string {
 	lines := strings.Split(text, "\n")
 	if number < 1 || number > len(lines) {
 		return ""
 	}
-	before := strings.Join(lines[:number-1], "\n")
-	if m := lineKeyRe.FindStringSubmatch(lines[number-1]); m != nil && strings.Count(before, `"""`)%2 == 0 && strings.Count(before, "'''")%2 == 0 {
-		return m[1] + ": "
+	key := lineKeyRe.FindStringSubmatch(lines[number-1])
+	if key == nil {
+		return ""
 	}
-	return ""
+	if _, err := util.DecodeTOML(strings.Join(lines[:number-1], "\n")+"\n", &map[string]any{}); err != nil {
+		return ""
+	}
+	return key[1] + ": "
 }
 
 func decodeTOML(text string) (M, error) {

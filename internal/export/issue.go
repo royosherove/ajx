@@ -388,8 +388,7 @@ func (k *masker) hidePrintedKeys(whole string) string {
 }
 
 var (
-	halfRowRe  = regexp.MustCompile(`(^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@-]{1,6}){2,}` + secretMarker + "|" + secretMarker + `(?:[^0-9A-Za-z\n</@-]{1,6}[0-9A-Fa-f]{2}){2,})([^0-9A-Za-z]|$)`)
-	notZeroRe  = regexp.MustCompile(`[1-9A-Fa-f]`)
+	halfRowRe  = regexp.MustCompile(`(^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@"'%-]{1,6}){2,15}` + secretMarker + "|" + secretMarker + `(?:[^0-9A-Za-z\n</@"'%-]{1,6}[0-9A-Fa-f]{2}){2,15})([^0-9A-Za-z]|$)`)
 	mixedHexRe = regexp.MustCompile(`[A-Fa-f][0-9]|[0-9][A-Fa-f]`)
 )
 
@@ -404,22 +403,25 @@ func hideBytes(text string) string {
 	for _, end := range append(lineEndRe.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
 		parts, ends, at = append(parts, text[at:end[0]]), append(ends, text[end[0]:end[1]]), end[1]
 	}
-	dump, last, hidden := [][2]int{}, -9, false
+	dump, last, hidden := []*dumpRow{}, -9, false
 	hideDump := func() {
 		for _, row := range dump {
 			if hidden {
-				parts[row[0]] = parts[row[0]][:row[1]] + " " + secretMarker
+				parts[row.line] = parts[row.line][:row.end] + " " + secretMarker
 			}
 		}
 	}
 	for i, line := range parts {
 		marked := markerRe.MatchString(line)
-		if row := dumpRowRe.FindStringSubmatchIndex(line); row != nil {
-			if i-last > 2 || !notZeroRe.MatchString(line[row[2]:row[3]]) { // one line can stand between two rows; at 0 a new dump begins
-				hideDump()
-				dump, hidden = nil, false
-			}
-			dump = append(dump, [2]int{i, row[3]})
+		row := dumpRowOf(line)
+		goesOn := row != nil && len(dump) > 0 && i-last <= 2 && nextRow(dump[len(dump)-1].place, row.place, strings.TrimSpace(parts[i-1]) == "*") // one line can stand between two rows
+		if row != nil && !goesOn {
+			hideDump()
+			dump, hidden = nil, false
+		}
+		if row != nil && (goesOn || row.sure) {
+			row.line = i
+			dump = append(dump, row)
 			last, hidden = i, hidden || marked
 		} else if marked {
 			for _, run := range slices.Backward(byteRuns(line)) {

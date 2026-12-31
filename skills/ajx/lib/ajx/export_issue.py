@@ -776,7 +776,7 @@ def _hide_printed_keys(text, found):
     return left
 
 
-_HALF_ROW = re.compile("(?:^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@-]{1,6}){2,}" + _S + "|" + _S + "(?:[^0-9A-Za-z\n</@-]{1,6}[0-9A-Fa-f]{2}){2,})(?:[^0-9A-Za-z]|$)")
+_HALF_ROW = re.compile("(?:^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@\"'%-]{1,6}){2,15}" + _S + "|" + _S + "(?:[^0-9A-Za-z\n</@\"'%-]{1,6}[0-9A-Fa-f]{2}){2,15})(?:[^0-9A-Za-z]|$)")
 
 
 def _hide_bytes(text):
@@ -788,16 +788,17 @@ def _hide_bytes(text):
     dump, last, hidden = [], -9, False
 
     def hide_dump():
-        for i, end in dump if hidden else ():
+        for i, end, _ in dump if hidden else ():
             parts[i] = parts[i][:end] + " " + _S
     for i in range(0, len(parts), 2):
         line = parts[i]
-        row, marked = issue_left.DUMP_ROW.search(line), bool(_MARKER.search(line))
-        if row:
-            if i - last > 4 or not re.search("[1-9A-Fa-f]", row.group(1)):   # one line can stand between two rows; at 0 a new dump begins
-                hide_dump()
-                dump, hidden = [], False
-            dump.append((i, row.end(1)))
+        row, marked = issue_left.dump_row(line), bool(_MARKER.search(line))
+        goes_on = row and dump and i - last <= 4 and issue_left.next_row(dump[-1][2], row[1], parts[i - 2].strip() == "*")   # one line can stand between two rows
+        if row and not goes_on:
+            hide_dump()
+            dump, hidden = [], False
+        if row and (goes_on or row[4]):
+            dump.append((i, row[0], row[1]))
             last, hidden = i, hidden or marked
         elif marked:
             for start, end in reversed(issue_left.byte_runs(line)):

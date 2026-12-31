@@ -214,15 +214,18 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
 
 
 def _key_of_line(text, message):
-    """"NAME: " for the key that the line of a syntax error sets, or "": also in a text over more than one line, where the
-    line can be a part of a value."""
+    """"NAME: " for the key that the line of a syntax error sets, or "": also where the lines above it are not whole, as the
+    line is then a part of a value."""
     at = re.search(r"\(at line ([0-9]+), ", message)
     lines = text.split("\n")
-    if not at or int(at[1]) > len(lines):
+    key = at and re.match(r"[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*[^= \t\r]", lines[int(at[1]) - 1])
+    if not key:
         return ""
-    before = "\n".join(lines[:int(at[1]) - 1])
-    key = re.match(r"[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*[^= \t\r]", lines[int(at[1]) - 1])
-    return f"{key[1]}: " if key and before.count('"""') % 2 == before.count("'''") % 2 == 0 else ""
+    try:
+        tomllib.loads("\n".join(lines[:int(at[1]) - 1]) + "\n")
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return ""
+    return f"{key[1]}: "
 
 
 def _older_raw(text):
