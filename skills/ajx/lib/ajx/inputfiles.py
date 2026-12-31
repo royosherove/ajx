@@ -1150,15 +1150,16 @@ _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
            "/Library", "/Applications")
 _REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
-_GIT_TOP = re.compile(r"(\s-C\s[^\n;|&]{0,300})--show-toplevel", re.ASCII)
+_GIT_TOP = re.compile(r"--show-toplevel")
 _WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
 _ABOVE_TRIAL = re.compile(r"dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent", re.ASCII)
 _GOES_HOME = re.compile(r"\bcd\s+(?:~|\$HOME|\$\{HOME\})(?:$|[\s;&|)])", re.ASCII)
 _INTO_TRIAL = re.compile(r"(?:\bcd|\bpushd|\s-C|\s--directory|\s--chdir)[\s=]+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)", re.ASCII)
 _WORD = re.compile(r"[\w.@%+-][\w.@%+/-]*", re.ASCII)
-_KNOWS_PLACE = re.compile(r"AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require)[\s(]+\.{1,2}/", re.ASCII)
-_STEP_UP = re.compile(r"\bdirname\b|\.parent\b|%/\*", re.ASCII)
-_ITSELF = re.compile(r"(?:^|[^-])\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta")   # the first step up leads to its own folder
+_KNOWS_PLACE = re.compile(r"AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require|require_relative)[\s(]+\.{1,2}/", re.ASCII)
+_STEP_UP = re.compile(r"\bdirname(?:\(|[ \t]+[$\w/-])|\.parent\b|%/\*", re.ASCII)
+_ITSELF = re.compile(r"\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta")
+_TO_ITSELF = re.compile(r"\bdirname[^\w\n;&|]{1,4}(?:\w+[^\w\n;&|]+){0,5}?(?:\$\{?0|\$\{?BASH_SOURCE|__file__|__FILE__|import\.meta)|(?:__file__)[^\n;]{0,40}\.parents?\b|\$\{0%", re.ASCII)   # the first step up leads to its own folder
 _PARENTS = re.compile(r"\.parents\[(\d)\]", re.ASCII)
 _FOLDER = re.compile(r"\b(?:cd|pushd)[ \t]+[^\s;&|)]+|\)", re.ASCII)
 _GOES_UP = re.compile(r"(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])", re.ASCII)
@@ -1188,7 +1189,7 @@ def checks_outside(spec, base, fixture):
     def leads(text, folder, here):
         """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
-        text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(r"\1 .. ", re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text)))
+        text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text)))
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)
             if outside(at) or reads(at, False):
@@ -1204,7 +1205,8 @@ def checks_outside(spec, base, fixture):
         elif not folder and "AJX_TRIAL_DIR" in rest:
             folder, here = base, True
         if folder and (here or _KNOWS_PLACE.search(text)):
-            ups, below = [len(_STEP_UP.findall(rest)) - len(_ITSELF.findall(rest)) + sum(int(n) + 1 for n in _PARENTS.findall(rest))], 0
+            own = max(bool(_ITSELF.search(rest)), len(_TO_ITSELF.findall(rest)))
+            ups, below = [len(_STEP_UP.findall(rest)) - own + sum(int(n) + 1 for n in _PARENTS.findall(rest))], 0
 
             def comes_back(cd):   # `cd app && npm test; cd ..`
                 nonlocal below

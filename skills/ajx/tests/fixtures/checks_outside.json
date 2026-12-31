@@ -59,6 +59,13 @@
     {"run": "python3 \"$AJX_TRIAL_DIR/checks/deep.sh\"", "script": "HERE = Path(__file__).parent\nTOP = HERE.parent.parent\n", "outside": true},
     {"run": "python3 \"$AJX_TRIAL_DIR/checks/deep.sh\"", "script": "HERE = Path(__file__).parent\nTRIAL = HERE.parent\nTOP = TRIAL.parent\n", "outside": true},
     {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "import x from \"./../scripts/check.js\"\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "echo \"usage: $0 DIR\"\nhere=$(dirname \"$0\")\nrepo=$(dirname \"$here\")\nsh \"$repo/scripts/check.sh\"\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "[ \"${BASH_SOURCE[0]}\" = \"$0\" ] || exit 1\nhere=$(dirname \"$0\")\nrepo=$(dirname \"$here\")\nsh \"$repo/scripts/check.sh\"\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "print(__file__)\nTOP = Path(__file__).parent.parent\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "HERE=\"$(dirname \"$(dirname \"${BASH_SOURCE[0]:-$0}\")\")\"\n", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "const require = createRequire(import.meta.url)\nconst top = dirname(dirname(fileURLToPath(import.meta.url)))\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cd \"$(dirname \"$0\")\"; root=$(git rev-parse --show-toplevel); sh \"$root/scripts/check.sh\"\n", "outside": true},
+    {"run": "ruby \"$AJX_TRIAL_DIR/check.sh\"", "script": "require_relative \"../scripts/check\"\n", "outside": true},
     {"run": "grep -q done out.txt", "outside": false},
     {"run": "cmp -s out.csv \"$AJX_TRIAL_DIR/expected.csv\"", "outside": false},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "#!/bin/sh\ncd app && npm test && cd ..\n/usr/bin/env python3 -c 'print(1)' > /dev/null # wait...\n", "outside": false},
@@ -85,6 +92,10 @@
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "#see ../README\ncmp a.txt \"$AJX_TRIAL_DIR/expected.csv\"\n", "outside": false},
     {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "/*\n * see ../README\n */\nconst want = path.join(__dirname, \"expected.csv\")\n", "outside": false},
     {"run": "test -s \"$AJX_TRIAL_DIR/check.sh\"", "script": "\u0000 .. ROOT/shop/scripts/check.sh __file__", "outside": false},
-    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cd \"$(dirname \"$0\")\"\n(cd checks && ls)\ncd checks/deep && ls && cd ../..\n", "outside": false}
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cd \"$(dirname \"$0\")\"\n(cd checks && ls)\ncd checks/deep && ls && cd ../..\n", "outside": false},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "import { dirname, join } from \"node:path\"\nconst here = dirname(fileURLToPath(import.meta.url))\nconst want = join(here, \"expected.csv\")\n", "outside": false},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from os.path import dirname, join, abspath\nHERE = dirname(abspath(__file__))\n", "outside": false},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "THIS = Path(__file__).resolve()\nHERE = THIS.parent\nwant = HERE / \"expected.csv\"\n", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "echo \"usage: $0 DIR\"\ncmp a.txt \"$(dirname \"$0\")/expected.csv\"\n", "outside": false}
   ]
 }
