@@ -48,7 +48,7 @@ jobs:
     name: Go CLI / ubuntu-latest
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 75  # a slow machine needs 31; a hang adds at most the 20 of its package
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -82,14 +82,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/real/tmp"
           ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/linked"
           TMPDIR="$RUNNER_TEMP/linked/tmp" go test -count=1 -timeout 20m ./...
-      - name: Parity with the Python CLI
-        # Four parts side by side, for four cores: a fifth would save less than a tenth
-        # and slow each test. On a slow machine the longest needs about 43 minutes
-        # (2026-12-30; on others 27), so go test's limit for each is 60. The steps before
-        # take up to 31 minutes there, so it stays under the job's 100: a hang prints its stack.
-        run: |
-          python3 -I .github/scripts/test_run_parity.py
-          python3 -I .github/scripts/run_parity.py --parts 4 --timeout 60m
       - name: CLI smoke test
         run: |
           "$RUNNER_TEMP/ajx" --help
@@ -103,6 +95,39 @@ jobs:
         run: node --test .github/scripts/test_console_ui.cjs
       - name: Refusals of the verify-ajx helper
         run: .agents/skills/verify-ajx/scripts/test-guards
+
+  parity:
+    name: Parity with the Python CLI / ${{ matrix.share }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2]  # one machine each; when they get slow, add a 3: the tests are dealt out anew
+    env:
+      GOFLAGS: -mod=vendor
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Tests of the parity run itself
+        run: python3 -I .github/scripts/test_run_parity.py
+      - name: Parity with the Python CLI
+        # Four parts side by side on each machine, for its four cores. On a slow one the
+        # longest part needs about 31 minutes (reckoned 2026-12-31 from a run on one machine),
+        # and go test's limit for each is 60. That is under the job's 75: a hang prints its stack.
+        env:
+          SHARE: ${{ matrix.share }}/${{ strategy.job-total }}
+        run: python3 -I .github/scripts/run_parity.py --share "$SHARE" --parts 4 --timeout 60m
 
   containers:
     name: Container environment integration
@@ -138,7 +163,7 @@ jobs:
 
   binaries:
     name: Download / ${{ matrix.target }}
-    needs: [test, go, containers, security]
+    needs: [test, go, parity, containers, security]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90  # the Intel Mac has needed 64

@@ -7,7 +7,10 @@ Fails when a part failed, or when a listed test did not say how it ended.
 A temporary folder that cannot be removed, and a process of the tests that
 still runs, are printed: they do not change the result.
 
-    python3 -I .github/scripts/run_parity.py [--parts 4] [--timeout 60m]
+    python3 -I .github/scripts/run_parity.py [--share 1/2] [--parts 4] [--timeout 60m]
+
+With --share 1/2 only the first, the third, the fifth test and so on, with 2/2
+the others. CI gives each share a machine of its own.
 """
 import argparse
 import os
@@ -23,14 +26,16 @@ TOKEN = re.compile(r"\b[0-9a-f]{64}\b")  # what the process that guards a worker
 ENDED = re.compile(r"--- (PASS|FAIL|SKIP): ([^\s/]+) \(([0-9.]+)s\)$", re.M)  # no "/": subtests belong to their test
 
 
-def run(folder, parts, timeout, go="go", cwd=PACKAGE):
-    """Run every test the package lists; return the exit code."""
+def run(folder, parts, timeout, go="go", cwd=PACKAGE, share=(1, 1)):
+    """Run every test of the share, of all that the package lists; return the exit code."""
     env = {**os.environ, "AJX_PARITY": "1"}
     listed = subprocess.run([go, "test", "-list", "Parity", "-timeout", "5m", "."], cwd=cwd, env=env, stdout=subprocess.PIPE, text=True, errors="replace")
     names = re.findall(r"^(?:Test|Fuzz|Example)\w*$", listed.stdout, re.M)
     if listed.returncode or not names:
         print(f"parity: could not list the tests (exit code {listed.returncode})\n{listed.stdout}")
         return 1
+    package, names = len(names), names[share[0] - 1::share[1]]
+    print(f"share {share[0]} of {share[1]}: {len(names)} of the package's {package} tests")
     started, running = time.monotonic(), []
     for part in range(min(parts, len(names))):
         temporary = Path(folder, f"tmp-{part + 1}")
@@ -104,12 +109,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--parts", type=int, default=4)
     parser.add_argument("--timeout", default="60m", help="go test's limit for each part")
+    parser.add_argument("--share", default="1/1", help="which share of the tests, of how many: 1/2")
     args = parser.parse_args()
     if args.parts < 1:
         parser.error("--parts must be at least 1")
+    share = tuple(int(number) for number in args.share.split("/")) if re.fullmatch(r"[0-9]+/[0-9]+", args.share) else (0, 0)
+    if not 1 <= share[0] <= share[1]:
+        parser.error("--share must be like 1/2, from 1/2 to 2/2")
     temporary = tempfile.TemporaryDirectory(prefix="ajx-parity-parts-", ignore_cleanup_errors=True)
     try:
-        return run(temporary.name, args.parts, args.timeout)
+        return run(temporary.name, args.parts, args.timeout, share=share)
     finally:
         try:
             tidy(temporary)
