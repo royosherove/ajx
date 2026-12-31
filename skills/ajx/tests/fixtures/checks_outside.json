@@ -1,0 +1,43 @@
+{
+  "about": "Which commands of a check lead to a file that ajx does not compare. The project is ROOT/shop, the trial ROOT/shop/ajx with check.sh, checks/deep.sh and the starting files ROOT/shop/ajx/starter. HOME is ROOT/home. 'fixture' names other starting files, 'env' the [env] table, 'script' the text of the script.",
+  "cases": [
+    {"run": "sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"", "outside": true},
+    {"run": "sh \"${AJX_TRIAL_DIR}/../scripts/check.sh\"", "outside": true},
+    {"run": "make -s -f \"$AJX_TRIAL_DIR/../Makefile\" check", "outside": true},
+    {"run": "cd \"$AJX_TRIAL_DIR/..\" && make check", "outside": true},
+    {"run": "cd \"$AJX_TRIAL_DIR\" && sh ../scripts/check.sh", "outside": true},
+    {"run": "cd \"$AJX_TRIAL_DIR/checks\" && sh ../../scripts/check.sh", "outside": true},
+    {"run": "sh \"$(dirname \"$AJX_TRIAL_DIR\")/scripts/check.sh\"", "outside": true},
+    {"run": "sh \"${AJX_TRIAL_DIR%/*}/scripts/check.sh\"", "outside": true},
+    {"run": "sh ROOT/shop/scripts/check.sh", "outside": true},
+    {"run": "sh 'ROOT/shop/my scripts/check.sh'", "outside": true},
+    {"run": "sh ~/checks/check.sh", "outside": true},
+    {"run": "sh \"$HOME/checks/check.sh\"", "outside": true},
+    {"run": "sh $CHECKS/check.sh", "env": {"CHECKS": "ROOT/shop/scripts"}, "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"", "fixture": "ROOT/shop/starter", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "exec sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "exec sh \"$(dirname \"$0\")/../scripts/check.sh\"\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from pathlib import Path\nroot = Path(__file__).resolve().parent.parent\nexec((root / 'scripts/check.py').read_text())\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from pathlib import Path\nroot = Path(__file__).resolve().parents[1]\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "import os\nroot = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "require(path.join(__dirname, '..', 'scripts', 'check.js'))\n", "outside": true},
+
+    {"run": "diff out.txt - < ROOT/shop/scripts/check.sh > diff.txt", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "const load = () => require('../../scripts/check.js') // __dirname\n", "outside": true},
+
+    {"run": "grep -q done out.txt", "outside": false},
+    {"run": "cmp -s out.csv \"$AJX_TRIAL_DIR/expected.csv\"", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "#!/bin/sh\ncd app && npm test && cd ..\n/usr/bin/env python3 -c 'print(1)' > /dev/null # wait...\n", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/checks/deep.sh\"", "script": "cmp out.csv \"$(dirname \"$0\")/../expected.csv\"\n", "outside": false},
+    {"run": "python3 \"$AJX_TRIAL_DIR/checks/deep.sh\"", "script": "from pathlib import Path\nwant = Path(__file__).parent.parent / 'expected.csv'\n", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"", "fixture": "ROOT/shop", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/link.sh\"", "outside": false},
+    {"run": "cd app && npm test && cd .. && sh scripts/check.sh", "outside": false},
+    {"run": "/bin/sh scripts/check.sh > /dev/null 2>/tmp/ajx-no-such-folder/log", "outside": false},
+    {"run": "curl -sf http://127.0.0.1:8080/orders/1 | grep '/orders/'", "outside": false},
+    {"run": "test \"$(git diff --name-only HEAD~1..HEAD | wc -l)\" = 1", "outside": false},
+    {"run": "test -n \"$TOKEN\"", "env": {"CHECKS": "ROOT/shop/scripts"}, "outside": false},
+    {"run": "sh check.sh >> ROOT/shop/scripts/seen.txt 2> \"$AJX_TRIAL_DIR/../errors.txt\"", "outside": false},
+    {"run": "ls ROOT/ws", "outside": false}
+  ]
+}

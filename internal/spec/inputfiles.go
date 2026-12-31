@@ -90,6 +90,7 @@ type InputCheck struct {
 	Record   M            // the record the attempts were made with, nil when there is none
 	Started  bool         // the output folder holds attempts
 	earlier  []string     // those that began before Record was made
+	Outside  []string     // the checks that name a place which is not compared
 	now      M
 	back     bool     // a file that was noted as changed is as recorded again
 	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
@@ -950,6 +951,7 @@ func CheckInputs(sp M) *InputCheck {
 	}
 	if c.Started {
 		c.compareAgentFolders(sp)
+		c.Outside = checksOutside(sp, base, fixture)
 	}
 	paths := []string{}
 	for real := range own {
@@ -1865,6 +1867,90 @@ var (
 	pathInText   = regexp.MustCompile(`(^|[^\w.@%+/-])(/[\w.@%+/-]*)`)
 )
 
+// checksOutside names the checks that lead out of the folders that are compared: by a path in the command, in an [env] value that
+// it uses, or in a file of the trial folder that it names.
+// shortcut: what such a file starts in turn, a variable of the caller's shell and a program of the system are not looked at; name
+// them too when a run records what its commands opened.
+func checksOutside(sp M, base, fixture string) (names []string) {
+	home, workspaces := os.Getenv("HOME")+"/", Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	plain := strings.NewReplacer(`\`, "", `"`, "", "'", "", "${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR", "${HOME}/", home, "$HOME/", home, "~/", home)
+	outside := func(path string) bool {
+		return !inside(path, base) && (fixture == "" || !inside(path, fixture)) && !inside(path, workspaces)
+	}
+	values := []M{util.MapOr(sp["env"])}
+	for _, cell := range util.Maps(sp["cells"]) {
+		values = append(values, util.MapOr(cell["env"]))
+	}
+	for _, check := range util.Maps(sp["verify"]) {
+		seen := map[string]bool{}
+		var leads func(text, dir string) bool // dir is the folder of the script that text is; "" for a command: it starts in the workspace
+		leads = func(text, dir string) bool {
+			text = written.ReplaceAllString(plain.Replace(text), "$1")
+			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
+				at := filepath.Join(base, named[1])
+				if outside(at) {
+					return true
+				} else if isFile(at) && !seen[at] {
+					if seen[at] = true; leads(smallText(at), filepath.Dir(at)) {
+						return true
+					}
+				}
+			}
+			if outside(filepath.Dir(base)) && aboveTrial.MatchString(text) {
+				return true
+			}
+			if to := intoTrial.FindStringSubmatch(text); dir == "" && to != nil {
+				dir = filepath.Join(base, to[1])
+			} else if !knowsPlace.MatchString(text) {
+				dir = ""
+			}
+			text = trialPath.ReplaceAllString(text, "")
+			for _, up := range goesUp.FindAllStringSubmatch(text, -1) {
+				n, _ := strconv.Atoi(up[1])
+				at := dir
+				for range max(n, strings.Count(up[0], ".."), strings.Count(up[0], "parent")-1, strings.Count(up[0], "dirname")-1) {
+					at = filepath.Dir(at)
+				}
+				if dir != "" && outside(at) {
+					return true
+				}
+			}
+			for _, env := range values {
+				for name, value := range env {
+					if key := "$" + name + PyStr(value); strings.Contains(text, name) && !seen[key] {
+						if seen[key] = true; leads(PyStr(value), "") {
+							return true
+						}
+					}
+				}
+			}
+			return slices.ContainsFunc(pathInText.FindAllStringSubmatch(text, -1), func(m []string) bool {
+				at := Resolve(filepath.Clean(m[2]))
+				above := filepath.Dir(at)
+				_, err := os.Stat(at)
+				return outside(at) && at != "/" && (err == nil || filepath.Dir(above) != "/" && isDir(above)) && // else it is no path here
+					!slices.ContainsFunc(systemFolders, func(dir string) bool { return inside(at, dir) && !inside(base, dir) })
+			})
+		}
+		for key, value := range check {
+			if key != "name" && leads(PyStr(value), "") {
+				names = append(names, util.Str(check["name"]))
+				break
+			}
+		}
+	}
+	return names
+}
+
+var (
+	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
+	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
+	aboveTrial    = regexp.MustCompile(`dirname\s+(?:--\s+)?\$AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%`)
+	intoTrial     = regexp.MustCompile(`\b(?:cd|pushd)\s+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)`)
+	knowsPlace    = regexp.MustCompile(`AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta`)
+	goesUp        = regexp.MustCompile(`(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])|\.parent(?:\.parent)+|\.parents\[(\d)\]|dirname(?:\W+(?:\w+\.)*dirname)+`)
+)
+
 // Since is the text for the pages and for `ajx report` and `ajx export`: what
 // changed since the attempts, or that this is not known. "" for nothing.
 func (c *InputCheck) Since() string {
@@ -1888,6 +1974,10 @@ func (c *InputCheck) UnsureLines() (lines []string) {
 	}
 	if len(c.earlier) > 0 {
 		lines = append(lines, "ajx cannot tell from which files these attempts were made: "+InputList(c.earlier)+". They are older than its record of the files here, so something put them there.")
+	}
+	if len(c.Outside) > 0 {
+		lines = append(lines, "Not compared: files outside the trial folder that a check can read (checks: "+InputList(c.Outside)+
+			"). When one of them changed since these runs, the results are not about today's files: use a new output folder.")
 	}
 	return lines
 }
