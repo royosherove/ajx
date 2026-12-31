@@ -298,7 +298,7 @@ func settleThere(t *testing.T, which, dir, away string) string {
 	r := runCLI(t, which, away, runTrial...)
 	said := r.stdout + r.stderr
 	way := regexp.MustCompile("`(ajx status [^`]+)`, do what it says of a-r1,").FindStringSubmatch(said)
-	if r.code != 2 || way == nil || starts(dir) != paid {
+	if r.code != 2 || way == nil || starts(dir) != paid || !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") {
 		t.Fatal(which, r.code, starts(dir), said)
 	}
 	return way[1]
@@ -500,7 +500,10 @@ func TestParityOwnFilesComeBackIntoARenamedProject(t *testing.T) {
 func TestParityAnOlderAttemptFromGitHidesNoNewerOne(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
 		dir := copiesTrial(t)
-		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "into", filepath.Base(dir)) + "/" // it keeps its name
+		if err := os.Mkdir(filepath.Dir(filepath.Clean(away)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		git := func(args ...string) {
 			t.Helper()
 			cmd := exec.Command("git", append([]string{"-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)

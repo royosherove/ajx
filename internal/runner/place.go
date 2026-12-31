@@ -194,6 +194,17 @@ func (r *Run) workspaceMoved() bool {
 	return !exists(workspace)
 }
 
+// wasIn is the run folder in which the first look at the project was taken, when it is not this one: since then a folder was renamed. madeIn: as locate says.
+func wasIn(runDir string, state M, madeIn string) string {
+	if was := util.OrStr(util.S(util.Get(state, "place", "was")), madeIn); was != "" && resolvePath(was) != resolvePath(runDir) {
+		return was
+	}
+	return ""
+}
+
+// placeFile lies beside the copies of the reports of an output folder, and says which folder that was.
+const placeFile = "place.json"
+
 // ownFolder makes sure the run folder is there, so that its place can be told.
 func (r *Run) ownFolder() error {
 	if !r.copied {
@@ -201,7 +212,11 @@ func (r *Run) ownFolder() error {
 			return err
 		}
 		if !ajxsCopy(r.RunDir) { // it can go back to its place
-			r.State["place"] = placeOf(r.RunDir)
+			place := placeOf(r.RunDir)
+			if was := wasIn(r.RunDir, r.State, r.madeIn); was != "" && exists(filepath.Join(r.RunDir, projectFile)) { // the look at the project is still to come
+				place["was"] = was
+			}
+			r.State["place"] = place
 		}
 	}
 	return nil

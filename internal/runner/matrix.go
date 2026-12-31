@@ -1003,7 +1003,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 					made = append(made, run.token)
 				}
 			}
-			update["place"] = placeOf(out)
 			update["run_tokens"] = anyList(slices.DeleteFunc(util.Uniq(made), func(token string) bool { return token == "" }))
 		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
@@ -1063,6 +1062,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
 	reports.Begin()
+	if store := spec.KeptFor(out).Reports(); isDir(store) { // not in the plan: `cp` over that one writes into its copy too
+		_ = util.WriteJSON(filepath.Join(store, placeFile), placeOf(out))
+	}
 	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some

@@ -33,6 +33,7 @@ QUIET = re.compile(
     r"\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)\Z", re.A)
 # Holds the first look until the second one. It outlives a stop, and the next ajx goes on with it.
 FILE = "project-files"
+PLACE = "place.json"   # beside the copies of the reports of an output folder: which folder that was
 COMMAND_STAGES = ("prepare", "execute", "verify", "teardown")   # their commands can change the project
 STOPPED = "it was stopped before it looked again"
 MAX_NAMES = 100
@@ -714,8 +715,7 @@ def _asks_elsewhere(out):
     made = kept_reports.run_tokens(plan)
     for copy, of in kept_reports.elsewhere(out):
         place, name, token = os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), kept_reports.token_of(copy)
-        apart, owed, then = os.path.basename(place) != "reports", owes_in(place, name, Path(copy)), kept_reports._record(f"{place}/matrix-plan.json").get("place")
-        then = then if isinstance(then, dict) else {}
+        apart, owed, then = os.path.basename(place) != "reports", owes_in(place, name, Path(copy)), kept_reports._record(f"{place}/{PLACE}")
         if not token or token not in made and (apart and not owed or not _stood_then(out, place, then)):
             continue
         (here, whole, own), (there, every, theirs) = _holds(out, copy), _holds(of, copy)
@@ -723,18 +723,24 @@ def _asks_elsewhere(out):
             continue   # an ajx works on it, or the first folder has it: that very folder, and none that `ajx put-back` or a clone made there since
         if here == token and (whole or not own or apart) or not owed and here not in ("", token) and not kept_reports.last_time(kept.store(out).at(name)) < kept_reports.last_time(copy):
             continue   # it is here, or was made anew; an older one was put there by git, or by a person
-        waits.setdefault(of, []).append((name, owed, copy))
+        # no `rm`: the first folder stands and can have it back, or with that look ajx still finds the person's own files
+        waits.setdefault(of, []).append((name, owed, "" if owed or not runner._copy_of(then, of) or os.path.exists(f"{copy}/{FILE}") else copy))
     listed = lambda found: inputfiles.listing(sorted({name for name, _, _ in found}, key=os.fsencode))  # noqa: E731
     for of, found in sorted(waits.items(), key=lambda one: os.fsencode(one[0])):
-        now, trial, has, settle, was, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", *_apart_at(of, os.path.realpath(out))
-        if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(out, os.path.relpath(trial, str(plan["output_dir"]))))):
+        now, trial, has, settle, was, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", of, os.path.realpath(out)
+        if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))):
             trial = at
+        inputs = plan.get("task_inputs")
+        parts = [trial, os.path.normpath(os.path.join(os.path.dirname(trial), str(inputs.get("fixture_dir") or "") if isinstance(inputs, dict) else ""))]
+        while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder) and not (
+                all(f"{part}/".startswith(f"{folder}/") for part in parts) and os.path.isdir(os.path.dirname(was))):   # the project's folder, or the first one above that is gone too
+            was, folder = os.path.dirname(was), os.path.dirname(folder)
         left = left_worker.texts(of, None, trial, False)[0]
         if owes := [one for one in found if one[1]]:
             has += f", and the cleanup of {listed(owes)} is not confirmed"
-        drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, owed, copy in found if not owed and not os.path.exists(f"{copy}/{FILE}")), key=os.fsencode)   # with that ajx still finds the person's own files
+        drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy in found if copy), key=os.fsencode)
         if drop and not left:
-            has, settle = f"{has}. When you do not need them, this deletes them for good, and a run pays for new ones: {' and '.join(drop)}", "Else settle it there"
+            has, settle = f"{has}. When you do not need them, this deletes them for good, and a run pays for new ones: {' and '.join(drop)}", "Settle the rest there" if owes else "Else settle it there"
         now.lines = [f"made in `{of}`, and this folder does not have all of it, so nothing is started or handed out here. ajx still has {has}. "
                      f"{settle}: if `{was}` was renamed, moved or deleted since, first move `{folder}` to that path (and what stands there now aside). Then type `ajx status {shlex.quote(of)}`, do what it says of {listed(found)}, and move the folder here again. "
                      f"Or set a new output_dir, where all attempts are paid again. {left}".strip()]
@@ -882,8 +888,10 @@ def looks_again(spec, out, log):
     from . import abandoned, runner   # it imports this module
     owed, made_in = dict(_looks_owed(spec["task"].get("fixture_dir") or "")), {}
     for path in Path(out).glob(f"runs/*/{FILE}"):   # of a folder that was renamed since
-        made, copied = runner._locate(path.parent, kept_reports._record(path.parent / "state.json"), spec)
-        if made and not copied:
+        state = kept_reports._record(path.parent / "state.json")
+        made, copied = runner._locate(path.parent, state, spec)
+        if (made := runner.was_in(path.parent, state, made)) and not copied:   # once for each attempt
+            owed = {one: of for one, of in owed.items() if not state.get("run_token") or kept_reports.token_of(one.parent) != state["run_token"]}
             owed[path], made_in[path] = os.path.realpath(out), made
     for path, of in sorted(owed.items()):
         folder, of, lock = path.parent, Path(of), None
@@ -1015,7 +1023,8 @@ class Watch:
 
     def _was(self):
         """(Where the project of an attempt lay when it was made, the store of its output folder then): since then a folder was renamed. None when none was."""
-        made = getattr(self.run, "made_in", "")
+        from . import runner   # it imports this module
+        made = runner.was_in(self.run.run_dir, self.run.state, getattr(self.run, "made_in", ""))
         if not made or self.run.copied:
             return "", None
         project = os.path.realpath(self.run.spec["task"]["fixture_dir"])

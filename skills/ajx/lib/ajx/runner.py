@@ -1810,6 +1810,13 @@ def _copy_of(place, folder):
     return place.get("ino") != here["ino"] or place.get("dev") != here["dev"] and place.get("run_dir") != here["run_dir"]
 
 
+def was_in(run_dir, state, made):
+    """The run folder in which the first look at the project was taken, "" when it is this one: since then a folder was renamed. made: as _locate says."""
+    place = state.get("place")
+    was = str(place.get("was") or "" if isinstance(place, dict) else "") or made
+    return was if was and os.path.realpath(was) != os.path.realpath(run_dir) else ""
+
+
 def _made_in(run_dir, state, spec=None):
     """The run folder an attempt's state was made in, for a state without a place record (an older ajx); ""
     when it does not say."""
@@ -2236,7 +2243,9 @@ class Run(held_sign_in.Holder):
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             if not _ajxs_copy(self.run_dir):   # it can go back to its place
-                self.state["place"] = _place_of(self.run_dir)
+                was = was_in(self.run_dir, self.state, self.made_in)
+                # the look at the project is still to come
+                self.state["place"] = _place_of(self.run_dir) | ({"was": was} if was and (self.run_dir / project_files.FILE).exists() else {})
         if self.reports:
             self.reports.own(self.run_id)   # before it is written over
         write_record(self.state_path, self.state)
@@ -6391,7 +6400,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     if run._can_start(stages) and not run.done("prepare"):
                         run.token = _rand()
                         made.append(run.token)
-                meta["place"] = _place_of(out)
                 meta["run_tokens"] = [token for token in dict.fromkeys(made) if token]
             meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", {**meta, **made_in})
@@ -6445,6 +6453,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 look()
 
         reports.begin()
+        if os.path.isdir(store := kept_reports.place(out)):   # not in the plan: `cp` over that one writes into its copy too
+            write_json(Path(store) / project_files.PLACE, _place_of(out))
         project_files.settles(out)
         try:
             if parallel == 1:
