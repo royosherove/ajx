@@ -19,7 +19,7 @@ jobs:
     name: Python ${{ matrix.python }} / ${{ matrix.os }}
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -35,9 +35,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Offline regression tests
         env:
-          # Room for one and a half times the longest run (2026-12-26: cut at 30 minutes on a slow
-          # machine, about 34 by estimate), and under the job's 75 minutes: a hang prints its stack.
-          AJX_TEST_LIMIT_SECONDS: '3600'
+          # 90 minutes. A slow Mac needs about 63 (2026-12-31: cut at 60 with some 30 tests to go;
+          # on others 48 to 57, on Linux up to 51). Under the job's 100, so a hang prints its stack.
+          AJX_TEST_LIMIT_SECONDS: '5400'
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: CLI smoke test
         run: |
@@ -125,7 +125,7 @@ jobs:
           echo "AJX_TEST_CONTAINER_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Exercise real container boundaries and lifecycle
         env:
-          AJX_TEST_LIMIT_SECONDS: '3600'  # as in the Python job: under the job's 75 minutes
+          AJX_TEST_LIMIT_SECONDS: '4200'  # 70 minutes: the longest run took 51, and the job ends at 75
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: Exercise root coordinator ownership
         shell: bash
@@ -141,7 +141,7 @@ jobs:
     needs: [test, go, containers, security]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90  # the Intel Mac has needed 64
     strategy:
       fail-fast: false
       matrix:
