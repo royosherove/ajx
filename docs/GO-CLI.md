@@ -20,7 +20,8 @@ The Go CLI adds:
   `inconclusive` and writes `ci-result.json`, `junit.xml` and `ci-summary.md`;
 - `ajx version` and `ajx completion bash|zsh|fish`;
 - `ajx update`, with separate CLI and skill choices and a read-only update check;
-- a trial folder for `ajx ci` and `ajx export` too.
+- a trial folder for `ajx ci` too, and for `ajx export` unless the folder has a
+  `runs` folder.
 
 In both CLIs `validate`, `doctor`, `run`, `report` and `console` also take a trial
 folder: `ajx validate trials/my-cli` reads its `trial.toml`. So does `ajx status`,

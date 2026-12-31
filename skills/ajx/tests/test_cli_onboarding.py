@@ -73,7 +73,7 @@ class OnboardingTest(unittest.TestCase):
                 output, diagnostic = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                     code = cli.main([command, str(trial), *options])
-                return code, re.sub(r"\d\d:\d\d:\d\d\.\d+Z", "", output.getvalue()), diagnostic.getvalue()   # the plan has the time
+                return code, re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z", "", output.getvalue()), diagnostic.getvalue()   # the plan has the time
             for command in (["validate"], ["doctor", "--offline"], ["run", "--dry-run"], ["report"]):
                 with self.subTest(command=command):
                     named = ajx(command[0], folder / "trial.toml", *command[1:])
