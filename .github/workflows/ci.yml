@@ -35,7 +35,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Offline regression tests
         env:
-          # 90 minutes. A slow Mac needs about 63 (2026-12-31: cut at 60 with some 30 tests to go;
+          # 90 minutes. A slow Mac needs about 61 (2026-12-31: cut at 60 with some 30 tests to go;
           # on others 48 to 57, on Linux up to 51). Under the job's 100, so a hang prints its stack.
           AJX_TEST_LIMIT_SECONDS: '5400'
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
