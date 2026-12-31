@@ -625,7 +625,7 @@ func (b *waysBack) build(dir, rel string) bool {
 			b.configured[dir] = true
 			c := configure{rel, append(at, dir)[0], append(source, ".")[0], "./config.status", "", "", nil}
 			for _, root := range []string{b.fixture, filepath.Clean(b.typed)} {
-				if place, err := filepath.Rel(root, c.place); err == nil && inside(c.place, root) { // CONFIG_STATUS=auto/config.status
+				if place, err := filepath.Rel(root, c.place); err == nil && inside(dir, filepath.Join(b.root, place)) && !isFile(filepath.Join(b.root, place, tool.file)) && !isFile(filepath.Join(dir, "Makefile")) { // CONFIG_STATUS=auto/config.status, not a build that was copied to here
 					status, _ := filepath.Rel(c.place, filepath.Join(root, rel, tool.file))
 					c.rel, c.status = place, "./"+status
 				}

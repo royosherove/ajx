@@ -444,7 +444,8 @@ class _WaysBack:
                 self.configured.add(folder)
                 worked, there, status = (*at, os.path.normpath(folder))[0], rel, "./config.status"
                 for root in (self.fixture, self.typed):
-                    if _inside(worked, root):   # CONFIG_STATUS=auto/config.status
+                    top = os.path.normpath(f"{self.root}/{os.path.relpath(worked, root)}")
+                    if _inside(folder, top) and not any(map(os.path.isfile, (f"{top}/{file}", f"{folder}/Makefile"))):   # CONFIG_STATUS=auto/config.status, not a build that was copied to here
                         there, status = os.path.relpath(worked, root), "./" + os.path.relpath(f"{root}/{rel}/{file}", worked)
                 options = f" $({status} --config)" if "--config " in text else ""
                 build = " && make clean && make" if os.path.isfile(f"{self.root}/{there}/Makefile") else ""
