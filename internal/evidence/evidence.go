@@ -708,7 +708,9 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 	return strings.Join(lines, "\n") + "\n"
 }
 
-const verificationHeading = "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)"
+const verificationHeading = spec.VerdictHeading
+
+func init() { spec.AsWritten = WithVerification }
 
 func verificationSection(verify, state M) []string {
 	var lines []string

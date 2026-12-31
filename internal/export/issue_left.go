@@ -69,6 +69,9 @@ var (
 	withSignRe   = whole(`[A-Z][a-z]{3,}[:;,][0-9]{2,4}`)                                                           // Welcome:123
 	oddSignRe    = regexp.MustCompile(`[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\z|^![a-z]{5,}\z`) // silver#river, letmein!
 	signFirstRe  = atStart(`[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\z`)                                          // '!letmein', 'letmein?'
+	// What can hang in front of a word and is no part of it: the n of \n, the p of -pV, the 0A of %0A, the 32m of [32mV.
+	hangsRe      = regexp.MustCompile(`[^A-Za-z0-9 \t\n](?:[A-Za-z]|[A-Za-z0-9]*[0-9][A-Za-z0-9]*)\z`)
+	newWordRe    = atStart(`[a-z][A-Z]`) // 'V' and then 'Error: refused', with no line end between
 	leftFenceRe  = regexp.MustCompile("^`{3,}")
 	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
 	nameLikeRe   = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
@@ -338,7 +341,7 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 			}
 			var lines []any
 			for _, m := range regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(word), " ", "[ \t\n]+")).FindAllStringIndex(line[body:], -1) {
-				if n := int64(1 + strings.Count(text[:body+m[0]], "\n")); !letterAt(line, body+m[0]-1) && !letterAt(line, body+m[1]) && !slices.Contains(lines, any(n)) {
+				if n := int64(1 + strings.Count(text[:body+m[0]], "\n")); standsThere(line, body+m[0], body+m[1]) && !slices.Contains(lines, any(n)) {
 					lines = append(lines, n)
 				}
 			}
@@ -380,6 +383,17 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 	return found
 }
 
+// standsThere: a hidden word is whole there and no piece of another one, as art
+// in start and postgres in postgresql are: no letter goes on behind it but a new
+// word's capital, and what touches it in front is no word, or it is too long to
+// stand in one by chance.
+func standsThere(text string, start, end int) bool {
+	if letterAt(text, end) && !newWordRe.MatchString(text[end-1:]) {
+		return false
+	}
+	return utf8.RuneCountInString(text[start:end]) >= 8 || !letterAt(text, start-1) || hangsRe.MatchString(text[backward(text, start, 9):start])
+}
+
 func letterAt(text string, at int) bool {
 	return oneOf(text, at, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 }
@@ -395,6 +409,54 @@ func leftItems(text string, hidden []string) []any {
 		items = append(items, item)
 	}
 	return items
+}
+
+var hexRowRe = regexp.MustCompile(`[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}`) // 8 pairs or more: no MAC address, no time
+
+// rowGoesOnRe is a row that is half hidden, or the short last one.
+var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$`)
+
+// rowsLeft are the rows of hex pairs, as of a key that a tool printed: lines,
+// word (the first signs) and key. Rows below each other are one.
+func rowsLeft(text string) []any {
+	items := []any{}
+	last := -1
+	for i, line := range strings.Split(text, "\n") {
+		row := hexRowRe.FindString(line)
+		if row == "" && (last != i || !rowGoesOnRe.MatchString(line)) {
+			continue
+		}
+		if last != i {
+			items = append(items, M{"lines": []any{}, "word": row[:23] + "...", "key": true})
+		}
+		item := items[len(items)-1].(M)
+		item["lines"], last = append(util.List(item["lines"]), int64(i+1)), i+1
+		if row == "" && !strings.Contains(line, secretMarker) { // below the short one comes no other: 10:00:01 can end each line of a log
+			last = -1
+		}
+	}
+	return items
+}
+
+// lineRange is "lines 5 to 9: ".
+func lineRange(item M) string {
+	lines := util.List(item["lines"])
+	if len(lines) > 1 {
+		return fmt.Sprintf("lines %d to %d: ", lines[0], lines[len(lines)-1])
+	}
+	return fmt.Sprintf("line %d: ", lines[0])
+}
+
+// splitLeft parts the words from the rows of hex.
+func splitLeft(left []any) (words, keys []any) {
+	for _, item := range left {
+		if item.(M)["key"] != nil {
+			keys = append(keys, item)
+		} else {
+			words = append(words, item)
+		}
+	}
+	return words, keys
 }
 
 func leftLine(item M, most int) string {
@@ -420,6 +482,18 @@ func shortWord(item M) string {
 // LeftLines is the list for the terminal; left is could_be_secret of
 // AskIssue's summary.
 func LeftLines(left []any, name string) string {
+	left, keys := splitLeft(left)
+	if len(keys) > 0 {
+		var lines []string
+		if len(left) > 0 {
+			lines = append(lines, LeftLines(left, name))
+		}
+		lines = append(lines, "In "+name+", each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:")
+		for _, item := range keys {
+			lines = append(lines, "  "+lineRange(item.(M))+item.(M)["word"].(string))
+		}
+		return strings.Join(lines, "\n")
+	}
 	if len(left) == 0 {
 		return "AJX names no word in " + name + ". That proves nothing."
 	}

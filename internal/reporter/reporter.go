@@ -568,6 +568,11 @@ func WriteErrata(runDir string, errata []M) error {
 		return err
 	}
 	if i := strings.Index(text, ErrataStart); i >= 0 {
+		if why := spec.WhyKept(path, util.ReadMap(filepath.Join(runDir, "state.json"))["pages"]); why != "" { // words can stand in that block or below it
+			if err := util.KeepPage(path, why); err != nil {
+				return err
+			}
+		}
 		text = pyfmt.RStrip(text[:i]) + "\n"
 	}
 	if len(errata) > 0 {
@@ -658,7 +663,8 @@ func NormalizeMeasured(asks []M) {
 
 // Extract runs the asks extraction: M{proc, asks}. A failed call leaves a
 // "failed: ..." register so an earlier register cannot be mistaken as current.
-func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
+// wrote is told once the prompt is written, before the call.
+func Extract(goCtx context.Context, sp M, runDir string, wrote ...func() error) (M, error) {
 	journey, err := readText(filepath.Join(runDir, "journey.md"))
 	if err != nil {
 		return nil, err
@@ -690,8 +696,13 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := util.WriteFile(filepath.Join(runDir, "extract.prompt.md"), []byte(prompt), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(runDir, "extract.prompt.md"), prompt, util.ReadMap(filepath.Join(runDir, "state.json"))["pages"]); err != nil {
 		return nil, err
+	}
+	for _, tell := range wrote {
+		if err := tell(); err != nil {
+			return nil, err
+		}
 	}
 	if err := WriteAsksStub(runDir, "in progress", nil); err != nil {
 		return nil, err

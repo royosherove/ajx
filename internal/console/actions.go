@@ -308,7 +308,7 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 	if mode == "same-folder" {
 		out := outputDir(trial, sp)
 		view := outputView(sp, out, runViews(sp, out, 0))
-		if view["blocker_kind"] == "changed" {
+		if view["blocker_kind"] == "changed" || view["blocker_kind"] == "question" {
 			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
 		reps, _ := againRuns(sp, out, mode, nil)
@@ -367,9 +367,11 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
 		// What can start only since the stop was not named to the person: it stays left. The others go on as they are.
 		untold := func(id string) bool { return o.told != nil && !util.Contains(o.told, id) }
-		if slices.ContainsFunc(named, untold) {
+		later, owed := laterRuns(sp, out, reps) // planned from now on, and not asked for
+		later = append(later, owed...)
+		if len(later) > 0 || slices.ContainsFunc(named, untold) {
 			left := named
-			only = slices.DeleteFunc(plannedIDs(withReps(sp, reps)), func(id string) bool { return util.Contains(left, id) && untold(id) })
+			only = slices.DeleteFunc(plannedIDs(withReps(sp, reps)), func(id string) bool { return util.Contains(later, id) || util.Contains(left, id) && untold(id) })
 			named = slices.DeleteFunc(slices.Clone(named), untold)
 		}
 	}
@@ -464,7 +466,7 @@ func unplaced(out, run, what string) M {
 func askLeft(out string, rids []string, sure any) error {
 	var asked, workers []string
 	for _, rid := range rids {
-		state := readMap(filepath.Join(out, "runs", rid, "state.json"))
+		state := readMap(runner.StateOf(out, rid))
 		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
 			asked = append(asked, rid)
 			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
@@ -565,9 +567,9 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 	}
 	out := outputDir(trial, sp)
 	var named, unnamed, failed, ids []string
-	for _, rid := range runDirs(out) {
+	for _, rid := range runDirs(out, sp) {
 		d := filepath.Join(out, "runs", rid)
-		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
+		left := runner.AbandonedAttempt(d, readMap(runner.StateOf(out, rid)))
 		if !left.MayRun() {
 			continue
 		}
@@ -650,7 +652,7 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch, sure
 		return nil, Errorf("run %s not found", pyRepr(runID))
 	}
 	d := filepath.Join(out, "runs", rid)
-	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() && left.Older == "" { // it would end the worker
+	if left := runner.AbandonedAttempt(d, readMap(runner.StateOf(out, rid))); left.MayRun() && left.Older == "" { // it would end the worker
 		if err := askLeft(out, []string{rid}, sure); err != nil {
 			return nil, err
 		}

@@ -112,6 +112,12 @@ your own folder" in `skills/ajx/references/artifacts.md`.
 
 ## Handling output
 
+The agent keeps a log of its own outside of AJX, for example Claude Code in
+`~/.claude/projects` and Codex in `~/.codex/sessions`. It holds what the agent read and
+printed, and AJX does not clean it. To take a secret out of reports, take it out of every
+file that has it, and out of that log. "To take a secret out" in
+`skills/ajx/references/artifacts.md` has the command that names them.
+
 Reports, raw event streams, identity output, archived workspaces, and session
 transcripts may contain sensitive information. AJX redacts selected credential
 values and keeps nothing of the agent's home and configuration folder but the

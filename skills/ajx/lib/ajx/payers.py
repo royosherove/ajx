@@ -67,6 +67,18 @@ def _is_on(value):
     return (value or "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def shell_payer(auth):
+    """The variable of the shell with which an agent whose sign-in names none pays, "" for none or for a sign-in that names one."""
+    orders = PAYERS.get(agent_of(auth), ())
+    env = auth.env() if auth.plugin_name == "inherit" and orders else {}
+    for name in "|".join(orders[0]).split("|") if auth.plugin_name == "inherit" and orders else ():
+        if name == "login" or str(env.get(name) or "").strip():   # ajx cannot see whether a login is saved
+            return ""
+        if name not in env and _is_on(os.environ.get(name)) and not env_name_matches(name, auth.unset()):
+            return name
+    return ""
+
+
 def ask_aws(argv, env):
     """argv for a question to aws about Claude Code on Bedrock: its SDK takes AWS_PROFILE before the keys beside it, aws only a
     --profile."""
@@ -271,6 +283,39 @@ def kept(auth, names):
     """Those of names that the shell has and the sign-in keeps from the agent."""
     unset = auth.unset() if auth and names else ()
     return [name for name in names if _is_on(os.environ.get(name)) and not env_name_matches(name, unset)]
+
+
+def _type_keeps(auth):
+    """What the sign-in type itself has in unset(), beside what the trial wrote. A plugin's own Auth may have none."""
+    names = getattr(auth, "kept_from_agent", ())
+    return names if isinstance(names, (tuple, list)) else ()
+
+
+def for_commands(auth, unset):
+    """unset, what the agent does not get, for a setup, check or cleanup command: that one gets what the sign-in type keeps from the
+    agent alone. What the trial itself wrote under unset stays away from both."""
+    keeps, conf = _type_keeps(auth), getattr(auth, "conf", None)   # a plugin's own Auth may keep none
+    own = (conf.get("unset") if isinstance(conf, dict) else None) or ()
+    return [name for name in unset if name not in keeps or name in own]
+
+
+def commands_unset(ctx):
+    """The caller's variables that no setup, check or cleanup command gets. ctx["unset_env"] is for the agent."""
+    unset = ctx.get("unset_env") or ()
+    return list(unset) if older_commands(ctx.get("state")) else for_commands(ctx.get("auth"), unset)
+
+
+def older_commands(state):
+    """An older ajx began this attempt, and its commands had no key that the type keeps from the agent. It goes on so: what the setup made without
+    the key is not for the cleanup to look for in the account of a key that nobody has a mark of."""
+    marks = state.get("shell_values") if isinstance(state, dict) else None
+    return isinstance(state, dict) and bool(state.get("paths")) and (marks.get("type_names") if isinstance(marks, dict) else None) is not True
+
+
+def for_commands_alone(auth, env, withheld):
+    """The variables of the shell that the commands get and the agent does not. env: what the trial gives both."""
+    unset, kept = for_commands(auth, auth.unset()), {name for name in _type_keeps(auth) if env_name_matches(name, auth.unset())}   # a plugin's own can let one through
+    return [name for name in sorted({*kept, *withheld}) if name not in env and _is_on(os.environ.get(name)) and not env_name_matches(name, unset)]
 
 
 def not_used(names):

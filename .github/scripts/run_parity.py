@@ -7,7 +7,7 @@ Fails when a part failed, or when a listed test did not say how it ended.
 A temporary folder that cannot be removed, and a process of the tests that
 still runs, are printed: they do not change the result.
 
-    python3 -I .github/scripts/run_parity.py [--parts 4] [--timeout 25m]
+    python3 -I .github/scripts/run_parity.py [--parts 4] [--timeout 60m]
 """
 import argparse
 import os
@@ -103,7 +103,7 @@ def tidy(temporary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--parts", type=int, default=4)
-    parser.add_argument("--timeout", default="25m", help="go test's limit for each part")
+    parser.add_argument("--timeout", default="60m", help="go test's limit for each part")
     args = parser.parse_args()
     if args.parts < 1:
         parser.error("--parts must be at least 1")

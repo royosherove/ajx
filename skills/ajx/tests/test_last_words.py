@@ -10,7 +10,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import console, evidence, export, plugins, render, report_ui, reporter, runner  # noqa: E402
+from ajx import console, evidence, export, given, plugins, render, report_ui, reporter, runner  # noqa: E402
 from ajx.base import text_event  # noqa: E402
 from ajx.builtin.generic import Declarative  # noqa: E402
 
@@ -103,7 +103,7 @@ class LastWordsTest(unittest.TestCase):
     def test_the_report_shows_the_end_and_links_to_the_whole(self):
         run = {}
         render.declare(run, self.dir, {"final_text": LONG})
-        self.assertEqual(run, {"task_outcome_declared": LONG})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": LONG, "final_message_sha256": 0})
         self.assertIn(END, report_ui.declared_outcome(run))
         text = LONG * 3
         render.declare(run, self.dir, {"final_text": text, "final_text_lines_before": 7})
@@ -113,11 +113,11 @@ class LastWordsTest(unittest.TestCase):
         self.assertIn("printed 7 lines before this text", page)
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), text + "\n")
         render.declare(run, self.dir, {"final_text": "Done."})   # a later one replaces the old text
-        self.assertEqual(run, {"task_outcome_declared": "Done."})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": "Done.", "final_message_sha256": 0})
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "Done.\n")
         render.declare(run, self.dir, {"final_text": text})
         render.declare(run, self.dir, {"final_text": ""})
-        self.assertEqual(run, {"task_outcome_declared": None})
+        self.assertEqual({**run, "final_message_sha256": 0}, {"task_outcome_declared": None, "final_message_sha256": 0})
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "")
         run = {"task_outcome_declared": "Done."}
         render.declare(run, self.dir, {"events": []})   # the telemetry is gone: the record stays
@@ -151,9 +151,10 @@ class LastWordsTest(unittest.TestCase):
         self.assertTrue(text.startswith("- Step 0") and text.endswith(END) and "[\u2026]" in text)
         self.assertEqual(len(text), 400)
         self.assertEqual(console._ends("short", 400), "short")
-        (self.dir / "telemetry.execute.json").write_text(json.dumps({"events": [], "final_text": LONG}), encoding="utf-8")
-        failed = console._execution_uncached(None, self.dir, {"execute": {"exit_code": 1}})
-        self.assertTrue(failed["error"].endswith(END) and len(failed["error"]) == 300, failed["error"])
+        spec = {"path": str(self.dir / "trial.toml"), "trial": {"output_dir": str(self.dir)}}
+        error = given.worker_error(given.Outside(spec, print, self.dir), None, {"final_text": LONG})
+        self.assertTrue(error.endswith(END) and len(error) == 300, error)
+        self.assertEqual(console._execution_uncached(None, self.dir, {"execute": {"exit_code": 1, "error_text": error}})["error"], error)
 
 
 if __name__ == "__main__":

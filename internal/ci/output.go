@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
@@ -13,32 +12,20 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-type notFreshError struct {
-	out  string
-	back []string // these attempts came back just now
-	owed []string // what they have to clean up
-}
+type notFreshError struct{ out string }
 
 func (e *notFreshError) Error() string {
-	if len(e.back) > 0 {
-		first := "Pass"
-		if len(e.owed) > 0 {
-			first = "First: " + strings.Join(e.owed, " ") + " Then pass"
-		}
-		return fmt.Sprintf("an ajx was killed in %s, and the reports of %s were deleted since. ajx put them back; nothing was started. %s a fresh --output or empty the folder again for a new evaluation, "+
-			"or pass --allow-reuse to resume them", e.out, spec.InputList(e.back), first)
-	}
 	return fmt.Sprintf("%s already holds attempts; pass a fresh --output for a new evaluation, or --allow-reuse to resume them", e.out)
 }
 
 // A run directory remains an attempt even when its state file has been lost.
 // Read failures must not be mistaken for an empty output folder.
-func hasAttempts(out string) (bool, error) {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
+func hasAttempts(out string, sp util.M) (bool, error) {
+	ids, err := spec.AttemptsIn(out, sp)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return len(entries) > 0, err
+	return len(ids) > 0, err
 }
 
 // claimOutput holds the runner's lock until Session.Run returns, including
@@ -71,13 +58,16 @@ func (s *Session) claimOutput(out string) error {
 	s.lock = lock
 	s.paths.out = out
 	s.mu.Unlock()
-	back, owed := runner.ReportsAreBack(spec.Resolve(s.o.Trial), out, !s.o.AllowReuse, func(line string) { s.o.Say("ci: " + line) }) // before anybody asks whether the folder is fresh, and what changed
-	attempts, err := hasAttempts(out)
+	attempts, err := hasAttempts(out, s.sp)
 	if err != nil {
 		return err
 	}
 	if attempts && !s.o.AllowReuse {
-		return &notFreshError{out, back, owed}
+		return &notFreshError{out}
+	} else if s.o.AllowReuse { // else new attempts are ordered
+		if err := runner.Question(out, true); err != nil {
+			return err
+		}
 	}
 	if found := s.foreignFiles(out); len(found) > 0 {
 		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})
@@ -102,7 +92,7 @@ func (s *Session) foreignFiles(out string) []string {
 		path string
 		own  func([]byte) bool
 	}{{s.paths.result, ownResult}, {s.paths.junit, ownJUnit}, {filepath.Join(out, SummaryFile), ownSummary},
-		{filepath.Join(out, "ci-doctor.txt"), ownDoctor}} {
+		{filepath.Join(out, DoctorFile), ownDoctor}} {
 		if st, err := os.Lstat(f.path); err == nil && st.IsDir() {
 			continue
 		}
@@ -168,7 +158,7 @@ func (s *Session) checkArtifactPaths() error {
 	seen := map[string]string{}
 	for _, item := range []struct{ name, path string }{
 		{"result", s.paths.result}, {"junit", s.paths.junit},
-		{"doctor", filepath.Join(s.paths.out, "ci-doctor.txt")},
+		{"doctor", filepath.Join(s.paths.out, DoctorFile)},
 		{"summary", filepath.Join(s.paths.out, SummaryFile)},
 		{"matrix report", filepath.Join(s.paths.out, "index.html")},
 		{"matrix report", filepath.Join(s.paths.out, "matrix.md")},

@@ -8,7 +8,7 @@ import shlex
 import stat
 import statistics
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,11 +17,11 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui, spec as specmod
+from . import __version__, envcheck, evidence, given, inputfiles, kept_reports, known_values, mdlite, older, plugins, report_ui, spec as specmod
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+from .util import (SKILL_ROOT, now, own_folder, own_output, read_json, sha256_bytes, sha256_file, skill_fingerprint, edited_page, keep_page, marked, page_marked, write_json,
                    write_page, write_text)
 
 page = report_ui.page
@@ -168,7 +168,9 @@ def declare(run, run_dir, tel):
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    write_text(Path(run_dir) / FINAL_MESSAGE_FILE, whole + "\n" if whole else "")
+    text = whole + "\n" if whole else ""
+    kept_reports.write_plain(Path(run_dir) / FINAL_MESSAGE_FILE, text, None)
+    run["final_message_sha256"] = sha256_bytes(text.encode())
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}
@@ -780,6 +782,39 @@ def refresh_outcome(run_dir):
                            f"rendered again: {exc}") from exc
 
 
+def as_on_disk(run_dir, changed):
+    """Which pages of a run are not as ajx wrote them, and what they do not say for that reason: an export copies them all as they are. "": none.
+    With another verdict on them than the checks have now they cannot be handed on: that is a RefreshError."""
+    names = [name for name in ("report.html", "pretty-journey.html", "asks.md")
+             if edited_page(run_dir / name)[0] or not page_marked(run_dir / name)]
+    if not names:
+        return ""
+    why = f"{', '.join(names)}: changed after ajx wrote it, or written by an older ajx"
+    said = f"{why}. So the pages were copied as they are in {run_dir}, and not made anew"
+    records = []
+    for name in ("run.json", "verify.json", "state.json"):
+        try:
+            found = read_json(run_dir / name, {})
+        except (OSError, ValueError):
+            found = {}   # a file that cannot be read is named by its own reader
+        records.append(found if isinstance(found, dict) else {})
+    run = records[0]
+    if (run.get("changed_since_this_run") or "") != changed:
+        said += ". They do not say what changed in the trial since"
+    shown, other = run.get("task_outcome_verified"), False
+    if not all(os.path.lexists(run_dir / name) for name in ("report.html", "pretty-journey.html", "asks.md")):
+        return said   # a page that is missing is named by the export itself
+    with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
+        other = _refresh_verdict(*records)
+    if run.get("task_outcome_verified") not in (None, shown):
+        verdict = f"an older verdict ({shown})" if shown is not None else "a verdict that is not on record in run.json"
+        again = specmod.name_output_of(run_dir.parent.parent, f"`ajx run <trial> --runs {run_dir.name} --stages render --no-synthesis`")
+        raise RefreshError(f"the pages in {run_dir} show {verdict}, and the checks say {run.get('task_outcome_verified')} now. Nothing was written. ajx did "
+                           f"not make them anew by itself, for they are not as it wrote them ({why}), and what you took out could be in them again. {again} makes "
+                           "those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export")
+    return said + (". The checks have other results now than these pages can show" if other else "")
+
+
 class RefreshError(Exception):
     """The pages of a run still show another verdict than its checks."""
 
@@ -826,11 +861,16 @@ def run_report(run_dir, changed_since=""):
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
-    digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
-    fresh = evidence.with_verification(digest, verify, state)
+    digest = digest_path.read_bytes().decode("utf-8") if digest_path.exists() else ""   # with the line ends that an editor gave it
+    fresh, pages = evidence.with_verification(digest, verify, state), state.get("pages") or {}
     if fresh != digest and not run.get("example"):
         digest = fresh
+        if not kept_reports.verdict_known(digest_path, pages.get("digest.md") or []):   # words elsewhere in it stay where they are
+            keep_page(digest_path, kept_reports.why_kept(str(digest_path), pages) or "was changed after ajx wrote it")
         write_text(digest_path, digest)
+    if checks := kept_reports.page_sums(digest_path)[2:]:
+        if not run.get("example") and kept_reports.verdict_known(digest_path, pages.get("digest.md") or []):
+            run["digest_checks"] = checks[0]
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}
@@ -967,12 +1007,19 @@ def _json_map(data):
 
 
 def _own_index(data):
-    return (data.startswith(b'<!doctype html>\n<html lang="en">')
-            and b'<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>' in data)
+    """A person can have changed this and the next one anywhere, and an editor or a formatter their line ends and blanks. ajx's mark tells
+    (util.mark_page); a page of an older ajx has none, and is known by its own words."""
+    return marked(data) or b'<aclass="brand"href="index.html">AJX<small>AgentJourneyExperience</small></a>' in b"".join(data.split())
 
 
 def _own_matrix_md(data):
-    return data.startswith(b"# AJX matrix: ") and b"\n\nTask prompt sha256 `" in data
+    text = b"".join(data.split())
+    return marked(data) or bool(re.search("Taskpromptsha256`[0-9a-f]{16}…`;[0-9]+run\\(s\\)across".encode(), text)) and b"|Run|Harness|" in text
+
+
+def _foreign_page(path, own):
+    """As _foreign, but a link to such a page is not foreign. write_page moves the link itself aside, and writes nothing through it."""
+    return _foreign(path.resolve() if path.is_file() else path, own)
 
 
 def _own_matrix_json(data):
@@ -1025,15 +1072,15 @@ def _foreign_reports(out):
 
 
 def _foreign_pages(out):
-    return [out / name for name, own in (("index.html", _own_index), ("matrix.md", _own_matrix_md),
-                                         ("matrix.json", _own_matrix_json))
-            if _foreign(out / name, own)]
+    return [out / name for name, own, foreign in (("index.html", _own_index, _foreign_page), ("matrix.md", _own_matrix_md, _foreign_page),
+                                                  ("matrix.json", _own_matrix_json, _foreign))
+            if foreign(out / name, own)]
 
 
 def foreign_files(out, prompt_sha):
     """The files in out that a run would replace and ajx did not write. The saved copy of the task prompt has no
-    mark of its own: it is ajx's when the plan beside it records its hash; a file equal to the prompt loses
-    nothing either. A folder under that name has its own refusal."""
+    mark of its own: it is ajx's when the plan beside it records one, also when it was changed since: the run keeps that
+    version; a file equal to the prompt loses nothing either. A folder under that name has its own refusal."""
     found, plan, saved = _foreign_reports(out), out / "matrix-plan.json", None
     if _foreign(plan, _own_plan):
         found.append(plan)
@@ -1042,7 +1089,7 @@ def foreign_files(out, prompt_sha):
     if _foreign(out / inputfiles.INPUTS_FILE, lambda data: inputfiles.own_record(_json_map(data))):
         found.append(out / inputfiles.INPUTS_FILE)
     prompt = out / "task-prompt.md"
-    if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: sha256_bytes(data) in (saved, prompt_sha)):
+    if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: bool(saved) or sha256_bytes(data) == prompt_sha):
         found.append(prompt)
     return found
 
@@ -1095,15 +1142,16 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     if found:
         raise ForeignFileError(found)
     runs_dir = out / "runs"
-    for d in runs_dir.iterdir() if runs_dir.exists() else []:
+    attempts = specmod.attempts_in(out, spec) if runs_dir.exists() else []
+    for d in attempts:
         if (d / "state.json").exists():
             try:
                 refresh_outcome(d)
             except RefreshError as exc:
                 log(f"{d.name}: {exc}")
     rows = []
-    for d in sorted(runs_dir.iterdir(), key=_run_sort_key) if runs_dir.exists() else []:
-        if d.is_dir() and (d / "state.json").exists():
+    for d in sorted(attempts, key=_run_sort_key):
+        if (d / "state.json").exists():
             with naming_run(d):
                 rows.append(_cell_row(d))
     plan = read_json(out / "matrix-plan.json", {})
@@ -1140,6 +1188,10 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
+    agents = [r["harness"] for r in rows]
+    if any(given.version_in_part(r["harness_version"]) and agents.count(r["harness"]) > 1 for r in rows):
+        consistency["harness_versions_note"] = ("For some run only a part of the harness version is on record, as ajx holds back what could be a key or password. "
+                                                "ajx cannot tell whether runs with the same number, or one without a number, had the same version.")
     sharing = {c["id"] for c in spec.get("cells") or [] if specmod.shares_home(spec, c)}
     if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
         consistency["shared_home"] = specmod.SHARED_HOME_RESULT
@@ -1155,6 +1207,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     found = _foreign_pages(out)
     if found:
         raise ForeignFileError(found)
+    if note := own_output(out):   # `ajx report` before the first run makes the folder
+        log(note)
     write_json(out / "matrix.json", matrix)
 
     md = [f"# AJX matrix: {spec['trial']['product']} / {spec['trial']['id']}", "",

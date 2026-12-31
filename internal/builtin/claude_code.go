@@ -560,6 +560,10 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 	hr := out["harness_reported"].(M)
 	var limitations []any
 	streamToolIDs := map[string]bool{}
+	var printed *inStream
+	if util.StreamChanged(rawPath(ctx.RunDir, stage), ctx.State) {
+		printed = &inStream{blocks: map[string][]M{}}
+	}
 	var results []M
 	for _, r := range s.records(rawPath(ctx.RunDir, stage)) {
 		ev := r.evMap()
@@ -609,6 +613,7 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 					"visibility does not prove activation or access to this trial", stage))
 			}
 		}
+		printed.add(s, ev)
 		if ev["type"] == "assistant" && !util.Truthy(ev["parent_tool_use_id"]) {
 			for _, block := range util.List(util.Or(util.MapOr(ev["message"])["content"], []any{})) {
 				if b, ok := block.(M); ok && b["type"] == "tool_use" {
@@ -700,6 +705,9 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 				if !ok {
 					continue
 				}
+				if block = printed.now(s, mid, block); block == nil {
+					continue
+				}
 				switch block["type"] {
 				case "tool_use":
 					call := s.toolEvent(block["id"], block["name"], block["input"], ts, msg["id"])
@@ -722,7 +730,7 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 					continue
 				}
 				call := pending[idKey(block["tool_use_id"])]
-				if call == nil {
+				if block = printed.now(s, nil, block); call == nil || block == nil {
 					continue
 				}
 				var res any = block["content"]
@@ -744,6 +752,10 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 				call["output"] = s.excerpt(res, 1500)
 			}
 		}
+	}
+	if printed != nil && printed.leftOut > 0 {
+		out["left_out"] = printed.leftOut
+		limitations = append(limitations, fmt.Sprintf("%s: execute.raw.jsonl%s; %d texts that only the agent's own log has were left out", stage, util.WasChanged, printed.leftOut))
 	}
 	out["events"] = events
 	out["message_ids"] = anyList(order)
@@ -794,6 +806,52 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 		}
 	}
 	return finish(), nil
+}
+
+// inStream is what the recorded output has now, when it is not as ajx left it: a person can have taken a secret out of it, and the
+// transcript in the agent's own folder still has it. So of a text only what stands here counts.
+type inStream struct {
+	blocks  map[string][]M
+	leftOut int64
+}
+
+func blockKey(s *scope, message any, block M) string {
+	switch block["type"] {
+	case "text":
+		return "text of " + s.pyStr(message)
+	case "tool_use":
+		return "call " + idKey(block["id"])
+	case "tool_result":
+		return "result " + idKey(block["tool_use_id"])
+	}
+	return ""
+}
+
+func (p *inStream) add(s *scope, ev M) {
+	msg := util.MapOr(ev["message"])
+	for _, one := range util.List(msg["content"]) {
+		if key := blockKey(s, msg["id"], util.MapOr(one)); p != nil && key != "" {
+			p.blocks[key] = append(p.blocks[key], util.MapOr(one))
+		}
+	}
+}
+
+// now is this block of the transcript as it stands in the recorded output; nil when it is not there.
+func (p *inStream) now(s *scope, message any, block M) (is M) {
+	key := blockKey(s, message, block)
+	if p == nil || key == "" {
+		return block
+	}
+	if left := p.blocks[key]; len(left) > 0 {
+		is, p.blocks[key] = left[0], left[1:]
+	}
+	for _, part := range []string{"text", "name", "input", "content"} {
+		if s.dumps(is[part], true) != s.dumps(block[part], true) {
+			p.leftOut++
+			break
+		}
+	}
+	return is
 }
 
 func sameSet(a, b map[string]bool) bool {

@@ -105,6 +105,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 		log(gone + ". " + reuse)
 		return nil
 	}
+	marks := Beside(sp, log)
 	known := map[string][2]string{} // environment -> version, so that equal cells ask once
 	ask := func(cell M, again bool) ([2]string, error) {
 		auth, err := spec.AuthFor(sp, cell, "")
@@ -146,6 +147,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			if raw || strings.Contains(today, util.Redacted) && !strings.Contains(then, util.Redacted) {
 				then, after = util.Redacted, util.Redacted
 			}
+			shown := PyRepr(marks.versionKept(today, asked[1], was.Before, false))
 			gives := !strings.HasPrefix(today, noVersion)
 			// A command that gave the version here then and gives none now: a product that the setup installs never gave one here.
 			unfit[id] = old && (today != was.Before || !gives) || !gives && was.Outside == was.Before
@@ -165,11 +167,11 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			case today == was.Before:
 				doubt("it was "+PyRepr(after)+" after the worker, and is "+PyRepr(then)+" again", id)
 			case was.Outside == "":
-				doubt("it was "+PyRepr(then)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
+				doubt("it was "+PyRepr(then)+" then, product_version_cmd prints "+shown+" now, and what was recorded is not enough to compare them (an older ajx)", id)
 			case folder.versions[today] || slices.ContainsFunc(slices.Collect(maps.Keys(folder.versions)), func(v string) bool { same, _ := sameVersion(sp, v, asked[1]); return same }):
-				doubt("it was "+PyRepr(then)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
+				doubt("it was "+PyRepr(then)+" then and is "+shown+" now, and attempts in this folder met both: the trial itself may install them", id)
 			case len(folder.cutVersions) > 0 || was.After != was.Before:
-				doubt("it was "+PyRepr(then)+" then and is "+PyRepr(today)+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
+				doubt("it was "+PyRepr(then)+" then and is "+shown+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
 			default:
 				second, err := ask(cell, true)
 				if err != nil {
@@ -178,7 +180,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 				if second[0] != today {
 					doubt("product_version_cmd prints something new each time", id)
 				} else {
-					changed = append(changed, id+": "+PyRepr(was.Before)+" -> "+PyRepr(today))
+					changed = append(changed, id+": "+PyRepr(util.Hide(was.Before))+" -> "+shown)
 				}
 			}
 		}
@@ -226,12 +228,13 @@ type met struct {
 	images   map[string]bool // "name\x00id", in which workers ran
 	// the attempts that were cut or failed before ajx asked for them
 	cutVersions, cutImages map[string]bool
+	given                  []any // marksToKeep
 }
 
 func metIn(sp M) met {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	saved := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["met"])
-	m := met{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	m := met{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, marksToKeep(sp, out)}
 	for _, v := range util.Strings(saved["versions"]) {
 		m.versions[v] = true
 	}
@@ -280,7 +283,7 @@ func (m met) record() M {
 		name, id, _ := strings.Cut(pair, "\x00")
 		images = append(images, []any{name, id})
 	}
-	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages)}
+	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages), "given": m.given}
 }
 
 // tellOnce: the version command is asked once for each cell.
@@ -324,7 +327,7 @@ func versionOutside(ctx context.Context, sp, cell M) (shown, line string, err er
 		if pctx, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp); err != nil {
 			return "", "", nil
 		}
-		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: docker.Guarded(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)), Raw: true})
+		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: docker.Guarded(managed.ChildEnv(pctx.CheckEnv, pctx.CommandsUnset())), Raw: true})
 	} else {
 		pctx.Go, pctx.Raw, pctx.DockerGuard = ctx, true, docker.Guard
 		res = plugin.ContextShell(cmd, pctx, 60, "host")

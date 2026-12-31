@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -29,9 +30,9 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
-	beforeKey     = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|;).*`)                                        // comments; not --, which begins an option too
-	noKey         = regexp.MustCompile(`^(?:(?i:\d+|true|false|null|none|string|str)|[A-Z][A-Z0-9_]*)$`) // the last is the next name of a list
-	someName      = regexp.MustCompile(`\w+`)
+	onlySample    = regexp.MustCompile(`(?i)(?:^|[/._-])(?:example|sample)(?:[._-][^/]*)?$|(?:^|/)\.env\.(?:[^/]*[._-])?(?:template|tpl|tmpl|dist)(?:\.[^/]*)?$`) // for a key: template.yaml and config.default.js are read for real
+	onlySetting   = regexp.MustCompile(`(?i)\.(?:env|ya?ml|json[c5]?|toml|ini|cfg|conf|config|properties|xml|example|sample)$|(?:^|/)\.env(?:\.[^/]*)?$`)         // only of these the name says that it is a sample or for tests
+	testName      = regexp.MustCompile(`[._-](?:test|spec)(\.\w+)$`)
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
@@ -418,6 +419,94 @@ func ownSettings(sp M, plan []PlanItem) []string {
 	return nil
 }
 
+// CommandKeyNotes: the commands get a key that the sign-in type keeps from the agent, so a command that starts the agent itself is paid with it.
+// No pattern finds each such command (make, npx, a script of a script), so it is said to all who have the key in the shell.
+func CommandKeyNotes(sp M, plan []PlanItem) (out []string) {
+	commands := slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"]))
+	if !slices.ContainsFunc(commands, func(cmd M) bool { return util.S(cmd["run"]) != "" }) {
+		return nil
+	}
+	cells, order := map[string][]string{}, []string{}
+	for _, item := range plan {
+		auth, err := AuthFor(sp, item.Cell, "")
+		if err != nil || EnvironmentFor(sp, item.Cell) != nil {
+			continue
+		}
+		env, words := WorkerEnv(sp, item.Cell, auth), plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"])))
+		if len(plugin.ForCommandsAlone(auth, env, nil)) == 0 {
+			continue
+		}
+		names := plugin.ForCommandsAlone(auth, env, plugin.Withheld(auth, sp, item.Cell, env, nil, words)) // each that can pay in place of the sign-in
+		said := fmt.Sprintf("setup, checks and cleanup get %s of your shell, the agent does not (auth %s). If one of them starts an agent itself, that call can be paid with it: "+
+			"to keep it on your sign-in, write `env -u %s` before it", strings.Join(names, ", "), auth.Base().Profile, strings.Join(names, " -u "))
+		if cells[said] == nil {
+			order = append(order, said)
+		}
+		if id := util.S(item.Cell["id"]); !slices.Contains(cells[said], id) {
+			cells[said] = append(cells[said], id)
+		}
+	}
+	for _, said := range order {
+		out = append(out, namedCells(cells[said])+": "+said)
+	}
+	return out
+}
+
+// ReportPayer: the cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else.
+func ReportPayer(sp M, plan []PlanItem) string {
+	rep := util.MapOr(sp["reporter"])
+	auth, err := AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, "")
+	if err != nil {
+		return ""
+	}
+	payer, cells, way, apart := plugin.ShellPayer(auth), []string{}, "", []string{}
+	for _, item := range plan {
+		id := util.S(item.Cell["id"])
+		if payer == "" || item.Cell["harness"] != rep["harness"] || slices.Contains(cells, id) {
+			continue
+		}
+		own, err := AuthFor(sp, item.Cell, "")
+		if err != nil {
+			continue
+		}
+		env := WorkerEnv(sp, item.Cell, own)
+		kept := plugin.Withheld(own, sp, item.Cell, env, nil, plugin.RunnerWords(util.MapOr(util.Or(item.Cell["runner"], sp["runner"]))))
+		value, given := env[payer]
+		table := own.Env() // with another key in its [auth.*] table the cell does not pay with the one of the shell
+		if !given && (util.Dropped(payer, own.Unset()) || slices.Contains(kept, payer)) || given && plugin.AgentKey(payer) && value != "" && table[payer] == value && value != os.Getenv(payer) {
+			if cells = append(cells, id); len(cells) == 1 {
+				way = own.Base().Profile
+				for _, name := range util.SortedKeys(util.MergeEnv(util.StrMap(sp["env"]), util.StrMap(item.Cell["env"]))) {
+					if _, in := table[name]; !in {
+						apart = append(apart, name)
+					}
+				}
+			}
+		}
+	}
+	if len(cells) == 0 {
+		return ""
+	}
+	said := fmt.Sprintf("The report calls are paid with %s of your shell, the agent of %s is not. To put them on the sign-in of cell %s too, write `auth = \"%s\"` under [reporter]", payer, namedCells(cells), cells[0], way)
+	if len(apart) > 0 {
+		said += fmt.Sprintf(". The reporter gets no [env] and no env of a cell: when that account needs %s, give it in an [auth.*] table and name that table there", strings.Join(apart, " or "))
+	}
+	return said
+}
+
+// PayerNotes is CommandKeyNotes, and in the same line who pays the report calls of the attempts in reported.
+func PayerNotes(sp M, plan, reported []PlanItem) []string {
+	out, said := CommandKeyNotes(sp, plan), ReportPayer(sp, reported)
+	if said == "" {
+		return out
+	}
+	if len(out) == 0 {
+		return []string{said}
+	}
+	out[len(out)-1] += ". " + said
+	return out
+}
+
 const runToken = "AJX_RUN_TOKEN"
 
 // OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge
@@ -481,6 +570,9 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 	}
 	if cut {
 		way += cutSays
+	}
+	if me && SpeaksOfDocker(sp) { // not by the form of a command: a script can have each
+		way += " If they use docker, ajx holds back only some plain `docker` commands that would remove what is yours. Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script."
 	}
 	return []string{fmt.Sprintf("These commands run %s: %s. Which database, server or account they use, ajx cannot see. %s", who, strings.Join(named, "; "), way)}
 }
@@ -920,14 +1012,10 @@ func OwnKeys(root string) (names []string) {
 	return names
 }
 
-// givesKey: NAME=v, "NAME": "v", ${NAME:-v}, ("NAME", "v"), NAME || "v", name: NAME and value: v, ENV NAME v, set -x NAME v.
-// shortcut: it knows these usual forms, not each language; ask for any file with the name when a hunt finds one more.
-const givesKey = `(?m)(?:(?:^|[^\w$])NAME["'\])]*[ \t]*(?::=|:-|\?\?=?|\?=|\|\|=?|=|or[ \t])|\{NAME-|(?:^[ \t-]*|[{,][ \t]*)["']?NAME["']?[ \t]*:|(?:^|[^\w$])NAME["']?[\s,/]*["']?value["']?[ \t]*[:=]|(?:get|getenv|setdefault|fetch|env)\(\s*["']NAME["']\s*,\s*|^[ \t]*(?:ENV|setenv|set(?:[ \t]+-\w+)+)[ \t]+NAME[ \t])[ \t]*QUOTE(?:\$\{\w+:?-)?` +
-	"([^\\s\"'$`{}()<>\\[\\]?+,;=|&-][^\\s\"'},]*|OTHER)"
-
-// KeysInFiles: which of these variables a file of the project, or one beside the trial, gives a value (sets), and which one has by its name
-// (named), tests and scripts too. No prose, no sample, no trial file, no reports.
-func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) {
+// KeysInFiles: which of these variables a file of the project, or one beside the trial, has by the name, whatever it does with it: no list of
+// the ways to give a value is ever whole. Also openai_api_key and openai.api-key, from which libraries make the name. Tests and scripts too. No
+// prose, no sample, no trial file, no reports.
+func KeysInFiles(sp M, workspace string, names []string) (named []string) {
 	past := []string{util.S(util.Get(sp, "trial", "output_dir")), util.S(util.Get(sp, "trial", "workspace_root"))}
 	for _, root := range []string{workspace, util.S(util.Get(sp, "task", "fixture_dir")), filepath.Dir(Resolve(util.S(sp["path"])))} {
 		if root == "" || slices.Contains(past[2:], root) {
@@ -936,30 +1024,24 @@ func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) 
 		files := smallFiles(root, past...)
 		past = append(past, root) // what lies below another one is read there
 		for rel := range files {
-			code, text := realThings().Code.MatchString(rel), textOf(root, rel)
-			if !code && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
+			text := textOf(root, rel)
+			setting, name := onlySetting.MatchString(rel), rel
+			if !setting { // a script is run whatever it is called, in any language
+				name = testName.ReplaceAllString(filepath.Base(rel), "$1")
+			}
+			if !realThings().Code.MatchString(rel) && realThings().Aside.MatchString(name) || setting && onlySample.MatchString(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
 				continue
 			}
-			words := someName.FindAllString(text, -1)
+			folded := strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToLower(text)) // a quick look first
 			for _, name := range names {
-				if !slices.Contains(words, name) {
-					continue
-				}
-				named = append(named, name)
-				quote, other := `(?:["'][ \t]*)?`, "|\\$\\(|`"
-				if code { // only a text in quotes
-					quote, other = `["'][ \t]*`, ""
-				}
-				gives := regexp.MustCompile(strings.NewReplacer("NAME", name, "QUOTE", quote, "|OTHER", other).Replace(givesKey))
-				for _, found := range gives.FindAllStringSubmatch(beforeKey.ReplaceAllString(text, ""), -1) {
-					if !realThings().Aside.MatchString(rel) && !noKey.MatchString(found[1]) {
-						sets = append(sets, name)
-					}
+				if !slices.Contains(named, name) && strings.Contains(folded, strings.ToLower(name)) &&
+					regexp.MustCompile(`(?i)(?:^|[^_])`+strings.ReplaceAll(name, "_", "[._-]")+`\b`).MatchString(text) { // what goes before can be \n, -e or -D
+					named = append(named, name)
 				}
 			}
 		}
 	}
-	return sets, named
+	return named
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

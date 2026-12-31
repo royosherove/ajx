@@ -186,6 +186,10 @@ test("Run again names each agent it starts, and those it leaves", () => {
   assert.doesNotMatch(press(s, "Run again in a fresh folder"), /not confirmed/);
   s.runs[0].teardown = "failed";
   assert.match(press(s, "Run again in a fresh folder"), /The cleanup of a-r1 is not confirmed, and this does not do it/);
+  s.output.run_again.later = "Later, the next `Resume` also starts 1 agent (b-r3).";
+  assert.match(press(s, "Run again here"), /Later, the next Resume also starts 1 agent \(b-r3\)\./);
+  assert.match(ui.runAgainBox(s).textContent, /starts 1 agent \(a-r4\)\. Later, the next Resume also starts 1 agent \(b-r3\)\. In a fresh folder/);
+  assert.doesNotMatch(press(s, "Run again in a fresh folder"), /Later/);
   s.output.run_again.same_folder = ["a-r4", "b-r4"];
   assert.match(press(s, "Run again here"), /This starts 2 agents \(a-r4, b-r4\), one new attempt for each worker\./);
   const resume = ui.startState({ ...s, output: { ...s.output, resumable: true } });
@@ -509,6 +513,8 @@ test("the Restart box names the model calls that Restart here makes first", () =
   assert.doesNotMatch(ui.processCard(s).textContent, /run as you/);
   s.trial = { runs_as_you: "These commands run as you: [[teardown]] `sh reset.sh`. Give each its own." };
   assert.match(ui.processCard(s).textContent, /These commands run as you: \[\[teardown\]\] `sh reset\.sh`\./, "also one that was added since the run began");
+  s.trial.report_payer = "The report calls are paid with ANTHROPIC_API_KEY of your shell, the agent of cell c is not.";
+  assert.match(ui.processCard(s).textContent, /sh reset\.sh.*The report calls are paid with ANTHROPIC_API_KEY of your shell/s, "before a restart too");
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 with no worker yet \(a-r2\)\./, "the attempt that runs now is stopped, not started");
   s.runs[0].current = "prepare";
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\)/, "in [[setup]]: never prepared again");
@@ -539,7 +545,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.equal(box.split('actStop("/api/restart", { mode: ').length, 3, "both ask when the run may belong to another folder");
-  assert.ok(box.includes('{ mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }')
+  assert.ok(box.includes('{ mode: "same-folder", plan, starts: here, later: (s.output.run_again || {}).later, accept_warnings: ui.acceptWarnings }')
     && box.includes('{ mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }'), "both Restart buttons send the plan and the agents they named");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
   assert.ok(all.includes('if (ui.tab !== "plan" || document.hidden) return;'), "only a Plan tab on screen counts as seen");

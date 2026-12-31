@@ -52,9 +52,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, given, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
-from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
+from ajx.payers import PAYER_CHANGES, commands_unset, for_commands, for_commands_alone, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, guarded, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -335,7 +335,9 @@ def cmd_docs(args):
 
 def cmd_put_back(args):
     from ajx import kept as kept_files
-    said, problem = kept_files.put_back(args.folder)
+    said, problem = project_files.put_back_reports(args.folder)
+    if not said and not problem:
+        said, problem = kept_files.put_back(args.folder)
     if said:
         print(said)
     if problem:
@@ -468,6 +470,7 @@ def _ask_sign_in(query, ready, identity):
     """(identity probe, sign-in): the identity command of the auth profile when it has one, and else what AJX
     knows about the agent's own sign-in. ready is false when the profile already reports a problem."""
     probe, (state, text) = _asked_sign_in(query, ready, identity)
+    probe = {**probe, "output": query.said(probe["output"])}   # what says that a sign-in failed stays: auth_probe_failure needs it
     return probe, (state, text + (sign_in.not_used(query, True) if text and state in (sign_in.OUT, sign_in.OPEN) else ""))
 
 
@@ -511,7 +514,7 @@ def _path_setting(cell, auth):
     return "in the env of this cell" if "PATH" in (cell.get("env") or {}) else "under [env]"
 
 
-def _plain_agent(harness, env, ws, under, run):
+def _plain_agent(harness, env, ws, under, run, said):
     """Why a worker without an environment profile cannot start. ajx finds the program from its own folder and
     PATH, but the worker starts in its workspace, with the PATH of the trial."""
     binary, path = harness.binary, env.get("PATH", "")
@@ -527,11 +530,11 @@ def _plain_agent(harness, env, ws, under, run):
         probe = run(ws, env, *harness.version_argv)
         if not probe["ok"]:
             return (f"{found} is there and does not start with the PATH that this trial gives the worker "
-                    f"({probe_failure(probe)}: {_one_line(probe['output'])})")
+                    f"({probe_failure(probe)}: {said(_one_line(probe['output']))})")
     return ""
 
 
-def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
+def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install, said):
     """(path, before, problem): the agent's program where prepare will look for it: with an agent configuration
     on the caller's PATH, and else on the PATH of the environment. A step before that may install it."""
     if specmod.agent_configuration_for(spec, cell):
@@ -549,8 +552,8 @@ def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
     if harness.version_argv and harness.version_argv[0] == binary:  # another program says nothing about this one
         res = ask_tool([binary, *harness.version_argv[1:]], ctx["workspace"], env)
         if res["exit_code"] != 0 or res["timed_out"]:
-            said = _one_line(res["stderr"] or res["stdout"])
-            return "", may_install, f"{path} is there and does not start in this environment ({_why(res)}: {said})"
+            text = said(_one_line(known_values.hide_tail(res["stderr"], 4000) or known_values.hide_tail(res["stdout"], 8000)))
+            return "", may_install, f"{path} is there and does not start in this environment ({_why(res)}: {text})"
     return path, "", ""
 
 
@@ -599,8 +602,12 @@ def cmd_doctor(args):
         chosen = {cell["id"] for cell, _ in specmod.run_plan(spec, _cells(args))}
         spec["cells"] = [cell for cell in all_cells if cell["id"] in chosen]
     plugins.load(Path(spec["path"]).parent if spec else None)
+    marks = None
     if spec:
-        specmod.note_secrets(spec)
+        specmod.note_secrets({**spec, "cells": all_cells})
+        marks = given.Outside(spec, lambda text: print(f"NOTE {text}"))
+        if why := given.marks_lost(spec):
+            print(f"NOTE {why}")
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
@@ -628,7 +635,7 @@ def cmd_doctor(args):
         avail = h.available()
         probe = h.version_probe() if avail else unchecked_probe()
         failure = probe_failure(probe) if probe["checked"] and not probe["ok"] else ""
-        version = probe["output"] or (f"unavailable ({failure})" if failure else "n/a")
+        version = (given.program_version(marks, probe["output"]) if marks else probe["output"]) or (f"unavailable ({failure})" if failure else "n/a")
         print(f"harness {name:14s} installed={'yes' if avail else 'NO '} version={version} "
               f"verified_live={h.verified_live} resume={h.can_resume} clean={h.clean_supported} telemetry: {h.telemetry}")
         if failure:  # the program is there and does not start: a run would fail the same way
@@ -637,7 +644,7 @@ def cmd_doctor(args):
     if spec:
         for found in waysback.starting_files(spec):
             stops = found.early or found.stops and not spec["setup"]  # no attempt of this trial would start its worker
-            print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
+            print(f"    {'FAILED' if stops else 'NOTE' if found.cured or found.calm else 'WARNING'} {found.text}")
             ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)) + specmod.account_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
@@ -648,14 +655,14 @@ def cmd_doctor(args):
         plan = specmod.run_plan(spec)
         for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan):
             print(f"    WARNING {warning}")
-        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan):
             print(f"    NOTE {note}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
             ok = False
         with contextlib.nullcontext() if link else _removed_after(_doctor_scratch(spec)) as tmp, docker_guard.Outside(tmp or "", lambda text: print(f"    {text}")) as docker:
-            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven, docker)
+            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven, docker, marks)
         if not offline:
             _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
@@ -678,8 +685,10 @@ def cmd_doctor(args):
                     print(f"    NOTE {call}")
                 try:
                     if not problem:
+                        project_files.question(spec["trial"][key])
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
+                        _lost_outside(whole)
                         if not offline:
                             runner.refuse_today(whole, lambda line: print(f"    NOTE {line}"))
                 except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
@@ -819,7 +828,7 @@ def _problems(auth, env=None):
     return known_values.plugin_text(auth_problems(auth, auth.env() if env is None else env))
 
 
-def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None, docker=None):
+def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None, docker=None, marks=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
     `unchecked` takes each check that cannot be made here, `failed_sign_ins` what failed, for signs_in in a step that may make it, `late_sign_ins` what failed and is copied before any step,
@@ -830,6 +839,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     late_sign_ins = [] if late_sign_ins is None else late_sign_ins
     not_proven = [] if not_proven is None else not_proven
     ok, memo, groups = True, {}, {}
+    said = functools.partial(given.answer, marks) if marks else str
     outside = {"docker_guard": docker.guard} if docker else {}
 
     def once(key, fn):
@@ -875,7 +885,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             first = COPIES_FIRST
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
-                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held))
+                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held), said)
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
@@ -975,7 +985,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 uncheck(cell["id"], "agent program", f"Only the image can tell whether it holds {agent}. `ajx run` looks for "
                         "it in prepare, and starts no worker without it")
             else:
-                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, _path_setting(cell, auth), may_install)
+                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, _path_setting(cell, auth), may_install, said)
                 if not problem:
                     agent = path
                     print(f"    agent program in this environment: {path}")
@@ -1012,7 +1022,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 ok = False
                 if _saved_sign_in_missing(auth, probs):
                     late_sign_ins.append(auth.profile)
-            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, None, ctx, True, unsigned)
+            add_group(rn.child_env(ctx["check_env"], commands_unset(ctx)), cell, None, ctx, True, unsigned)
             continue
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
@@ -1023,7 +1033,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run,
-                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else ())
+                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else (), said)
         if rn.name == "docker":  # the caller's own keys stay here
             query = query._replace(env={"PATH": eff.get("PATH", ""), "HOME": eff.get("HOME", ""), **view["intended"], **view["launch"]})
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
@@ -1048,6 +1058,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                   f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
               f"isolates_config={auth.isolates_config}")
+        if not profile and (names := for_commands_alone(auth, ctx.get("env") or {}, withheld_from(ctx, ctx.get("env") or {}))):
+            print(f"    the agent does not get {', '.join(names)} of your shell; setup, checks and cleanup do. If one of them starts an agent itself, that call can be paid with it")
         for label, key in (("configuration", "configuration"), ("shell startup", "shell_startup")):
             note = (checks.get(key) or {}).get("note")
             if note:
@@ -1094,7 +1106,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             ok = False
             late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile and here:
-            problem = _plain_agent(harness, view["process"], ws, _path_setting(cell, auth), run)
+            problem = _plain_agent(harness, view["process"], ws, _path_setting(cell, auth), run, said)
             if problem and may_install:
                 uncheck(cell["id"], "agent program", _failed_here(problem, "", may_install))
             elif problem:
@@ -1124,12 +1136,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                                            lambda: envcheck.identity_result(ident_cmd, ws, guarded(outside, task_env), view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
-                print(f"    {label}{checks['task_identity']['output']}")
+                print(f"    {label}{said(checks['task_identity']['output'])}")
             elif signs:  # the copied model sign-in is not the task's account
                 _uncheck(unchecked, cell["id"], "task identity",
-                         f"{_failed_here(_why(checks['task_identity']), checks['task_identity']['output'], signs)}. {WHY_LATER}")
+                         f"{_failed_here(_why(checks['task_identity']), said(checks['task_identity']['output']), signs)}. {WHY_LATER}")
             else:
-                print(f"    {label}FAILED ({_why(checks['task_identity'])}): {checks['task_identity']['output']}")
+                print(f"    {label}FAILED ({_why(checks['task_identity'])}): {said(checks['task_identity']['output'])}")
                 ok = False
                 sign_in_failed(TASK_SIGN_IN)
         elif ident_cmd:
@@ -1154,8 +1166,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 lambda: envcheck.identity_result(envcheck.DEFAULT_AWS_IDENTITY, ws, eff, view["shell"]))
             d = checks["default_aws_identity"]
             print("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): "
-                  + (d["output"] if d["ok"] else f"none ({_why(d)}: {d['output']})"))
-        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks),
+                  + (said(d["output"]) if d["ok"] else f"none ({_why(d)}: {said(d['output'])})"))
+        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks, said),
                                                                None if offline else image_user.problem(spec, cell, "")[0]]:
             if w:
                 print(f"    WARNING {w}")
@@ -1173,12 +1185,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
                          "[[preflight]], which may make it; without it no worker starts")
         if profile:
-            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
+            add_group(rn.child_env(ctx["check_env"], commands_unset(ctx)), cell, checks["task_identity"], ctx, False, unsigned)
         else:
             env = specmod.worker_env(spec, cell, auth)
             compose_name.own(spec, cell, env, doctor_compose.project(tmp))
             owncopy.own_env(spec, ws, env, True, auth.unset())
-            add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
+            add_group(envcheck.command_env(env, for_commands(auth, auth.unset()), "doctor", spec), cell,
                       checks["task_identity"], elsewhere=elsewhere)
     if not (ident_cmd or spec["preflight"]):
         return ok
@@ -1201,15 +1213,15 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             res = envcheck.identity_result(ident_cmd, ws, guarded(outside, sign_in.saved_env(copied, group["env"])[0] if copied else group["env"]))
             if not res["ok"] and signs:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
-                         f"{_failed_here(_why(res), res['output'], signs)}. The run does not ask it in this shell: "
+                         f"{_failed_here(_why(res), said(res['output']), signs)}. The run does not ask it in this shell: "
                          "a [[preflight]] can")
             elif not res["ok"]:
-                print(f"    task identity: FAILED ({_why(res)}): {res['output']}")
+                print(f"    task identity: FAILED ({_why(res)}): {said(res['output'])}")
                 ok = False
                 sign_in_failed(TASK_SIGN_IN)
             else:
                 differs = [t for t in group["tool"] if t and t["ok"] and t["output"] != res["output"]]
-                print(f"    task identity: {res['output']}")
+                print(f"    task identity: {said(res['output'])}")
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
@@ -1240,6 +1252,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         try:
             records = envcheck.run_preflight(here, ws, env, executor=executor)
             cut = any(rec["timed_out"] for rec in records)
+            for rec in records if marks else ():
+                kept_back, rec["auth_errors"] = given.keep_back(marks, rec, rec["auth_errors"])
+                rec.update(stdout=kept_back["stdout"], stderr=kept_back["stderr"])
         finally:   # also when Ctrl-C cuts it: the command may have written by then
             problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)
             if problem:
@@ -1284,11 +1299,12 @@ def _task_warnings(spec):
 
 
 def _trial_warnings(spec, plan):
-    """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    """The warnings about the trial as a whole, in the order validate and the dry run print them, and notes about its starting files."""
+    starting, notes = waysback.starting_file_words(spec)
+    return (_task_warnings(spec) + starting + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan)), notes
 
 
 def cmd_validate(args):
@@ -1313,9 +1329,10 @@ def cmd_validate(args):
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
     unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
-    for warning in util.say_when_slow()(_trial_warnings)(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
+    warnings, calm = util.say_when_slow()(_trial_warnings)(spec, plan)
+    for warning in warnings + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
+    for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1448,7 +1465,10 @@ def _end_left_worker(args):
         raise specmod.SpecError("--output names no folder; give the output folder of that worker, or leave the option out")
     out, name = consolemod.end_output(args.trial, args.output)
     ended, failed = left_worker.end(out, name, print)
-    if not ended and not failed:
+    if left := project_files.left_elsewhere(out):
+        print(left)
+        failed = True
+    elif not ended and not failed:
         print(f"nothing to end: ajx knows of no worker that a killed ajx left at work for {out}")
     return 1 if failed else 0
 
@@ -1465,7 +1485,9 @@ def _run(args):
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
-        runner.bring_reports(args.output, log)
+        if dead := specmod.dead_link(args.output):
+            raise specmod.SpecError(dead)
+        project_files.question(args.output)
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
@@ -1498,6 +1520,13 @@ def _run(args):
     if args.cleaned_by_hand and not (only_runs and runner.cleanup_only(stages) and "teardown" in stages):
         raise specmod.SpecError("--cleaned-by-hand needs --runs with the attempts you cleaned up, and --stages teardown,render "
                                 "(with an environment profile: --stages teardown,release,render,archive)")
+    if not args.dry_run and (not stages or "execute" in stages):
+        _lost_outside(spec)
+    with contextlib.nullcontext() if args.dry_run else project_files.cleans_up(spec["trial"]["output_dir"]):
+        return _starts(args, spec, stages, only_runs, log)
+
+
+def _starts(args, spec, stages, only_runs, log):
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
                              cleaned_by_hand=args.cleaned_by_hand,
                              keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
@@ -1505,10 +1534,11 @@ def _run(args):
     if args.dry_run:
         # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
         # must not be edited: it gets no such warning.
-        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
+        warnings, calm = ([], []) if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))
+        for warning in warnings:
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + unrun_setup.own_notes(spec, plan):
+        for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1528,9 +1558,9 @@ def cmd_status(args):
     out = Path(spec["trial"]["output_dir"]) if spec else path
     if spec and (dead := specmod.dead_output(spec)) and not runner.live_record(out, spec["_output_name"]) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # else that comes first
         raise specmod.SpecError(dead)
-    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
+    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not, nor is a folder of the person
     try:
-        runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir())
+        runs = specmod.attempts_in(out, spec)
     except FileNotFoundError:
         runs = []
     except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
@@ -1626,6 +1656,7 @@ def cmd_status(args):
             st["setup_started"] = True
         return st
 
+    asked = project_files.in_question(out)
     for d in runs:
         st = read(d)
         left = abandoned.look(d, st)
@@ -1688,8 +1719,9 @@ def cmd_status(args):
         elsewhere = elsewhere or bool(copied and container)
         if container and not copied:
             cleanup.append(f"{d.name}: {container}")
-        verify = read_json(d / "verify.json", {})
-        verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
+        seen = project_files.state_folder(out, d.name)   # where ajx still has what it wrote last
+        verify = read_json(seen / "verify.json", {})
+        verified = verify.get("outcome") or read_json(seen / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         elif envcheck.task_outcome(verified, st) == "check_cut":
@@ -1706,7 +1738,7 @@ def cmd_status(args):
         for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
             if notes:
                 verified += words + notes[0][:400] + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
-        print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
+        print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {'in question' if d.name in asked else verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]
             elapsed = f"{elapsed:.1f}s" if elapsed is not None else "unknown"
@@ -1791,8 +1823,7 @@ def cmd_status(args):
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
-    bad = bad or project_files.gone_reports(out)
-    project_files.sees_reports(out)
+    bad = bad or project_files.unsettled(out)
     return 1 if bad else 0
 
 
@@ -1868,20 +1899,36 @@ def _nobodys(out, run_dir, state):
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
 
 
-def _run_state(run_dir):
+def _lost_outside(spec):
+    """The error with which a run would end after its workers were paid: a folder outside the plan is an attempt without its
+    state. Of one in the plan the runner says it, and one that ajx has a copy of comes back first."""
+    out = Path(spec["trial"]["output_dir"])
+    for run in specmod.attempts_in(out, spec) if (out / "runs").is_dir() else []:
+        try:
+            _run_state(run, spec)
+        except specmod.SpecError:
+            if not specmod.in_plan(out, spec, run.name) and run.name not in kept_reports.left(out) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # the runner says that first
+                raise
+
+
+def _run_state(run_dir, spec=None):
     """The saved state of one run folder, as the Go CLI reads it.
 
     Runners make every planned run folder before the first run starts, so an empty folder is a run
-    that has not started. A folder that holds anything but no usable state.json did start and lost
+    that has not started (kept_reports.nothing_began). A folder that holds anything but no usable state.json did start and lost
     its state: damaged evidence, never a run that is still to come."""
     path = run_dir / "state.json"
-    damaged = specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
-                                "or unreadable. Keep this folder as evidence and use a new output folder for "
-                                "another attempt")
     run, out = path.parent, path.parents[2]
-    if run.name in kept_reports.left(out):
-        damaged = specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
-                                    f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
+
+    def damaged():
+        try:
+            project_files.question(out)
+        except specmod.SpecError as exc:
+            return exc
+        if not specmod.in_plan(out, spec, run.name):
+            return specmod.SpecError(f"missing or invalid run state: {path}; the plan has no {run.name}, and the folder holds files with names that ajx gives. "
+                                     f"Keep it, but move `{run}` out of `runs/` and repeat this: the other attempts stay as they are, and none is run again for it")
+        return specmod.SpecError(f"missing or invalid run state: {path}; {specmod.no_state(run)}")
     for attempt in range(6):
         # List first, read second: a runner saves the state before any other file, so a folder
         # listed with other files had its state by then.
@@ -1892,17 +1939,19 @@ def _run_state(run_dir):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
         try:
             st = read_json(path)
+            if st is not None:
+                st = read_json(project_files.state_folder(out, run.name) / "state.json")
         except (OSError, ValueError, RecursionError):
-            raise damaged from None
+            raise damaged() from None
         if isinstance(st, dict) and isinstance(st.get("stages"), dict):
             return st
         if st is not None:
-            raise damaged
-        if not names:
+            raise damaged()
+        if kept_reports.nothing_began(run_dir):
             return {"stages": {}}
         # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
-        if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
-            raise damaged
+        if attempt == 5 or any(name not in ("state.json", "state.json.tmp", ".gitignore") for name in names):
+            raise damaged()
         time.sleep(0.02)
 
 
@@ -1996,9 +2045,10 @@ def cmd_export(args):
             return _fail("export: --format issue needs --ask with an ask id such as ASK-001")
         if not re.fullmatch("[Aa][Ss][Kk]-[0-9]{1,9}", args.ask):
             return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
+    project_files.question(out)
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
-        known = sorted(p.name for p in (out / "runs").iterdir() if p.is_dir()) if (out / "runs").is_dir() else []
+        known = [p.name for p in specmod.attempts_in(out, spec)] if (out / "runs").is_dir() else []
         return _fail(f"export: run {run_id!r} not found in {out / 'runs'}"
                      + (f"; runs: {', '.join(known)}" if known else "; no runs recorded there"))
     dest = Path(args.dest).expanduser() if args.dest else out / "share" / run_id
@@ -2014,10 +2064,13 @@ def cmd_export(args):
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
         return _fail(f"export: {dest} is not empty; pass --force to overwrite its report.html, journey.html and asks.md")
     try:
-        render.refresh_outcome(run_dir)
-        if since:
-            _note_change(run_dir, changed)
+        as_on_disk = render.as_on_disk(run_dir, changed)
+        if not as_on_disk:   # else a page made anew can have again what the person took out of this one
+            render.refresh_outcome(run_dir)
+            if since:
+                _note_change(run_dir, changed)
         summary = exportmod.export_run(run_dir, dest)
+        summary["warnings"] = [*([as_on_disk] if as_on_disk else []), *(summary.get("warnings") or [])]
     except (exportmod.ExportError, render.RefreshError, OSError) as exc:
         return _fail(f"export: {exc}")
     _note_export(out, spec, summary)
@@ -2042,6 +2095,9 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
+    if util.edited_page(run_dir / "asks.md")[0]:
+        print(f"asks.md in {run_dir} was changed, or an older ajx wrote it. {name} is made from asks.json and telemetry.execute.json: what you took out "
+              "of asks.md can be in it. Clean those first, then type this again", file=sys.stderr)
     print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     left = summary["could_be_secret"]
     print(issuemod.issue_left.told(left, name), file=sys.stderr)
@@ -2068,7 +2124,6 @@ def cmd_report(args):
 def _report(args):
     spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
-    changed = runner.inputs_since(spec).since()
 
     def log(message):
         if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
@@ -2078,10 +2133,12 @@ def _report(args):
         except OSError:
             pass  # nobody reads the notes: the pages are still written
 
+    project_files.question(out)
+    changed = runner.inputs_since(spec).since()
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])
     with render.report_lock(out, log):
-        for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
+        for d in specmod.attempts_in(out, spec) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
                 with render.naming_run(d):
                     render.run_report(d, changed)
@@ -2089,6 +2146,8 @@ def _report(args):
     def calls(message):
         if message.startswith("synthesis: one reporter model call") and (note := specmod.reporter_key_problem(spec)[1]).startswith(PAYER_CHANGES):
             log(f"WARNING {note}")
+        if message.startswith("synthesis: one reporter model call") and (note := unrun_setup.report_payer(spec, specmod.run_plan(spec))):
+            log(f"NOTE {note}")
         log(message)
 
     render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=calls,
@@ -2281,6 +2340,8 @@ def cmd_console(args):
         left, same, fresh, _ = consolemod.starts(args.trial)
         print(f"run again ({mode}): this starts {consolemod.agents(same if args.same_folder else fresh)}; "
               "checking readiness first (ajx validate, then ajx doctor)...", flush=True)
+        if args.same_folder and (later := consolemod.later(args.trial)):
+            print(later, flush=True)
         print("" if args.same_folder else consolemod.left_says(args.trial), end="", flush=True)
         entry = consolemod.run_again(args.trial, actor="agent", via="chat", mode=mode, plan=args.plan,
                                      quote=args.quote, accept_warnings=args.accept_warnings)

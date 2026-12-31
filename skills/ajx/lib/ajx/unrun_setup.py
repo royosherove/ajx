@@ -10,9 +10,11 @@ import shlex
 import stat
 import time
 
-from . import asks, compose_name, erroroutput, root_inside, spec as specmod, waysback
+from . import asks, compose_name, erroroutput, payers, root_inside, spec as specmod, waysback
+from .base import withheld
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
+from .util import env_name_matches
 
 STAYS = "touch -t 0102030405"   # what the person types for a workspace that a teardown may use as it is: a date that nothing else gives a folder
 _BIG = 1 << 20
@@ -30,11 +32,9 @@ _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+
 _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
-_NO_KEY = re.compile(r"(?i:\d+|true|false|null|none|string|str)|[A-Z][A-Z0-9_]*", re.A)   # the last is the next name of a list
-# NAME=v, "NAME": "v", ${NAME:-v}, ("NAME", "v"), NAME || "v", name: NAME and value: v, ENV NAME v, set -x NAME v.
-# shortcut: it knows these usual forms, not each language; ask for any file with the name when a hunt finds one more.
-_GIVES_KEY = r"""(?:(?:^|[^\w$])NAME["'\])]*[ \t]*(?::=|:-|\?\?=?|\?=|\|\|=?|=|or[ \t])|\{NAME-|(?:^[ \t-]*|[{,][ \t]*)["']?NAME["']?[ \t]*:|(?:^|[^\w$])NAME["']?[\s,/]*["']?value["']?[ \t]*[:=]|(?:get|getenv|setdefault|fetch|env)\(\s*["']NAME["']\s*,\s*|^[ \t]*(?:ENV|setenv|set(?:[ \t]+-\w+)+)[ \t]+NAME[ \t])[ \t]*QUOTE(?:\$\{\w+:?-)?([^\s"'$`{}()<>\[\]?+,;=|&-][^\s"'},]*|OTHER)"""
-_BEFORE_KEY = re.compile(r"^[ \t]*(?:#|//|;).*", re.M)   # comments; not --, which begins an option too
+_ONLY_SAMPLE = re.compile(r"(?i)(?:^|[/._-])(?:example|sample)(?:[._-][^/]*)?$|(?:^|/)\.env\.(?:[^/]*[._-])?(?:template|tpl|tmpl|dist)(?:\.[^/]*)?$")   # for a key: template.yaml and config.default.js are read for real
+_ONLY_SETTING = re.compile(r"(?i)\.(?:env|ya?ml|json[c5]?|toml|ini|cfg|conf|config|properties|xml|example|sample)$|(?:^|/)\.env(?:\.[^/]*)?$")   # only of these the name says that it is a sample or for tests
+_TEST_NAME = re.compile(r"[._-](?:test|spec)(\.\w+)$", re.A)
 _ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
 _HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
 _PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
@@ -193,6 +193,53 @@ def _setup_texts(spec):
     return "".join(f"{one.get('run') or ''}\n" for one in spec["setup"])
 
 
+def command_key_notes(spec, plan):
+    """The commands get a key that the sign-in type keeps from the agent, so a command that starts the agent itself is paid with it. No pattern finds
+    each such command (make, npx, a script of a script), so it is said to all who have the key in the shell."""
+    cells = {}
+    if not any(cmd.get("run") for kind in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(kind) or ()):
+        return []
+    for cell, _ in plan:
+        if specmod.environment_for(spec, cell):
+            continue
+        auth = specmod.auth_for(spec, cell)
+        env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
+        if payers.for_commands_alone(auth, env, ()):
+            names = payers.for_commands_alone(auth, env, withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None))   # each that can pay in place of the sign-in
+            cells.setdefault(f"setup, checks and cleanup get {', '.join(names)} of your shell, the agent does not (auth {auth.profile}). If one of them starts an agent itself, that call can be paid with it: "
+                             f"to keep it on your sign-in, write `env -u {' -u '.join(names)}` before it", {})[cell["id"]] = True
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {said}" for said, ids in cells.items()]
+
+
+def report_payer(spec, plan):
+    """The cells name a sign-in, the reporter names none, so a key of the shell pays the report calls. "" else."""
+    rep = spec["reporter"]
+    payer, cells = payers.shell_payer(specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})), {}
+    apart = []
+    for cell, _ in plan if payer else ():
+        if cell["harness"] != rep["harness"] or cell["id"] in cells:
+            continue
+        auth = specmod.auth_for(spec, cell)
+        env, runner = specmod.worker_env(spec, cell, auth), cell.get("runner") or spec.get("runner")
+        value, table = env.get(payer), auth.env()   # with another key in its [auth.*] table the cell does not pay with the one of the shell
+        if payer not in env and (env_name_matches(payer, auth.unset()) or payer in withheld(auth, spec, cell, env, None, runner if isinstance(runner, dict) else None)) \
+                or value and payer in payers.AGENT_KEYS and table.get(payer) == value != os.environ.get(payer):
+            apart = apart if cells else sorted({*(spec.get("env") or {}), *(cell.get("env") or {})} - {*table})
+            cells[cell["id"]] = auth.profile
+    if not cells:
+        return ""
+    first, way = next(iter(cells.items()))
+    return (f"The report calls are paid with {payer} of your shell, the agent of {'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is not. "
+            f'To put them on the sign-in of cell {first} too, write `auth = "{way}"` under [reporter]'
+            + (f". The reporter gets no [env] and no env of a cell: when that account needs {' or '.join(apart)}, give it in an [auth.*] table and name that table there" if apart else ""))
+
+
+def payer_notes(spec, plan, reported):
+    """command_key_notes, and in the same line who pays the report calls of the attempts in reported."""
+    out, said = command_key_notes(spec, plan), report_payer(spec, reported)
+    return [*out[:-1], f"{out[-1]}. {said}"] if out and said else out or [said] * bool(said)
+
+
 def own_notes(spec, plan):
     """The one line before the first command that names what runs as the person and can do more than read. ajx does not judge whether that is
     safe: a run token in one place says nothing of the next command, and the worker can change a setting."""
@@ -224,7 +271,10 @@ def own_notes(spec, plan):
     way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
            else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network." if program
            else "Look that each leads to a server of the trial's own.")   # no token and no container leads an address elsewhere
-    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}"]
+    # not by the form of a command: a script can have each
+    docker = (" If they use docker, ajx holds back only some plain `docker` commands that would remove what is yours. Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script."
+              if me and compose_name.speaks_of_docker(spec) else "")
+    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}{docker}"]
 
 
 def _away_from_here(check):
@@ -460,23 +510,23 @@ def own_keys(root):
 
 
 def keys_in_files(spec, workspace, names):
-    """(those of these variables that a file of the project, or one beside the trial, gives a value; those that one has by the name), tests and scripts
-    too. No prose, no sample, no trial file, no reports."""
-    sets, named, past = set(), set(), (str(spec["trial"].get("output_dir") or ""), str(spec["trial"].get("workspace_root") or ""))
+    """Those of these variables that a file of the project, or one beside the trial, has by the name, whatever it does with it: no list of the ways to give
+    a value is ever whole. Also openai_api_key and openai.api-key, from which libraries make the name. Tests and scripts too. No prose, no sample, no trial
+    file, no reports."""
+    named, past = set(), (str(spec["trial"].get("output_dir") or ""), str(spec["trial"].get("workspace_root") or ""))
     for root in (workspace, spec["task"].get("fixture_dir"), os.path.dirname(os.path.realpath(spec["path"]))):
         if not root or str(root) in past[2:]:
             continue
         files, past = _dates(str(root), past), (*past, str(root))   # what lies below another one is read there
         for rel in files:
-            code, text = _has(LIST["code"], rel), _text(str(root), rel)
-            if not code and _has(LIST["aside"], rel) or _sample(rel) or rel.endswith(".toml") and "[[cells]]" in text:
+            text = _text(str(root), rel)
+            setting = _ONLY_SETTING.search(rel)
+            name = rel if setting else _TEST_NAME.sub(r"\1", os.path.basename(rel))   # a script is run whatever it is called, in any language
+            if not _has(LIST["code"], rel) and _has(LIST["aside"], name) or setting and _ONLY_SAMPLE.search(rel) or rel.endswith(".toml") and "[[cells]]" in text:
                 continue
-            named |= (here := names & set(re.findall(r"\w+", text, re.A)))
-            for name in here if not _has(LIST["aside"], rel) else ():
-                gives = _GIVES_KEY.replace("NAME", name).replace("QUOTE", r"""["'][ \t]*""" if code else r"""(?:["'][ \t]*)?""").replace("|OTHER", "" if code else r"|\$\(|`")   # in source code only a text in quotes
-                if any(not _NO_KEY.fullmatch(value) for value in re.findall(gives, _BEFORE_KEY.sub("", text), re.A | re.M)):
-                    sets.add(name)
-    return sets, named
+            folded = text.lower().replace(".", "_").replace("-", "_")   # a quick look first
+            named |= {name for name in names - named if name.lower() in folded and re.search(rf"(?:^|[^_]){name.replace('_', '[._-]')}\b", text, re.A | re.I)}   # what goes before can be \n, -e or -D
+    return named
 
 
 def asks_again(workspace):

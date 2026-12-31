@@ -23,7 +23,7 @@ func TestParityAnotherServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		asks           = "docker led to another server than when this attempt began: d2 (unix:///d2, server BBBB2222), and not d (unix:///d, server AAAA1111)"
+		asks           = "docker led to another server than when this attempt began: d2 (tcp://d2:1/..., server BBBB2222), and not d (tcp://d:1/..., server AAAA1111)" // the rest of an address can be a secret
 		up, down       = "docker compose -p shop up -d", "docker compose -p shop down -v"
 		first, late    = "test -e HERE/ready && ", "touch HERE/ready; "
 		again, go2     = "ajx run trial.toml --stages teardown", "docker context use 2; "

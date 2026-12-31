@@ -32,7 +32,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import plugins, printed, spec as specmod
-from .util import child_env, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
+from .util import IGNORE_ALL, child_env, ignore_marked, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -56,6 +56,7 @@ class InputCheck:
         self.unknown = ""     # why (some of) the files cannot be compared
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
+        self.earlier = []     # those that began before record was made
         self.now = {}
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
@@ -208,6 +209,8 @@ class InputCheck:
             lines.append(f"ajx cannot tell whether these files matter to the recorded results: {listing(self.unsure)}.")
         if self.unknown:
             lines.append(f"ajx cannot tell whether everything that a check can read is unchanged: {self.unknown}.")
+        if self.earlier:
+            lines.append(f"ajx cannot tell from which files these attempts were made: {listing(self.earlier)}. They are older than its record of the files here, so something put them there.")
         return lines
 
     def save(self, spec):
@@ -223,7 +226,7 @@ class InputCheck:
         if self.record is not None:
             if self.record.get("adopted_at") is not None:
                 record["adopted_at"] = self.record["adopted_at"]
-            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -264,8 +267,11 @@ def own_record(value):
 
 def _read(path):
     """The record; empty when there is none that ajx wrote."""
+    from .kept_reports import other, place   # it imports this module
+    copy = f"{place(Path(path).parent)}/{INPUTS_FILE}"
     try:
-        record = _dict(read_json(path, {}))
+        # an older one can stand in its place
+        record = _dict(read_json(copy if os.path.isfile(copy) and other(INPUTS_FILE, path, copy) else path, {}))
     except (OSError, ValueError, RecursionError):
         return {}
     return record if own_record(record) else {}
@@ -339,7 +345,7 @@ def _log_file(name):
 def _never_input(name):
     """Files of tools and editors, which no person means as an input."""
     return (name in (".git", ".DS_Store", ".pytest_cache", ".idea", ".vscode")
-            or name in (".lock", "matrix-plan.json.tmp")   # another trial's output folder, just being made
+            or name in (".lock", "matrix-plan.json.tmp", "input-files.json.tmp") or name.startswith("state.json.") and name.endswith("tmp")   # another trial's output folder, just being made
             or name.endswith((".swp", "~"))
             or name.startswith(".") and name.endswith(".tmp"))   # the console's, while it saves
 
@@ -758,6 +764,12 @@ def _printed_after(notes, path, info, was, mark):
     return notes.only(path, int(parts[1]), info.st_size) and _grown(was, path)
 
 
+def prepared_at(state):
+    """When this attempt was begun."""
+    prepare = (state.get("stages") or {}).get("prepare") or {}
+    return prepare.get("started_at") or prepare.get("at") or ""
+
+
 def check(spec):
     """Compare today's files with the record in the trial's output folder. Writes nothing there."""
     for stream in (sys.stdout, sys.stderr):   # what is said so far may go into one of the files
@@ -795,8 +807,9 @@ def check(spec):
         files[label], seen = _tree(spec, root, skip_but(other))
         notes = printed.Printed(state)   # after the files were looked at: what ajx had printed into them by then is noted
         if c.record is not None:
+            _still_there(c, spec, label, root, files[label], seen, fixture, own)
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
+            _compare_files(c, spec, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
@@ -819,11 +832,15 @@ def check(spec):
     if c.record is not None:
         _compare_settings(c, spec)
         _adopted(c)
+        for path in sorted((out / "runs").glob("*/state.json")) if not c.older else ():
+            with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+                if parse_ts(prepared_at(read_json(path))) < parse_ts(record["recorded_at"]):
+                    c.earlier.append(path.parent.name)
     elif c.started:
         c.older, c.unknown = True, _OLDER_ATTEMPTS
     if c.started:
         _compare_agent_folders(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said, "reports_by": "content",
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -940,7 +957,40 @@ def _just_made(info):
     return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, notes):
+_OWN_IGNORE = f"{hashlib.sha256(IGNORE_ALL.encode()).hexdigest()} {len(IGNORE_ALL.encode())}"
+
+
+def _still_there(c, spec, label, root, today, seen, fixture, own):
+    """Looks at the disk for each file of the record that the rule leaves out today: its folder can have become the output folder of
+    another trial. The .gitignore that ajx was just making there was never a starting file, so the record forgets it."""
+    was = c.record["files"].get(label)
+    if not isinstance(was, dict) or today is None:
+        return
+    for key in [key for key in was if key not in today]:
+        path, old = os.path.join(root, key), was[key]
+        real = os.path.realpath(path)
+        if os.path.basename(key) == ".gitignore" and (old == _OWN_IGNORE or ignore_marked(os.path.dirname(path))):   # the first also when that folder is gone by now
+            del was[key]
+            _dict(c.record.get("during")).pop(f"{label}/{key}", None)
+        elif os.path.isfile(path) and real not in own and not (fixture and specmod._inside(path, fixture)):   # no workspace has it: a check reads it where it lies
+            info = os.stat(path)
+            today[key], seen[key] = _mark(real, info, not str(old).startswith("part")), (real, info)
+
+
+_AJX_PRINTS = re.compile(rf"-r[0-9]+\] stage | trial_sha256=|(?m:^)ci: decision |{_BANNER.decode()}")
+
+
+def ajx_said(path, notes):
+    """Whether this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now."""
+    from .owncopy import small_text   # it imports this module
+    try:
+        info = os.stat(path)
+    except OSError:
+        return True
+    return not info.st_size or _since_start(info) or _only_printed(notes, path, info, "") or _AJX_PRINTS.search(small_text(path)) is not None
+
+
+def _compare_files(c, spec, label, root, today, seen, base, fixture, own, times, outputs, notes):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -965,7 +1015,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     secret = settings_key(os.path.join(base, "x"), False)
     if not secret or _dict(c.record.get("settings")).get("key") != keyed_digest(secret, "key"):
         secret = ""
-    said = set(_texts(c.record.get("doctor_said")))
+    said, older = set(_texts(c.record.get("doctor_said"))), specmod.older_rule(spec, root)
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
     for key in sorted(was.keys() | today.keys() | other):
@@ -1022,6 +1072,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         starting = bool(fixture) and specmod._inside(path, fixture)
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
+        if c.record.get("reports_by") is None and (not there or not then and _changed_at(info) < (times.recorded or 0)) and older(path, there):
+            continue
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
         if beside and (new or waited or answer) and _doctor_said(real, info):
@@ -1032,6 +1084,14 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
+        if what == "gone":
+            try:
+                if stat.S_ISREG(os.stat(path).st_mode):
+                    what = "still there, but the workspace gets it no more"
+            except PermissionError:
+                what = "cannot be read"
+            except OSError:
+                pass
         end = [mark if there else None]
         if there and _secret_file(key) and not mark.startswith("keyed"):
             end = [_seal(secret, key, mark) if secret else "keyed"]

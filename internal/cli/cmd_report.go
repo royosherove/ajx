@@ -39,9 +39,12 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
+	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
+	if err := runner.Question(out, false); err != nil {
+		return 2, err
+	}
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
-	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
 	runner.EndLostComparison(sp, log)
 	defer runner.NoteLaunches(out, util.S(sp["_output_name"]))()
 	unlock, err := render.LockReport(ctx, out, log)
@@ -67,6 +70,11 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if strings.HasPrefix(m, "synthesis: one reporter model call") {
 			if _, note := spec.ReporterKeyProblem(sp, nil); strings.HasPrefix(note, builtin.PayerChanges) {
 				log("WARNING " + note)
+			}
+			if plan, err := spec.RunPlan(sp, nil); err == nil {
+				if note := spec.ReportPayer(sp, plan); note != "" {
+					log("NOTE " + note)
+				}
 			}
 		}
 		log(m)
@@ -148,6 +156,9 @@ func cmdExport(ns *Namespace) (int, error) {
 			return failJ(fmt.Sprintf("export: --ask takes an ask id such as ASK-001, not %s", spec.Repr(ask)))
 		}
 	}
+	if err := runner.Question(out, false); err != nil {
+		return failJ(err.Error())
+	}
 	runsDir := filepath.Join(out, "runs")
 	runDir := filepath.Join(runsDir, id)
 	if !isDir(runDir) {
@@ -184,10 +195,14 @@ func cmdExport(ns *Namespace) (int, error) {
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
 	}
-	if err := render.RefreshOutcome(runDir); err != nil {
+	asOnDisk, err := render.AsOnDisk(runDir, changed)
+	if err != nil {
 		return failJ("export: " + err.Error())
-	}
-	if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
+	} else if asOnDisk != "" {
+		// A page made anew can have again what the person took out of this one.
+	} else if err := render.RefreshOutcome(runDir); err != nil {
+		return failJ("export: " + err.Error())
+	} else if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
 		// The copy must say it too. Pages that cannot be written again are copied as they are: the line above said it.
 		_ = render.RunReport(runDir, changed)
 	}
@@ -199,6 +214,9 @@ func cmdExport(ns *Namespace) (int, error) {
 			return failJ("export: " + err.Error())
 		}
 		return failJ("export: " + err.Error())
+	}
+	if asOnDisk != "" {
+		summary["warnings"] = append([]any{asOnDisk}, util.List(summary["warnings"])...)
 	}
 	noteExport(out, sp, dest, util.Strings(summary["files"]))
 	counts := util.MapOr(summary["replacements"])
@@ -275,6 +293,10 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 	maskedLine := "masked by pattern: 0 values (this does not mean that the text holds no secret)"
 	if len(maskedParts) > 0 {
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
+	}
+	if edited, _ := util.EditedPage(filepath.Join(runDir, "asks.md")); edited {
+		fmt.Fprintf(Stderr, "asks.md in %s was changed, or an older ajx wrote it. %s is made from asks.json and telemetry.execute.json: what you took out of asks.md can be in it. "+
+			"Clean those first, then type this again\n", runDir, name)
 	}
 	fmt.Fprintln(Stderr, maskedLine)
 	fmt.Fprintln(Stderr, export.LeftLines(util.List(summary["could_be_secret"]), name))
@@ -677,13 +699,16 @@ func cmdConsole(ns *Namespace) (int, error) {
 			return 2, err
 		}
 		left, same, runs, _ := console.Starts(trial)
-		mode := "fresh-folder"
+		mode, later := "fresh-folder", ""
 		if ns.Bool("same_folder") {
-			mode, runs = "same-folder", same
+			mode, runs, later = "same-folder", same, console.Later(trial)
 		} else {
 			left = nil
 		}
 		outf("run again (%s): this starts %s; checking readiness first (ajx validate, then ajx doctor)...\n", mode, console.Agents(runs))
+		if later != "" {
+			outln(later)
+		}
 		if mode == "fresh-folder" {
 			outf("%s", console.LeftSays(trial))
 		}

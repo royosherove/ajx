@@ -58,6 +58,7 @@ type BaseHarness struct {
 	BinaryName     string
 	VersionArgv    []string
 	CanResume      bool // can re-enter the worker's own session to self-narrate
+	SaysInPieces   bool // its words come in small pieces, which Normalize joins
 	CanReport      bool // fresh reporting call with restricted tool permissions
 	CleanSupported bool // can run with user skills/memory/MCP/instructions disabled
 	EnforcesBudget bool // stops a worker at [trial] max_budget_usd
@@ -216,7 +217,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
-			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray})
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray, Pieces: b.SaysInPieces})
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over
@@ -353,6 +354,47 @@ func Withheld(auth Auth, sp, cell M, env map[string]string, state M, words []str
 	})
 	for _, name := range names {
 		if _, own := env[name]; !own && !util.Contains(out, name) && !util.Contains(handed, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// typeKeeps are the names that the sign-in type itself has in Unset, beside those that the trial wrote.
+func typeKeeps(auth Auth) []string {
+	if a, ok := auth.(interface{ KeptFromAgent() []string }); ok {
+		return a.KeptFromAgent()
+	}
+	return nil
+}
+
+// ForCommands is unset, what the agent does not get, for a setup, check or cleanup command: that one gets what the sign-in type keeps
+// from the agent alone. What the trial itself wrote under unset stays away from both.
+func ForCommands(auth Auth, unset []string) []string {
+	keeps := typeKeeps(auth)
+	return slices.DeleteFunc(slices.Clone(unset), func(name string) bool {
+		return util.Contains(keeps, name) && !util.Contains(util.Strings(auth.Base().Conf["unset"]), name)
+	})
+}
+
+// CommandsUnset are the caller's variables that no setup, check or cleanup command gets. UnsetEnv is for the agent.
+func (c *Ctx) CommandsUnset() []string {
+	if OlderCommands(c.State) {
+		return c.UnsetEnv
+	}
+	return ForCommands(c.Auth, c.UnsetEnv)
+}
+
+// OlderCommands: an older ajx began this attempt, and its commands had no key that the type keeps from the agent. It goes on so: what the
+// setup made without the key is not for the cleanup to look for in the account of a key that nobody has a mark of.
+func OlderCommands(state M) bool {
+	return util.Truthy(state["paths"]) && util.MapOr(state["shell_values"])["type_names"] != true
+}
+
+// ForCommandsAlone are the variables of the shell that the commands get and the agent does not. env is what the trial gives both.
+func ForCommandsAlone(auth Auth, env map[string]string, withheld []string) (out []string) {
+	for _, name := range util.Uniq(append(slices.Clone(typeKeeps(auth)), withheld...)) {
+		if _, given := env[name]; !given && isOn(os.Getenv(name)) && !util.Dropped(name, ForCommands(auth, auth.Unset())) {
 			out = append(out, name)
 		}
 	}

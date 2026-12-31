@@ -98,7 +98,7 @@ func feed(sp M, runDir string, limit int) ([]any, any) {
 	if h == nil {
 		return []any{}, why
 	}
-	if !hasProgress(h) {
+	if !runner.HasProgress(h) {
 		return []any{}, h.Name() + " does not report live progress. The report lists every event after the run."
 	}
 	items, err := safeProgress(h, runDir, limit)
@@ -222,7 +222,7 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 // startedAttempts counts the attempts the matrix report reads: run folders with a state file.
 func startedAttempts(out string) int {
 	n := 0
-	for _, id := range runDirs(out) {
+	for _, id := range runDirs(out, nil) {
 		if isFile(filepath.Join(out, "runs", id, "state.json")) {
 			n++
 		}
@@ -295,9 +295,10 @@ func executionUncached(sp M, d string, st M) M {
 	code, timedOut := ex["exit_code"], util.Truthy(ex["timed_out"])
 	tel := readMapOrNil(filepath.Join(d, "telemetry.execute.json"))
 	var items []M
+	var harness plugin.Harness
 	if sp != nil {
-		if h, _ := harnessForRun(sp, d); h != nil && hasProgress(h) {
-			items, _ = safeProgress(h, d, 0)
+		if harness, _ = harnessForRun(sp, d); harness != nil && runner.HasProgress(harness) {
+			items, _ = safeProgress(harness, d, 0)
 		}
 	}
 	tools := 0
@@ -319,26 +320,13 @@ func executionUncached(sp M, d string, st M) M {
 	if timedOut {
 		errText = "it reached the time limit"
 	} else if nonzero && !util.Truthy(ex["interrupted"]) {
-		candidates := []string{ends(strings.Join(strings.Fields(pstr(tel["final_text"])), " "), 300)}
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i] != nil && items[i]["kind"] == "text" {
-				candidates = append(candidates, strings.TrimSpace(pstr(items[i]["text"])))
-				break
-			}
+		said, recorded := ex["error_text"].(string)
+		if !recorded && sp != nil { // an older ajx ran it
+			spec.NoteSecrets(sp)
+			said = runner.WorkerError(sp, d, st, harness, tel)
 		}
-		if data, err := os.ReadFile(filepath.Join(d, "execute.stderr.txt")); err == nil {
-			for _, line := range splitLines(strings.ToValidUTF8(string(data), "�")) {
-				if strings.TrimSpace(line) != "" {
-					candidates = append(candidates, util.WithoutSaid(strings.TrimSpace(line)))
-					break
-				}
-			}
-		}
-		for _, c := range candidates {
-			if c != "" {
-				errText = strings.Join(strings.Fields(c), " ")
-				break
-			}
+		if said != "" {
+			errText = said
 		}
 		if errText == nil {
 			errText = "exit " + py(code)
@@ -463,19 +451,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 
 var seenKeyRe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
-func runDirs(out string) []string {
-	entries, err := os.ReadDir(filepath.Join(out, "runs"))
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, e := range entries {
-		if isDir(filepath.Join(out, "runs", e.Name())) {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	return names
+func runDirs(out string, sp M) []string {
+	ids, _ := spec.AttemptsIn(out, sp)
+	return ids
 }
 
 // journalProgress journals each run's milestones once (worker started or
@@ -489,9 +467,9 @@ func journalProgress(trial, out string, sp M) bool {
 	seen := filepath.Join(StateDir(trial), "seen")
 	_ = os.Mkdir(seen, 0o755)
 	changed := false
-	for _, name := range runDirs(out) {
+	for _, name := range runDirs(out, sp) {
 		d := filepath.Join(out, "runs", name)
-		st := readMap(filepath.Join(d, "state.json"))
+		st := readMap(runner.StateOf(out, name))
 		util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 		marks := util.MapOr(st["stages"])
 		for _, stage := range stages {
@@ -500,7 +478,7 @@ func journalProgress(trial, out string, sp M) bool {
 			if !util.Truthy(mark["status"]) {
 				continue
 			}
-			text := progressText(name, stage, status, d, st, mark, sp)
+			text := progressText(name, stage, status, filepath.Dir(runner.StateOf(out, name)), st, mark, sp)
 			if text == "" {
 				continue
 			}
@@ -554,7 +532,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if envcheck.NoVerdict(st) != "" {
 		verify = nil
 	}
-	runJSON := readMap(filepath.Join(d, "run.json"))
+	runJSON := readMap(filepath.Join(kept, "run.json"))
 	teardown := util.Get(st, "teardown", "status")
 	envCleanup := util.Map(st["environment_cleanup"])
 	cell := cellForRun(sp, rid)
@@ -578,9 +556,9 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
-		feedItems, note = feed(sp, d, feedLimit)
+		feedItems, note = feed(sp, kept, feedLimit)
 	}
-	asksData := readMapOrNil(filepath.Join(d, "asks.json"))
+	asksData := readMapOrNil(filepath.Join(kept, "asks.json"))
 	var elapsed any
 	if execStatus == "running" {
 		elapsed = secondsSince(execStarted)
@@ -613,7 +591,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			"reason": clipOrNil(envCleanup["reason"], 300), "error": clipOrNil(envCleanup["error"], 300)}
 	}
 	teardownCommands := []any{}
-	for _, c := range util.Maps(readJSON(filepath.Join(d, "teardown.json"), nil)) {
+	for _, c := range util.Maps(readJSON(filepath.Join(kept, "teardown.json"), nil)) {
 		if len(teardownCommands) >= 20 {
 			break
 		}
@@ -622,7 +600,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	var result any
 	if isTerminal(pstr(execStatus)) {
-		result = execution(sp, d, st)
+		result = execution(sp, kept, st)
 	}
 	var model any
 	switch {
@@ -651,7 +629,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	links := M{}
 	for _, l := range [][2]string{{"report", "report.html"}, {"journey", "pretty-journey.html"}, {"asks", "asks.md"},
 		{"journey_md", "journey.md"}} {
-		if isFile(filepath.Join(d, l[1])) {
+		if isFile(filepath.Join(d, l[1])) && kept == d { // other reports can stand there now
 			links[l[0]] = "runs/" + rid + "/" + l[1]
 		}
 	}
@@ -692,7 +670,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	var journey any
 	if feedLimit > 0 {
-		journey = journeyView(d, st)
+		journey = journeyView(kept, st)
 	}
 	reportCalls := 0 // the most model calls that a start makes for its report
 	if cell != nil && planned && !neverRan {
@@ -742,7 +720,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"asks":                asked,
 		"result":              result,
 		"model":               model,
-		"models_seen":         listOr(readMap(filepath.Join(d, "telemetry.execute.json"))["model_ids"]),
+		"models_seen":         listOr(readMap(filepath.Join(kept, "telemetry.execute.json"))["model_ids"]),
 		"strengths":           strengths,
 		"gates":               gates,
 		"review_status":       runJSON["review_status"],
@@ -751,7 +729,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links": links, "kept_pages": util.KeptPages(d),
+		"links": links, "kept_pages": util.KeptPages(kept),
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")), "teardown_note": envcheck.NotRun(util.MapOr(st["teardown"])),
@@ -838,7 +816,7 @@ func runViews(sp M, out string, feedLimit int) []M {
 	for _, id := range util.List(meta["order"]) {
 		add(pstr(id))
 	}
-	for _, id := range runDirs(out) {
+	for _, id := range runDirs(out, sp) {
 		add(id)
 	}
 	for _, id := range planned {
@@ -847,6 +825,12 @@ func runViews(sp M, out string, feedLimit int) []M {
 	views := make([]M, 0, len(ids))
 	for _, id := range ids {
 		views = append(views, runView(sp, out, id, util.Contains(planned, id), feedLimit))
+	}
+	asked := runner.InQuestion(out)
+	for _, view := range views {
+		if slices.Contains(asked, pstr(view["id"])) {
+			view["verify"] = nil
+		}
 	}
 	return views
 }
@@ -1064,6 +1048,9 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
+	if err := runner.Question(out, false); err != nil {
+		kind, blocker = "question", err.Error()
+	}
 	leftWorker, leftCall := "", ""
 	if sp != nil {
 		leftWorker, leftCall = runner.LeftProblem(sp)
@@ -1071,7 +1058,7 @@ func outputView(sp M, out string, runs []M) M {
 	if leftCall != "" {
 		leftCall = strings.ToUpper(leftCall[:1]) + leftCall[1:]
 	}
-	if kind == nil || kind == "complete" {
+	if kind == nil || kind == "complete" || kind == "question" {
 		if leftWorker != "" {
 			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}
@@ -1277,7 +1264,23 @@ func modelSuggestions(harness string, seen map[string][]any) []any {
 	return append(out, seen[harness]...)
 }
 
-func trialView(trial string, sp M, loadErr string, out string) M {
+// ownNotes keeps the last answer for a moment: the page asks every few seconds, and a project can have thousands of files.
+var ownNotes struct {
+	sync.Mutex
+	key, says string
+	at        time.Time
+}
+
+func runsAsYou(trial, plan string, sp M, items []spec.PlanItem) string {
+	ownNotes.Lock()
+	defer ownNotes.Unlock()
+	if key := trial + "\n" + plan; ownNotes.key != key || time.Since(ownNotes.at) > 10*time.Second { // the plan does not cover a script outside the project
+		ownNotes.key, ownNotes.says, ownNotes.at = key, strings.Join(spec.OwnNotes(sp, items), ""), time.Now()
+	}
+	return ownNotes.says
+}
+
+func trialView(trial string, sp M, loadErr, out, plan string) M {
 	data, _ := os.ReadFile(trial)
 	text := strings.ToValidUTF8(string(data), "�")
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n") // read_text's universal newlines
@@ -1362,8 +1365,9 @@ func trialView(trial string, sp M, loadErr string, out string) M {
 		planned = append(planned, spec.PlanItem{Cell: c, Rep: 1})
 	}
 	extra := M{
-		"runs_as_you": strings.Join(spec.OwnNotes(sp, planned), ""), // before any check, for one press checks and starts
-		"id":          t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
+		"runs_as_you":  runsAsYou(trial, plan, sp, planned), // before any check, for one press checks and starts
+		"report_payer": spec.ReportPayer(sp, planned),
+		"id":           t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
 		"timeout_seconds": t["timeout_seconds"], "narrate_timeout_seconds": t["narrate_timeout_seconds"],
 		"repetitions": t["repetitions"], "parallel": t["parallel"], "max_budget_usd": t["max_budget_usd"],
 		"materials": materials, "human": task["human"], "fixture_dir": fixture, "identity_cmd": task["identity_cmd"],
@@ -1594,7 +1598,7 @@ func describe(e M) string {
 	case "again_undone":
 		return "Put trial.toml back as it was before Run again"
 	case "attempt_added":
-		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ", ")
+		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ". ")
 	case "left_stopped":
 		return "Stopped the worker that a dead ajx left (" + py(e["run"]) + "). Its cleanup did not run: the trial file cannot name the attempt now"
 	case "restart_requested":
@@ -1744,9 +1748,9 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		}
 		output["blocker"] = strings.Replace(util.S(output["blocker"]), freshOrUndo, says, 1)
 	}
-	_, same := againRuns(sp, out, "same-folder", entries)
+	reps, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)
-	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
+	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh, "later": laterSays(sp, out, reps)}
 	process := processView(trial, entries, job, out, ready, restarts)
 	if process["state"] == "idle" { // else a run is at work, which can still do it
 		for _, left := range util.Maps(cleanupsLeft(trial, out)) { // as `ajx status` says it, of a cleanup that has no recorded end
@@ -1809,7 +1813,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, foreignLock(out))
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
-		"trial": trialView(trial, sp, loadErr, out),
+		"trial": trialView(trial, sp, loadErr, out, sha),
 		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"], "parts": plan["parts"],
 			"approval": approval(entries, sha), "ready_to_start": readyToStart, "not_ready": notReady},
 		"readiness":     ready,

@@ -282,6 +282,7 @@ class Harness:
     plugin_name = "base"
     binary = None                 # executable name, for availability/doctor
     version_argv = None
+    says_in_pieces = False        # its words come in small pieces, which normalize joins
     can_resume = False            # can re-enter the worker's own session to self-narrate
     can_report = False            # fresh reporting call with restricted tool permissions
     clean_supported = False       # can run with user skills/memory/MCP/instructions disabled
@@ -368,7 +369,7 @@ class Harness:
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
                                  record=record, container=_container_of(ctx["runner"], full_argv, full_env),
-                                 stray=ctx.get("stray") if own_docker else None)
+                                 stray=ctx.get("stray") if own_docker else None, pieces=self.says_in_pieces)
             if call:
                 end_call(call, ctx)
                 if proc.pop("process_record", None):   # of the owner, which is over
@@ -521,9 +522,11 @@ class Auth:
         """Harness CLI args this profile needs (e.g. codex -c model_provider=...)."""
         return [resolve(a) for a in (self.conf.get("args") or [])]
 
+    kept_from_agent = ()  # what the type itself unsets: for the agent, not for the trial's commands (payers.for_commands)
+
     def unset(self):
         """Env vars to remove so a different provider in the caller's env does not leak in."""
-        return list(self.conf.get("unset") or [])
+        return [*self.kept_from_agent, *(self.conf.get("unset") or ())]
 
     def prepare(self, ctx):
         """Hook to copy credentials into an isolated config dir, etc. Never log secret values."""

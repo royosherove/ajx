@@ -136,6 +136,48 @@ class RunRefusesUnknownAttemptTest(OneAttemptCase):
         self.assertEqual(self.changed(before, self.files()), [])
 
 
+class OwnFolderInRunsTest(OneAttemptCase):
+    """Fault H942: a folder of the person in runs/ ended a paid run with exit 2, and the advice was to pay for all of it again."""
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180, env=self.env)
+
+    def repetitions(self, was, now):
+        self.trial.write_text(self.trial.read_text().replace(f"repetitions = {was}", f"repetitions = {now}"))
+
+    def workers(self):
+        return sum(call.startswith("execute ") for call in self.model_calls())
+
+    def test_a_folder_of_the_person_in_runs_ends_no_paid_run(self):
+        runs = self.out / "runs"
+        for name, text in (("jottings/a.md", "mine"), ("exp-r1/run.md", "mine"), ("lr-r1/state.json", '{"lr": 1}')):
+            (runs / name).parent.mkdir()
+            (runs / name).write_text(text)
+        self.repetitions(3, 4)
+        for args in (("run", self.trial), ("status", self.trial), ("status", self.out), ("report", self.trial, "--no-synthesis")):
+            res = self.cli(*args)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotRegex(res.stdout, "jottings|exp-r1|lr-r1")
+        self.assertEqual((self.workers(), (runs / "jottings/a.md").read_text(), len(self.files())), (8, "mine", 11))
+
+        # a-r4 loses its state. In the plan it is refused, and outside it too, before a worker for b-r3 is paid
+        (runs / "a-r4/state.json").unlink()
+        shutil.rmtree(runs / "b-r3")
+        res = self.cli("run", self.trial)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("a-r4: state.json is missing from a nonempty run directory", res.stderr)
+        self.repetitions(4, 3)
+        for cmd in ("run", "status", "doctor"):
+            res = self.cli(cmd, self.trial)
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn(f"move `{runs / 'a-r4'}` out of `runs/`", res.stdout + res.stderr)
+            self.assertNotIn("use a new output folder", res.stdout + res.stderr)
+        self.assertEqual(self.workers(), 8)   # none was paid before the refusal
+        (runs / "a-r4").rename(self.tmp / "a-r4")
+        res = self.cli("run", self.trial)
+        self.assertEqual((res.returncode, self.workers()), (0, 9), res.stdout + res.stderr)
+
+
 class RunOneAttemptInParallelTest(RunOneAttemptTest):
     parallel = 2
 

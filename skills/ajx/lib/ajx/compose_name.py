@@ -206,6 +206,11 @@ def speaks_of_docker(spec):
     return any(map(_WORKS_WITH_DOCKER.search, texts))
 
 
+def counts_as_workers(spec):
+    """Stands before the cleanup of an attempt whose ajx was killed; "" for a trial without docker."""
+    return "What came into docker while its worker worked can count as the worker's. A cleanup that removes such things then removes it too. " if speaks_of_docker(spec) else ""
+
+
 def _literal_names(text, file):
     """The names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is missed costs
     the person their stack. So one can be another program's password, and is only told when docker has a project of that name."""
@@ -311,6 +316,13 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         made = _seconds(at)
         if made is None or not ran(made, name != "" and name in ours):
             tell(name, "volume", item, "docker volume rm", made)
+    if words is not None:   # a proxy before docker can keep the networks away, and then nobody removes one
+        lines, whole = compose_left.ask(docker, None, "network", "ls", "--filter", "type=custom", "--format", f'{{{{.ID}}}}\t{{{{.Name}}}}\t{{{{.Label "{_PROJECT}"}}}}\t{{{{.CreatedAt}}}}', most=max(0.01, end - time.monotonic()))
+        silent = silent or not whole and time.monotonic() >= end
+        for _, item, name, at, *_ in ([*line.split("\t"), "", "", ""] for line in lines):
+            made = _seconds(re.sub(r"\.\d+", "", " ".join(at.split()[:3])), "%Y-%m-%d %H:%M:%S %z")
+            if made is None or not ran(made, name != "" and name in ours):
+                tell(name, "network", item, "docker network rm", made)
     return [(what, *rest) for what, rest in found.items()][:3], silent and not found
 
 

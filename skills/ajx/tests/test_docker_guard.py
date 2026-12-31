@@ -28,7 +28,7 @@ class DockerGuardTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
-    def run_it(self, command, at="teardown", theirs="container shop-db-1\nvolume shop_data\n", stdin="", since=""):
+    def run_it(self, command, at="teardown", theirs="container shop-db-1\nvolume shop_data\nnetwork devnet\n", stdin="", since=""):
         guard = self.dir / "it's a guard"
         guard.mkdir(exist_ok=True)
         for name, text in TABLE["theirs"].items():
@@ -50,6 +50,22 @@ class DockerGuardTest(unittest.TestCase):
                 self.assertEqual(held, want, done.stderr)
                 self.assertEqual(done.returncode == 1 and "ajx did not run this" in done.stderr, bool(want), done.stderr)
                 self.assertTrue(there or not want)
+
+    def test_a_full_disk_and_a_list_that_is_gone(self):
+        done, held, there = self.run_it("ulimit -f 0; docker compose -p shop down -v")
+        self.assertTrue(there and done.returncode, done.stderr)
+        done, held, there = self.run_it('rm "$1/theirs"; docker compose -p shop down -v || true')
+        self.assertEqual((held, there), ("lost", True), done.stderr)
+
+    def test_the_shell_of_macos_can_read_it(self):
+        script = re.sub(r"#.*", "", (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
+        for found in re.finditer(r"\$\((?!\()", script):   # bash 3.2 takes the ) of a case in there for the end
+            depth = 0
+            for end in range(found.start() + 1, len(script)):
+                depth += {"(": 1, ")": -1}.get(script[end], 0)
+                if not depth:
+                    break
+            self.assertNotRegex(script[found.start():end], r"\bcase\b")
 
     def test_all_else_comes_as_it_was_typed(self):
         done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")

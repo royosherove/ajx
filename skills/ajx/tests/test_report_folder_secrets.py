@@ -133,6 +133,18 @@ class ReportFolderSecretsTest(unittest.TestCase):
         self.assertEqual((own / ".gitignore").read_text(), "*.log\n")
 
     @unittest.skipUnless(shutil.which("git"), "no git")
+    def test_an_attempt_that_is_moved_aside_is_as_open_as_the_others(self):
+        self.git("init", "-q", ".")
+        out = self.root / "ajx-reports" / "p" / "t"
+        util.own_output(out)
+        for rules, taken in (("", True), ("/runs/\n", False)):   # Go: TestAnAttemptThatIsMovedAsideIsAsOpenAsTheOthers
+            (out / ".gitignore").write_text(util.IGNORE_ALL.removesuffix("*\n") + rules)
+            aside = out / "replaced" / f"c-r1-{taken}"
+            util.own_folder(aside, ours=True, top=out, siblings=True)
+            (aside / "state.json").write_text("{}")
+            self.assertEqual(f"replaced/{aside.name}/state.json" in self.git("status", "--porcelain", "-uall"), taken)
+
+    @unittest.skipUnless(shutil.which("git"), "no git")
     def test_the_consoles_folder_is_left_out_of_git(self):
         self.git("init", "-q", ".")
         (self.root / ".ajx-console").mkdir()   # an older ajx made it

@@ -30,7 +30,7 @@ func ownFiles(sp M, out string) (map[string]M, []any) {
 		return seen.each, seen.listed
 	}
 	start := time.Now()
-	ids := runDirs(out)
+	ids := runDirs(out, sp)
 	states := make([]M, len(ids))
 	for i, id := range ids {
 		states[i] = readMap(filepath.Join(out, "runs", id, "state.json"))

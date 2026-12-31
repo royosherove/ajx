@@ -74,14 +74,15 @@ func taskWarnings(sp util.M) []string {
 
 // trialWarnings are the warnings about the trial as a whole, in the order
 // validate and the dry run print them.
-func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
-	warnings := append(append(append(taskWarnings(sp), spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...), runner.PreparedInside(sp, plan)...)
+func trialWarnings(sp util.M, plan []spec.PlanItem) (warnings, notes []string) {
+	starting, notes := spec.StartingFileWords(sp)
+	warnings = append(append(append(taskWarnings(sp), starting...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...), runner.PreparedInside(sp, plan)...)
 	warnings = append(append(warnings, spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), append(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan)...)...)
 	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.PortWarnings(sp, plan)...), spec.OwnServerWarnings(sp, plan)...)
 	warnings = append(warnings, spec.CargoWarnings(sp, plan)...)
-	return append(warnings, spec.ShellWarnings(sp, plan)...)
+	return append(warnings, spec.ShellWarnings(sp, plan)...), notes
 }
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
@@ -164,14 +165,14 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 		}
 	}
 	done := util.SayWhenSlow()
-	warnings := trialWarnings(sp, plan)
+	warnings, calm := trialWarnings(sp, plan)
 	done()
 	for _, w := range slices.Concat(warnings, envcheck.ShellSyntaxWarnings(sp), util.Uniq(unfilled)) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}
 	r.doc["notes"] = []any{}
-	for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.OwnNotes(sp, plan)) {
+	for _, n := range slices.Concat(calm, spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
 		r.line("NOTE %s", n)
 		r.list("notes", n)
 	}

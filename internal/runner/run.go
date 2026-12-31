@@ -40,6 +40,7 @@ type Run struct {
 	Rep        int
 	Log        func(string)
 	RunID      string
+	token      string // the run_token that it is to get
 	OutDir     string
 	RunDir     string
 	StatePath  string
@@ -62,12 +63,20 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	guardFolder     string   // see guardDocker, and the next eight
+	guardFolder     string   // see guardDocker, and the next eleven
+	guardAlso       string   // see guardPlaces
+	guardAlone      error    // why there is none
+	dockerNoted     bool
+	noteLost        bool   // it could not be written
+	notesOff        string // see notesFail
 	guardFiles      map[string]string
 	guardAsked      bool
 	guardTold       bool
 	guardMissing    M
 	dockerKnown     map[string]bool
+	dockerFrom      string // the first command of this ajx
+	preparedHere    bool   // by this ajx
+	dockerGap       bool   // something came into docker before this ajx, while none worked on the attempt
 	dockerHangs     bool
 	dockerIs        string // the server at the last look
 	afterDocker     func()
@@ -132,15 +141,14 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 // state file is not permission to replay a partially recorded attempt, or to
 // write over files ajx did not make. Asked before anything is created.
 func stateMissing(dir, id string) error {
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-		if _, err := os.Stat(filepath.Join(dir, "state.json")); errors.Is(err, os.ErrNotExist) {
-			return spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
-				"preserve this evidence and use a new output directory", id)
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if spec.NothingBegan(dir) {
+		return nil
 	}
-	return nil
+	_, err := os.Stat(filepath.Join(dir, "state.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return spec.Errorf("%s: state.json is missing from a nonempty run directory; %s", id, spec.NoState(dir))
+	}
+	return err
 }
 
 // asRan is the trial and the cell for the cleanup of a recorded attempt: the cell
@@ -632,10 +640,10 @@ func (r *Run) needManaged() (plugin.ManagedRunner, error) {
 func (r *Run) shellEnv(ctx *plugin.Ctx) map[string]string {
 	if r.EnvironmentProfile != nil {
 		if mr := r.managed(); mr != nil {
-			return mr.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+			return mr.ChildEnv(ctx.CheckEnv, ctx.CommandsUnset())
 		}
 	}
-	return envcheck.CommandEnv(ctx.Env, ctx.UnsetEnv, ctx.RunToken, ctx.Spec)
+	return envcheck.CommandEnv(ctx.Env, ctx.CommandsUnset(), ctx.RunToken, ctx.Spec)
 }
 
 // interrupted reports whether the run's context was cancelled.
@@ -1001,7 +1009,7 @@ func (r *Run) stagePrepare() error {
 	if len(r.goneValues()) > 0 { // given to the [[preflight]] of a try before; its marks are made with that token
 		r.State["given_before"] = pick(r.State, "run_token", "given", "given_before")
 	}
-	r.State["run_token"] = randHex()
+	r.State["run_token"], r.token = cmp.Or(r.token, randHex()), ""
 	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	r.State["given"] = M{}
 	r.State["compose_project"] = strings.ToLower(filepath.Base(util.S(paths["workspace"]))) // its absence marks an older ajx (olderCompose)
@@ -1076,6 +1084,7 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("environment authentication configuration is not ready: %s", strings.Join(problems, "; "))
 	}
 	r.recordShell()
+	r.addGiven()
 	if r.EnvironmentProfile != nil {
 		mr, err := r.needManaged()
 		if err != nil {
@@ -1098,6 +1107,13 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.linksChanged(workspace)
+		for _, tool := range util.Maps(util.Get(report, "inventory", "tools")) {
+			for _, key := range []string{"stdout", "stderr"} {
+				if text := util.S(tool[key]); text != "" {
+					tool[key] = r.ProgramVersion(text, nil)
+				}
+			}
+		}
 		r.State["environment_report"] = report
 		if err := r.writeJSON("environment.json", M{"execution_environment": report,
 			"agent_configuration": r.State["agent_configuration"]}); err != nil {
@@ -1167,6 +1183,7 @@ func (r *Run) stagePrepare() error {
 				if err != nil {
 					interruptedCmd = true
 				}
+				r.afterDocker() // on record before the next one: a kill in that one, and this attempt is prepared again
 				return res
 			},
 		})
@@ -1318,13 +1335,21 @@ func (r *Run) stagePrepare() error {
 			probes[k] = probe(ctx.Context(), DefaultProbes[k])
 		}
 		probes["os"] = platformText()
-		harnessFacts = M{"version_before": r.Harness.Version(), "available": r.Harness.Available()}
+		harnessFacts = M{"version_before": r.ProgramVersion(r.Harness.Version(), nil), "available": r.Harness.Available()}
 	}
+	spec.NoteWorkspace(r.Spec, ctx.Workspace) // a [[setup]] can have brought it
 	checks, view := envcheck.InspectCell(r.Spec, r.Cell, r.Harness, r.Auth, r.Runner, ctx.Workspace, ctx,
 		envcheck.InspectOpts{Identities: true})
 	checks, view = util.MapOr(checks), util.MapOr(view)
 	if err := r.checkInterrupt(); err != nil {
 		return err
+	}
+	defaultIdentity := envcheck.DefaultIdentityWarning(checks, r.Answer)
+	for _, key := range []string{"task_identity", "default_aws_identity"} {
+		checks[key] = r.identityGiven(checks[key])
+	}
+	if text := util.S(checks["auth_identity"]); text != "" {
+		checks["auth_identity"] = r.Answer(text)
 	}
 	productVersion, err := r.productVersion(ctx, nil)
 	if err != nil {
@@ -1398,7 +1423,7 @@ func (r *Run) stagePrepare() error {
 	if len(problems) > 0 {
 		r.Log(fmt.Sprintf("[%s] auth warnings: %s", r.RunID, pyList(problems)))
 	}
-	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks),
+	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), defaultIdentity,
 		r.imageUser(ctx)) {
 		if warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
@@ -1559,7 +1584,7 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 		}
 		text := strings.TrimSpace(util.OrStr(util.S(result["stdout"]), util.S(result["stderr"])))
 		if exitZero(result) && text != "" {
-			version = firstLine(text, 160)
+			version = r.ProgramVersion(firstLine(text, 160), nil)
 		}
 	}
 	return M{"available": exitZero(available), "version_before": version, "checked_in": "agent environment"}, nil
@@ -1597,6 +1622,7 @@ func (r *Run) stageExecute() error {
 	if r.crowd != nil {
 		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
 	}
+	exec["output_note"] = r.Harness.Base().SaysInPieces // its words are in util.StreamNote
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	r.State["own_compose_worker"] = true // so its checks have the name too, also when an older ajx prepared the attempt
@@ -1613,7 +1639,7 @@ func (r *Run) stageExecute() error {
 	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
 		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
 	} else {
-		for _, name := range []string{"execute.raw.jsonl", "execute.stderr.txt"} { // a second name from the first line on: the worker can delete them
+		for _, name := range []string{"runner.printed.execute.json", "execute.raw.jsonl", "execute.stderr.txt"} { // a second name from the first line on: the worker can delete them
 			if r.reports == nil {
 				break
 			} else if f, err := os.OpenFile(filepath.Join(r.RunDir, name), os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
@@ -1623,6 +1649,13 @@ func (r *Run) stageExecute() error {
 		}
 		r.keepOutput(true)
 		proc, executeErr = r.Harness.Execute(ctx)
+		pages := util.MapOr(r.State["pages"])
+		raw := filepath.Join(r.RunDir, "execute.raw.jsonl")
+		pages["execute.raw.jsonl"] = spec.PageSums(raw)
+		if printed, ok := util.Streams.Load(raw); ok { // not what lies there: a person can have changed it
+			pages["execute.raw.jsonl"] = []any{printed}
+		}
+		r.State["pages"] = pages
 	}
 	if proc == nil {
 		proc = M{}
@@ -1645,6 +1678,7 @@ func (r *Run) stageExecute() error {
 		merged["attempts_at_once"] = int64(r.crowd.taskEnded(r))
 	}
 	r.State["execute"] = merged
+	r.noteWorkerError(nil)
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
 	}
@@ -1803,7 +1837,7 @@ func (r *Run) stageVerify() (err error) {
 	defer r.guardDocker(ctx, "verify")()
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
-		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
+		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.CommandsUnset()), ctx.Workspace,
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)
@@ -2127,7 +2161,7 @@ func (r *Run) endedWellOnce() []string {
 		return nil
 	}
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-	began := util.OrStr(util.S(util.Get(r.stages(), "prepare", "started_at")), util.S(util.Get(r.stages(), "prepare", "at")))
+	began := spec.PreparedAt(r.State)
 	var well, bad []string
 	for _, rec := range util.Maps(saved) {
 		if util.S(rec["started_at"]) < began {
@@ -2349,9 +2383,10 @@ func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
 }
 
 // othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
-// that they name and that this attempt may not have made. The person can have started it since.
+// that they name and that this attempt may not have made. The person can have started it since. The script before docker
+// holds that too (lookAtDocker), but it does not see `sudo docker` or a full path: there only these words tell.
 func (r *Run) othersStack(ctx *plugin.Ctx) string {
-	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
+	if r.beganHere && !r.dockerGap && (r.preparedHere || r.dockerKnown != nil || !r.usesDocker()) || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""
 	}
 	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))
@@ -2685,7 +2720,7 @@ func (r *Run) stageTeardown() error {
 			env["harness_version_after"] = facts["version_before"]
 		}
 	} else {
-		env["harness_version_after"] = r.Harness.Version()
+		env["harness_version_after"] = r.ProgramVersion(r.Harness.Version(), util.Get(env, "harness", "version_before"))
 	}
 	if r.workerRan { // a cleanup that comes later says nothing about the product the worker had
 		env["product_version_after"] = nil
@@ -2738,6 +2773,15 @@ func (r *Run) stageNormalize() error {
 	if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), tel); err != nil {
 		return err
 	}
+	r.noteWorkerError(tel)
+	still := r.canHaveIt("This stage did not make %s anew: they can still have what was taken out", "journey.md", "asks.json", "asks.md", "final-message.txt", "report.html", "pretty-journey.html")
+	if util.Truthy(tel["left_out"]) {
+		still = fmt.Sprintf(", and %s texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "+
+			"`rm %s`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again%s", pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still)
+	}
+	if file := util.OutputChanged(r.RunDir, r.State); still != "" && file != "" {
+		r.Log(fmt.Sprintf("[%s] NOTE %s%s. So the events and the digest have only what stands there now%s", r.RunID, file, util.WasChanged, still))
+	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
 		row := M{}
@@ -2760,17 +2804,45 @@ func (r *Run) stageNormalize() error {
 	if err != nil {
 		return err
 	}
-	if err := writeText(filepath.Join(r.RunDir, "digest.md"),
+	if err := r.writePlain("digest.md",
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{})); err != nil {
 		return err
 	}
-	return writeText(filepath.Join(r.RunDir, "digest.narrator.md"),
+	return r.writePlain("digest.narrator.md",
 		evidence.BuildDigest(r.Spec, r.Cell, r.State, tel, verify, environment, evidence.DigestOpts{OmitVerification: true}))
+}
+
+// canHaveIt: of these files, those that are there can have what a person took out of the recorded output. ajx does not look for it.
+func (r *Run) canHaveIt(said string, names ...string) string {
+	names = slices.DeleteFunc(names, func(name string) bool { return !lexists(filepath.Join(r.RunDir, name)) })
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". "+said+", and so can an export. `grep -rlF 'part-of-it' %s` (a part of it in the place of `part-of-it`) names each file of these reports that has it. Take it out there first, then %s makes the pages anew",
+		strings.Join(names, ", "), util.ShellQuote(r.OutDir), spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
+}
+
+// writePlain writes a page without a mark. What a person wrote in the one of before is kept beside it.
+func (r *Run) writePlain(name, text string) error {
+	if err := spec.WritePlain(filepath.Join(r.RunDir, name), text, r.State["pages"]); err != nil {
+		return err
+	}
+	r.wrotePage(name)
+	return nil
+}
+
+// wrotePage notes in the state how ajx wrote this page: the person can write in it later.
+func (r *Run) wrotePage(name string) {
+	pages, path := util.MapOr(r.State["pages"]), filepath.Join(r.RunDir, name)
+	if is, err := os.Lstat(path); err == nil && util.WroteIt(is) {
+		pages[name] = spec.PageSums(path)
+	}
+	r.State["pages"] = pages
 }
 
 func (r *Run) writeJourney(text, provenance string) error {
 	header := "<!-- provenance: " + provenance + " -->\n"
-	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
+	if err := r.writePlain("journey.md", header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
 	r.State["journey_provenance"], r.retold = provenance, true
@@ -2828,7 +2900,7 @@ func (r *Run) stageNarrate() error {
 	if err != nil {
 		return err
 	}
-	if err := writeText(filepath.Join(r.RunDir, "narrate.prompt.md"), prompt); err != nil {
+	if err := cmp.Or(r.writePlain("narrate.prompt.md", prompt), r.save()); err != nil { // a kill can come in the call
 		return err
 	}
 	var proc M
@@ -2839,7 +2911,19 @@ func (r *Run) stageNarrate() error {
 	if r.Harness.Base().CanResume {
 		failure = M{"category": "session_unavailable", "message": "the execution has no resumable session identifier"}
 	}
-	if r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id")) {
+	resumes := r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id"))
+	taken, pages := "", util.MapOr(r.State["pages"])
+	if file := util.OutputChanged(r.RunDir, r.State); resumes && file != "" {
+		taken = file + util.WasChanged
+	} else if pages["digest.narrator.md"] != nil && spec.WhyKept(filepath.Join(r.RunDir, "digest.narrator.md"), pages) != "" {
+		taken = "digest.narrator.md was changed after ajx wrote it"
+	}
+	if resumes && taken != "" {
+		resumes = false
+		failure["message"] = taken + ", and the agent's own session can still have what was taken out"
+		r.Log(fmt.Sprintf("[%s] the worker is not asked for its journey: %s", r.RunID, failure["message"]))
+	}
+	if resumes {
 		failure = M{"category": "resume_no_result", "message": "the resumed harness returned no narration result"}
 		r.addGiven()
 		p, err := r.Harness.Narrate(ctx, prompt)
@@ -2869,6 +2953,10 @@ func (r *Run) stageNarrate() error {
 			}
 			narrateTel = ntel
 			text = strings.TrimSpace(util.S(ntel["final_text"]))
+			if file := util.OutputChanged(r.RunDir, r.State); file != "" {
+				r.Log(fmt.Sprintf("[%s] NOTE %s was changed while the agent told its journey, and its session still had all of it%s", r.RunID, file,
+					r.canHaveIt("The journey, the pages made from it, and %s can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json")))
+			}
 		}
 	}
 	rejected := ""
@@ -2972,7 +3060,14 @@ func (r *Run) stageExtract() error {
 	if len(missing) > 0 {
 		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
-	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
+	told := spec.WhyKept(filepath.Join(r.RunDir, "journey.md"), r.State["pages"]) == ""
+	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir, func() error {
+		r.wrotePage("extract.prompt.md")
+		return r.save() // a kill can come in the call
+	})
+	if told { // it can have corrections now
+		r.wrotePage("journey.md")
+	}
 	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
 		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
 	}
@@ -3141,6 +3236,12 @@ func (r *Run) stageMeasure() error {
 func (r *Run) stageRender() error {
 	if _, err := render.WriteRunJSON(r.Spec, r.Cell, r.Rep, r.RunDir, r.State, r.Harness, r.Auth, r.Runner); err != nil {
 		return err
+	}
+	made, err := os.Lstat(filepath.Join(r.RunDir, "events.jsonl"))
+	for _, name := range []string{"execute.raw.jsonl", "runner.printed.execute.json"} {
+		if is, no := os.Lstat(filepath.Join(r.RunDir, name)); err == nil && no == nil && is.ModTime().After(made.ModTime()) && util.OutputChanged(r.RunDir, r.State) == name {
+			r.Log(fmt.Sprintf("[%s] NOTE %s%s, after the events were made from it%s", r.RunID, name, util.WasChanged, r.canHaveIt("report.html and pretty-journey.html, which are made now, and %s can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json")))
+		}
 	}
 	return render.RunReport(r.RunDir)
 }

@@ -623,9 +623,10 @@ func declare(run M, runDir string, tel M) error {
 	if text != "" {
 		text += "\n"
 	}
-	if err := util.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(runDir, evidence.FinalMessageFile), text, nil); err != nil {
 		return err
 	}
+	run["final_message_sha256"] = util.Sha256Bytes([]byte(text))
 	if file != nil || before > 0 {
 		run["final_message"] = M{"characters": int64(util.RuneLen(whole)), "file": file, "earlier_lines": int64(before)}
 	}
@@ -1453,6 +1454,42 @@ func RefreshOutcome(runDir string) (err error) {
 	return nil
 }
 
+// AsOnDisk names the pages of a run that are not as ajx wrote them, and what they do not say for that reason: an export copies them all as
+// they are. "": none. With another verdict on them than the checks have now they cannot be handed on: that is the error.
+func AsOnDisk(runDir, changed string) (string, error) {
+	var names []string
+	missing := false // then the export says so itself
+	for _, name := range []string{"report.html", "pretty-journey.html", "asks.md"} {
+		_, err := os.Lstat(filepath.Join(runDir, name))
+		missing = missing || err != nil
+		if edited, _ := util.EditedPage(filepath.Join(runDir, name)); edited || !util.PageMarked(filepath.Join(runDir, name)) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	why := strings.Join(names, ", ") + ": changed after ajx wrote it, or written by an older ajx"
+	said := why + ". So the pages were copied as they are in " + runDir + ", and not made anew"
+	run := util.ReadMap(filepath.Join(runDir, "run.json"))
+	if util.S(run["changed_since_this_run"]) != changed {
+		said += ". They do not say what changed in the trial since"
+	}
+	shown := run["task_outcome_verified"]
+	if missing || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && shown != nil || run["task_outcome_verified"] == nil {
+		return said, nil
+	} else if pyfmt.Equal(run["task_outcome_verified"], shown) {
+		return said + ". The checks have other results now than these pages can show", nil
+	}
+	verdict := "an older verdict (" + pyfmt.Str(shown) + ")"
+	if shown == nil {
+		verdict = "a verdict that is not on record in run.json"
+	}
+	return "", fmt.Errorf("the pages in %s show %s, and the checks say %s now. Nothing was written. ajx did not make them anew by itself, for they are not as it wrote them (%s), and "+
+		"what you took out could be in them again. %s makes those of this attempt anew, without a model call, and keeps yours beside them. Look at the new ones, then export", runDir, verdict, pyfmt.Str(run["task_outcome_verified"]), why,
+		spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), "`ajx run <trial> --runs "+filepath.Base(runDir)+" --stages render --no-synthesis`"))
+}
+
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
 // changedSince names files that changed after the run (spec.InputList).
@@ -1536,9 +1573,19 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	}
 	if fresh := evidence.WithVerification(digest, verify, state); fresh != digest && !util.Truthy(run["example"]) {
 		digest = fresh
-		if err := util.WriteFile(filepath.Join(runDir, "digest.md"), []byte(digest), 0o644); err != nil {
+		path := filepath.Join(runDir, "digest.md")
+		if sums := util.List(util.MapOr(state["pages"])["digest.md"]); !spec.VerdictKnown(path, sums) { // words elsewhere in it stay where they are
+			if err := util.KeepPage(path, util.OrStr(spec.WhyKept(path, state["pages"]), "was changed after ajx wrote it")); err != nil {
+				return err
+			}
+		}
+		if err := util.WriteFile(path, []byte(digest), 0o644); err != nil {
 			return err
 		}
+	}
+	digestAt := filepath.Join(runDir, "digest.md")
+	if sums := spec.PageSums(digestAt); len(sums) > 2 && !util.Truthy(run["example"]) && spec.VerdictKnown(digestAt, util.List(util.MapOr(state["pages"])["digest.md"])) {
+		run["digest_checks"] = sums[2]
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1766,8 +1813,8 @@ func sortedSet(items []string) []any {
 	return out
 }
 
-func listRuns(runsDir string) ([]string, error) {
-	entries, err := os.ReadDir(runsDir)
+func listRuns(sp M, out string) ([]string, error) {
+	ids, err := spec.AttemptsIn(out, sp)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1775,12 +1822,10 @@ func listRuns(runsDir string) ([]string, error) {
 		return nil, err
 	}
 	var dirs []string
-	for _, e := range entries {
-		p := filepath.Join(runsDir, e.Name())
-		if st, err := os.Stat(p); err == nil && st.IsDir() {
-			if _, err := os.Stat(filepath.Join(p, "state.json")); err == nil {
-				dirs = append(dirs, p)
-			}
+	for _, id := range ids {
+		p := filepath.Join(out, "runs", id)
+		if _, err := os.Stat(filepath.Join(p, "state.json")); err == nil {
+			dirs = append(dirs, p)
 		}
 	}
 	sort.SliceStable(dirs, func(i, j int) bool {
@@ -1840,7 +1885,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		return nil, &ForeignError{found}
 	}
 	runsDir := filepath.Join(out, "runs")
-	dirs, err := listRuns(runsDir)
+	dirs, err := listRuns(sp, out)
 	if err != nil {
 		return nil, err
 	}
@@ -1922,6 +1967,16 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if o.ChangedSince != "" {
 		consistency["changed_since_these_runs"] = o.ChangedSince
 	}
+	agents := map[string]int{}
+	for _, r := range rows {
+		agents[pyfmt.Str(r["harness"])]++
+	}
+	if slices.ContainsFunc(rows, func(r M) bool {
+		return util.VersionInPart(util.S(r["harness_version"])) && agents[pyfmt.Str(r["harness"])] > 1
+	}) {
+		consistency["harness_versions_note"] = "For some run only a part of the harness version is on record, as ajx holds back what could be a key or password. " +
+			"ajx cannot tell whether runs with the same number, or one without a number, had the same version."
+	}
 	sharing := 0
 	for _, c := range util.Maps(sp["cells"]) {
 		if spec.SharesHome(sp, c) {
@@ -1969,6 +2024,11 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	// Asked again: the reporter call takes a while, and another step may have written here meanwhile.
 	if found := foreignPages(out); len(found) > 0 {
 		return nil, &ForeignError{found}
+	}
+	if note, err := util.OwnOutput(out); err != nil { // `ajx report` before the first run makes the folder
+		return nil, err
+	} else if note != "" {
+		log(note)
 	}
 	if err := pyfmt.WriteJSON(filepath.Join(out, "matrix.json"), matrix); err != nil {
 		return nil, err

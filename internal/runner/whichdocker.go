@@ -37,19 +37,23 @@ func (r *Run) whichDocker(docker string, env []string) (id string) {
 
 // dockerNow is dockerHere for an attempt that nobody works on.
 func (r *Run) dockerNow() (docker string, env []string) {
-	ctx := &plugin.Ctx{}
+	ctx := &plugin.Ctx{State: r.State}
 	if auth, err := spec.AuthFor(r.Spec, r.Cell, ""); err == nil {
-		ctx.CheckEnv, ctx.UnsetEnv = spec.WorkerEnv(r.Spec, r.Cell, auth), auth.Unset()
+		ctx.Auth, ctx.CheckEnv, ctx.UnsetEnv = auth, spec.WorkerEnv(r.Spec, r.Cell, auth), auth.Unset()
 	}
 	docker, env, _ = r.dockerHere(ctx)
 	return docker, env
 }
+
+// pathOfHost: what follows the host in an address can be a secret. A socket has no host.
+var pathOfHost = regexp.MustCompile(`^(\w+://[^/?#]+)[/?#].+`)
 
 // whereDocker names it for the person: context (address, server).
 func (r *Run) whereDocker(docker string, env []string, id string) string {
 	name, address := "default", "address unknown"
 	if lines, _ := util.AskDocker(dockerWaits, docker, env, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}"); len(lines) == 1 {
 		name, address, _ = strings.Cut(lines[0], "\t")
+		address = pathOfHost.ReplaceAllString(address, "$1/...")
 	}
 	return fmt.Sprintf("%s (%s, server %.8s)", name, address, id)
 }
@@ -128,7 +132,13 @@ func (r *Run) dockerIsRight(docker string, env []string) {
 
 // setupSwitched: a setup typed `docker context use`. That server is the attempt's, by the script's note of it, also after a kill.
 func (r *Run) setupSwitched(docker string, env []string) {
-	note, _ := os.ReadFile(filepath.Join(util.OrStr(r.guardFolder, filepath.Join(r.RunDir, guardName)), "switched"))
+	var note []byte
+	for _, place := range append(r.guardPlaces(), filepath.Join(r.RunDir, guardName)) {
+		if text, err := os.ReadFile(filepath.Join(place, "switched")); err == nil {
+			note = text
+			break
+		}
+	}
 	was := util.S(util.Map(r.State["docker_seen"])["server"])
 	if id := strings.TrimSpace(string(note)); id != "" && was != "" && id != was {
 		r.takeDocker(docker, env, id)
@@ -136,5 +146,5 @@ func (r *Run) setupSwitched(docker string, env []string) {
 }
 
 func (r *Run) takeDocker(docker string, env []string, id string) {
-	r.State["docker_seen"], r.dockerKnown = M{"late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
+	r.State["docker_seen"], r.dockerKnown = M{"trial": r.trialKey(), "late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
 }

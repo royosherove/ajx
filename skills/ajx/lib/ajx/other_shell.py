@@ -50,7 +50,7 @@ def _set_here(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name not in payers.table_names(run.auth) | payers.agents_own(run.spec)[1] and (
-        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
+        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, payers.commands_unset({"auth": run.auth, "unset_env": run.auth.unset(), "state": run.state})))
 
 
 def _terminal_sets(name, names):
@@ -96,8 +96,13 @@ def yes_file(run, name):
 
 def record(run):
     """Before the first command of an attempt."""
+    run.state["shell_values"] = {"type_names": True}   # for _kept_out
+    _mark_shell(run)
+
+
+def _mark_shell(run):
     key = _key(run, True)   # without one a mark would give a short value away
-    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True, "ajx_names": True,
+    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True, "ajx_names": True, "type_names": not payers.older_commands(run.state),
                                  "values": {name: _mark(key, name, os.environ[name]) if key else "unknown" for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -110,11 +115,7 @@ def others(run, cleans, checks):
     lost = marks_lost(run)
     reaches = not run.environment_profile and (cleans or any(check["type"] not in ("shell", "http") or unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
     home, keys = payers.agents_own(run.spec)
-    in_files = functools.cache(lambda: unrun_setup.keys_in_files(run.spec, where(run), payers.AGENT_KEYS | keys))
-
-    def leads(name, now):   # a missing key leads on where a file has another one, a renewed one where a script reads it
-        sets, words = in_files()
-        return name in sets or now and name in words
+    in_files = functools.cache(lambda: unrun_setup.keys_in_files(run.spec, where(run), payers.AGENT_KEYS | keys))   # a missing key leads on where one has another, a renewed one where a script reads it
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due | payers.pays_with(run.auth):
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
@@ -123,7 +124,7 @@ def others(run, cleans, checks):
         if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
         agents = name in payers.AGENT_KEYS or name in keys
-        if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and not leads(name, now)):
+        if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and name not in in_files()):
             continue   # a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
         anew = not agents and (_terminal_sets(name, _ANEW) or name in home) or was and now and os.environ.get("CI") and _terminal_sets(name, _JOB)
         unknown = was and lost or not was and name.startswith("AJX_") and "ajx_names" not in saved   # an older ajx kept no mark of these
@@ -197,7 +198,7 @@ def accept(run):
     if said := getattr(run, "shell_told", ""):
         run.log(said)
     if getattr(run, "said_right", False):
-        record(run)
+        _mark_shell(run)
         if run.said_once:   # there is no mark for the next call to look at, so it holds for this one alone
             run.said_once.unlink(missing_ok=True)
         if run.said_lost:
@@ -208,7 +209,7 @@ def accept(run):
 def keys_missing(run, ctx, check):
     """The agent's own keys that the attempt began with and this shell does not have, for a check that failed: the product can need the same one.
     They hold no cleanup. Not for a check that only reads, nor when the check never gets the key, or the workspace has its own."""
-    names = [name for name in given.gone(run) if name in payers.AGENT_KEYS and not os.environ.get(name, "").strip() and not env_name_matches(name, ctx.get("unset_env") or ())]
+    names = [name for name in given.gone(run) if name in payers.AGENT_KEYS and not os.environ.get(name, "").strip() and not env_name_matches(name, payers.commands_unset(ctx))]
     workspace = str(ctx["workspace"])
     if not names or not any(name in check.get("run", "") for name in names) and not unrun_setup.check_reaches(run.spec, run.cell, workspace, check):
         return []

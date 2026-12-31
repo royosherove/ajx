@@ -151,7 +151,7 @@ func otherDisk(a, b string) bool {
 }
 
 func (r *Run) dockerOf(ctx *plugin.Ctx) (docker string, env []string) {
-	vars := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+	vars := util.ChildEnv(ctx.CheckEnv, ctx.CommandsUnset())
 	for name, value := range vars {
 		env = append(env, name+"="+value)
 	}

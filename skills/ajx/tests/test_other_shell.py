@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402  (no test starts a real agent program)
-from ajx import other_shell, runner  # noqa: E402
+from ajx import other_shell, payers, runner  # noqa: E402
+from ajx.builtin.gemini_cli import GeminiLogin  # noqa: E402
 
 DESK = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "PATH": _guard.system_path(), "USER": "me", "LANG": "C", "TERM": "xterm", "EDITOR": "vi", "DISPLAY": ":0", "http_proxy": "http://proxy:3128"}
 # Everyday changes of a terminal where nothing is wrong.
@@ -118,6 +119,33 @@ class OtherShellTest(unittest.TestCase):
         self.assertEqual(asks("sh clean.sh"), ["SHOP_DB", "STAGE"])
         self.assertEqual(asks("drop $MY_KEY"), ["MY_KEY", "SHOP_DB", "STAGE"])   # a command that names it uses it
 
+    def test_a_key_that_the_sign_in_type_keeps_from_the_agent_alone(self):   # whole runs: internal/parity/product_key_parity_test.go
+        def asks(first, later, older=False, unset=()):
+            run = self.attempt({}, (), "sh clean.sh $GOOGLE_API_KEY")
+            run.auth = GeminiLogin({"unset": list(unset)})
+            with mock.patch.dict(os.environ, first, clear=True):
+                other_shell.record(run)
+            if older:
+                del run.state["shell_values"]["type_names"], run.state["shell_values"]["values"]["GOOGLE_API_KEY"]
+            with mock.patch.dict(os.environ, later, clear=True):
+                return other_shell.others(run, True, ())[0]
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "1"}), {})
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}), {"GOOGLE_API_KEY": "has another value than when this attempt began"})
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {}), {"GOOGLE_API_KEY": "is not set, and was when this attempt began"})
+        self.assertEqual(asks({}, {"GOOGLE_API_KEY": "1"}), {"GOOGLE_API_KEY": "is set, and was not when this attempt began"})
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "1"}, older=True), {})   # an older ajx gave it to no command, and this one does not either
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}, older=True), {})
+        for state, gets in (({}, True), ({"paths": {"workspace": "/w"}}, False), ({"paths": {"workspace": "/w"}, "shell_values": {"values": {}}}, False), ({"paths": {"workspace": "/w"}, "shell_values": {"type_names": True}}, True)):
+            self.assertEqual("GOOGLE_API_KEY" not in payers.commands_unset({"auth": GeminiLogin({}), "unset_env": GeminiLogin({}).unset(), "state": state}), gets, state)
+        self.assertEqual(asks({"GOOGLE_API_KEY": "1"}, {"GOOGLE_API_KEY": "2"}, unset=["GOOGLE_*"]), {})   # no command gets it
+
+        class Lets(GeminiLogin):   # a plugin's own, which lets the agent have it
+            def unset(self):
+                return [name for name in super().unset() if name != "GOOGLE_API_KEY"]
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "1", "GEMINI_API_KEY": "1"}, clear=True):
+            self.assertEqual(payers.for_commands_alone(GeminiLogin({}), {}, ()), ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+            self.assertEqual(payers.for_commands_alone(Lets({}), {}, ()), ["GEMINI_API_KEY"])
+
     def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
         run = self.attempt({}, (), "make reset")
         with mock.patch.dict(os.environ, {"SHOP_DB": "1", "COLOUR": "red", "GONE": "x"}, clear=True):
@@ -141,18 +169,18 @@ class OtherShellTest(unittest.TestCase):
     def test_the_keys_of_agents(self):
         env = {"packages/api/.env": "OPENAI_API_KEY=made-up-3\nCLAUDE_CODE_OAUTH_TOKEN='made-up-3'\n"}
         for files in ({}, {".env.example": env["packages/api/.env"], "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
-            sets = bool({*files} & {*env, "settings.yml"})
             for name, renewed in (("OPENAI_API_KEY", False), ("CLAUDE_CODE_OAUTH_TOKEN", True)):
                 first, other = {name: "made-up-1"}, {name: "made-up-2"}
+                names = any(name in text for file, text in files.items() if file != ".env.example")
                 with self.subTest(name, files=[*files]):
                     self.assertEqual(self.asks(files, first, first), ([], []))
                     self.assertEqual(self.asks(files, {}, other), ([name], []))
-                    self.assertEqual(self.asks(files, first, {}), ([name] * sets, []))
-                    self.assertEqual(self.asks(files, first, other), ([name] * (sets or not renewed), []))
+                    self.assertEqual(self.asks(files, first, {}), ([name] * names, []))
+                    self.assertEqual(self.asks(files, first, other), ([name] * (names or not renewed), []))
                     for later in ({}, other):   # a command names it, or a table for the task
                         self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
                         self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
-        token, sh = "CODEX_ACCESS_TOKEN", "#!/bin/sh\ncurl -H \"$CODEX_ACCESS_TOKEN\" h\n"
+        token, sh = "CODEX_ACCESS_TOKEN", "curl -H \"$CODEX_ACCESS_TOKEN\" h\n"
         for file, asks in (("p/tools/reset.sh", True), ("p/tests/test_api.py", True), ("reset.sh", True), ("tools/reset", True), ("p/README.md", False), ("p/.github/workflows/ci.yml", False), ("t.toml", False),
                            ("out/runs/a/state.json", False), ("old/runs/a/state.json", False), (".ajx-console/x", False), ("p/my.sh", False)):
             run = self.attempt({}, (), "make reset")
@@ -164,15 +192,14 @@ class OtherShellTest(unittest.TestCase):
             (root / file).write_text(sh.replace(token, "MY_" + token) if file == "p/my.sh" else sh + "[[cells]]\n" * (file == "t.toml"))
             with self.subTest(file), mock.patch.dict(os.environ, {token: "1"}, clear=True):
                 other_shell.record(run)
-                with mock.patch.dict(os.environ, {token: "2"}, clear=True):
-                    self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
-                with mock.patch.dict(os.environ, {}, clear=True):
-                    self.assertEqual(other_shell.others(run, True, ())[0], {})
-        name = "OPENAI_API_KEY"   # the ways a file gives it a value, and the ways it only speaks of it
-        for file, text, gives in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
+                for later in ({token: "2"}, {}):
+                    with mock.patch.dict(os.environ, later, clear=True):
+                        self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
+        name = "OPENAI_API_KEY"   # files that have the name, whatever they do with it, and those that have not or do not count
+        for file, text, names in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
             with self.subTest(file, text=text):
-                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
-        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([], []))   # and at once
+                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * names, []))
+        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([name], []))   # and at once
         run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
         run.environment_profile, run.auth.harness = {"backend": "local"}, "claude-code"
         for conf, required in (({"required_env": ["ANTHROPIC_API_KEY"]}, ()), ({"env": {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}}, ()), ({}, ("ANTHROPIC_API_KEY",))):

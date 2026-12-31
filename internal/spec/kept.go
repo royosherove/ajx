@@ -188,7 +188,7 @@ func (k *Kept) begin(say func(string)) error {
 		}
 	}
 	k.begun = true
-	sweepKept(place, k.dir)
+	sweepKept(place, k.dir, say)
 	return nil
 }
 
@@ -244,7 +244,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if isDir(k.dir) {
-		if err := k.begin(func(string) {}); err != nil { // an ajx that was stopped made it
+		if err := k.begin(func(text string) { fmt.Fprintln(os.Stderr, text) }); err != nil { // an ajx that was stopped made it
 			return "", nil, err
 		}
 	} else {
@@ -385,7 +385,7 @@ func firstFive(names []string, more int) string {
 // dropKept removes a folder of ajx's own in the store, never through a link.
 func dropKept(path string) {
 	if st, err := os.Lstat(path); err == nil && st.IsDir() {
-		if filepath.Base(filepath.Dir(path)) == "runs" && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
+		if (filepath.Base(filepath.Dir(path)) == "runs" || filepath.Base(path) == "reports") && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
 			path += ".tmp" // first: a stop half way leaves nothing that counts
 		}
 		_ = os.Remove(path + "/marks")
@@ -394,7 +394,8 @@ func dropKept(path string) {
 }
 
 func dropEmptyKept(folder string) {
-	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") {
+	_ = os.Remove(folder + "/apart")
+	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") && !lexistsThere(folder+"/apart") {
 		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
@@ -403,7 +404,7 @@ func dropEmptyKept(folder string) {
 }
 
 // sweepKept: what no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now.
-func sweepKept(place, mine string) {
+func sweepKept(place, mine string, say func(string)) {
 	stores, _ := os.ReadDir(place)
 	for _, e := range stores {
 		folder := filepath.Join(place, e.Name())
@@ -418,12 +419,21 @@ func sweepKept(place, mine string) {
 				_ = os.Remove(path + "/gone")
 			} else if st, err := os.Stat(path + "/gone"); err != nil {
 				_ = os.WriteFile(path+"/gone", nil, 0o600) // the days are counted from now on
-			} else if time.Since(st.ModTime()) > keptForgotten {
+			} else if time.Since(st.ModTime()) <= keptForgotten {
+				return
+			} else if strings.HasPrefix(filepath.Base(path), "all-") && !lexistsThere(path+"/held") { // nobody was told of them
+				if os.WriteFile(path+"/held", nil, 0o600) == nil && os.Chtimes(path+"/gone", time.Now(), time.Now()) == nil {
+					say(fmt.Sprintf("NOTE an ajx was killed in `%s`, and nobody looked since. The files of the project as they were then lie in `%s/f`. Take what you need: ajx deletes them in 90 days.", out, path))
+				}
+			} else {
 				dropKept(path)
 			}
 		}
 		for _, name := range append(allsIn(folder), "reports") {
 			old(folder+"/"+name, out)
+		}
+		for _, place := range util.GlobIn(folder, "apart/*") {
+			old(place, "") // the days are counted from the start
 		}
 		runs, _ := os.ReadDir(folder + "/runs")
 		for _, run := range runs {
@@ -891,6 +901,7 @@ type lostFiles struct {
 	missing     []string
 	items       map[[2]string]lostItem
 	bases       map[string]string // the files of databases
+	pages       map[string]bool   // of reports, in which the person wrote
 }
 
 // place: behind a link that leads out it is another folder than the project's.
@@ -1005,7 +1016,7 @@ func (l *lostFiles) find() {
 	bases := databasesIn(files, func(name string) string {
 		return headOf(util.OrStr(l.k.have[[2]string{name, marks[name]}], l.before.Folder+"/"+name))
 	})
-	l.bases = bases
+	l.bases, l.pages = bases, map[string]bool{}
 	changed := func(name, state string, at [2]string) {
 		if st, err := os.Lstat(at[0] + "/" + at[1]); err == nil {
 			if copied := l.k.have[[2]string{name, state}]; fileState(st) == state || linkedOnly(state, fileState(st)) && (copied == "" || keptSame(copied, at[0]+"/"+at[1])) {
@@ -1128,6 +1139,12 @@ func (l *lostFiles) find() {
 	}
 	l.findRefs(torn)
 	for name, state := range l.before.reports {
+		if at, copied := l.place(name), l.k.have[[2]string{name, state}]; copied != "" && l.there(name) && !noMark.MatchString(name) && editedSince(copied, at[0]+"/"+at[1]) && !l.wentOn(name) {
+			l.file(name, state, at)
+			l.pages[name] = true
+			l.now.Beside = append(l.now.Beside, ProjectName(name)+" (changed)")
+			continue
+		}
 		if l.there(name) || slices.ContainsFunc(append(slices.Clone(l.before.missing), l.now.missing...), func(dir string) bool { return dir == "." || inside(name, dir) }) {
 			continue
 		} else if state == noCopy {
@@ -1287,7 +1304,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		if item.kind == "f" && l.bases[item.name] != "" && !holdsNothing(item.name) {
 			mark = "b" + mark[1:] // its database is not whole without it
 		}
-		if item.kind == "f" && l.before.reports[item.name] != "" {
+		if item.kind == "f" && l.before.reports[item.name] != "" && !l.pages[item.name] {
 			mark = "k" + mark[1:] // ajx itself can write it anew
 		}
 		copied = append(copied, [2]string{(top + "/" + rel)[len(tmp)+1:], mark})
@@ -1300,7 +1317,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 				return "", err
 			}
 		}
-		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one.repo) + "\n" + one.text})
+		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one.repo) + " " + encoded(one.top) + "\n" + one.text})
 	}
 	for name := range l.gitRepos { // what of it lies here goes only into it
 		at := l.place(name)
@@ -1326,6 +1343,9 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 	}
 	head := []any{1, l.before.At, list, encoded(l.before.Folder)}
+	if !isDir(l.before.Folder) {
+		head[0] = 2 // the folder itself was gone: it is made again
+	}
 	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head)); err != nil {
 		return "", err
 	}
@@ -1458,6 +1478,8 @@ type keptUnit struct {
 	repo                  string            // the one that it is a part of
 	report                bool              // of another trial: what stands there now is as good
 	ref, text, own        string            // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
+	files                 string            // of a stash: the folder of the repository's files
+	told                  time.Time         // and when ajx saw that it is gone
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1522,8 +1544,11 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 	repos, commits, reports := map[string]bool{}, map[string]keptUnit{}, map[string]bool{}
 	if _, copied, err := readRecords(folder + "/names"); err == nil {
 		away = map[string]string{}
+		var told time.Time
+		if st, err := os.Stat(folder + "/names"); err == nil {
+			told = st.ModTime()
+		}
 		for _, one := range copied {
-
 			top, rel, _ := strings.Cut(one[0], "/")
 			i, _ := strconv.Atoi(top)
 			root, ok := storedPath(list, i)
@@ -1531,13 +1556,17 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				return nil, nil, Errorf("damaged")
 			} else if strings.HasPrefix(one[1], "c ") {
 				first, text, _ := strings.Cut(one[1][2:], "\n")
-				words := strings.Split(first+"  ", " ")
+				words := strings.Split(first+"   ", " ")
 				id, ref := words[0], words[1]
 				repo := root + "/" + strings.TrimSuffix(rel, "/"+ref)
 				if common := filepath.Dir(filepath.Dir(repo)); isStaged(ref) && filepath.Base(filepath.Dir(repo)) == "worktrees" && isRepo(common) { // the entry goes with its worktree, the repository stays
 					repo = common
 				}
-				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2]}
+				files, there := storedPath([]any{words[3]}, 0)
+				if !there { // an ajx before this one wrote it
+					files = filepath.Dir(repo)
+				}
+				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2], files: files, told: told}
 			} else if one[1] == "r" {
 				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
@@ -1656,7 +1685,7 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" && isStaged(u.ref) {
 		return isRepo(u.repo) && lostRef{id: u.kept, text: u.text}.stands("", u.repo, "--git-dir=.", "--work-tree=.") // its folder can be another one now
 	} else if u.kind == "c" {
-		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
+		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{u.lost()})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
@@ -1676,6 +1705,10 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 		})
 	}
 	return keptSame(u.kept, place)
+}
+
+func (u keptUnit) lost() lostRef {
+	return lostRef{ref: u.ref, id: u.kept, text: u.text, top: u.files, told: u.told}
 }
 
 func keptSame(kept, place string) bool {
@@ -1830,6 +1863,9 @@ func bring(from, to string) error {
 		return err
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() { // a pipe would wait for ever
+			return syscall.ENOTSUP
+		}
 		return copyKept(from, to)
 	}
 	entries, err := os.ReadDir(from)
@@ -1857,6 +1893,11 @@ func PutBack(folder string) (said string, err error) {
 	if err != nil {
 		return "", Errorf("%s", cannotRead(real))
 	}
+	head := keptHead(real)
+	project, ok := storedPath(head, 3)
+	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `%s`", project, real)
+	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
@@ -1878,7 +1919,6 @@ func PutBack(folder string) (said string, err error) {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
 	all := []string{real}
-	project, ok := storedPath(keptHead(real), 3)
 	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)
@@ -1962,16 +2002,17 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		made, brings := madeFrom(units), map[string]bool{}
 		for _, place := range asked.places(folder) {
 			unit := units[place]
-			if !mine && !now.Told[place] {
+			if !mine && !now.Told[place] && unit.kind != "c" {
 				continue
 			}
 			if unit.kind == "c" {
-				if mine && !told[place] && !asked.isBack(unit, place) {
+				if !told[place] && (mine && !asked.isBack(unit, place) || asked.takesOut(unit, now.Told, told)) {
+					now.Told[place] = true
 					if loose[place] == nil {
 						loose[place], looseAt = &unit, append(looseAt, place)
 						looseIn = append(looseIn, folder)
 					}
-					if !slices.Contains(now.Left, folder) {
+					if mine && !slices.Contains(now.Left, folder) {
 						now.Left = append(now.Left, folder)
 					}
 				}
@@ -2040,7 +2081,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	}
 	if len(loose) > 0 {
 		var shown, steps []string
-		refs, staged, all, show := map[string]map[string]lostRef{}, false, true, "" // all: of these is an index
+		refs, staged, popped, all, show := map[string]map[string]lostRef{}, false, false, true, "" // all: of these is an index
 		for _, place := range looseAt {
 			unit := loose[place]
 			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
@@ -2062,7 +2103,13 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				if isStaged(unit.ref) && show == "" {
 					show = " Then `" + unit.git() + " show refs/tags/" + stagedTag(unit.kept) + "` shows what was staged."
 				}
-				steps, staged = append(steps, step), staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
+				if !slices.Contains(steps, step) { // the oldest stash first
+					steps = append(steps, step)
+				}
+				staged = staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
+				popped = popped || unit.text != "" && !isStaged(unit.ref) && slices.ContainsFunc(unit.stashTops(), func(top string) bool {
+					return stands(unit.repo, lostRef{id: unit.kept, top: top}, time.Now().Add(20*time.Second))
+				})
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"
 			}
@@ -2070,7 +2117,10 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		}
 		how := ""
 		if len(steps) > 0 {
-			how = " To bring it back, which writes over nothing, type `" + strings.Join(util.Uniq(steps), " && ") + "`." + show
+			how = " To bring it back, which writes over nothing, type `" + strings.Join(steps, " && ") + "`." + show
+			if popped {
+				how += " What a stash held stands in your files now, as after `git stash pop`: type that before you copy an earlier version over them."
+			}
 			if staged {
 				how += " Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it."
 			}

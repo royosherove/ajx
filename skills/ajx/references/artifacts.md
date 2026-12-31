@@ -21,7 +21,8 @@ Do not infer task success from a process exit code. `ajx run` can complete
 successfully while task checks fail. For an unattended acceptance decision, use
 the native CLI's `ajx ci` and inspect `ci-result.json` and `junit.xml`;
 `ci-summary.md` beside them is the same result as Markdown for a job page or a
-pull request comment.
+pull request comment. `pages` in `ci-result.json` has the digests of `ci-summary.md` and `ci-doctor.txt` as ajx wrote them
+last: with another one there, ajx keeps that version as `<name>.earlier.*` before it writes.
 
 ## Files and field paths
 
@@ -36,6 +37,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `agent.harness_name`, `agent.model_id` | Recorded worker harness and model; model can be unknown |
 | `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
 | `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
+| `run.json` | `digest_checks`, `final_message_sha256` | Digests of the checks part of `digest.md` and of `final-message.txt` as ajx wrote them last: with another one there, ajx keeps that version as `<name>.earlier.*` before it writes |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
 | `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
@@ -52,23 +54,26 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
 | `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
-| `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of this attempt's checks and cleanup, and of each later attempt's commands, reads `not kept: ...`. `given_before`: the same of a try whose `[[preflight]]` failed, with its token. Missing: an older ajx made the attempt |
+| `state.json` | `execute.error_text` | How a worker that ended with an error began to say why: its last message, else the first line of its error output, with known values hidden or `not kept: ...`. The console shows it. "" when it said nothing |
+| `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of this attempt's checks and cleanup, and of each later attempt's commands (also in `doctor`), reads `not kept: ...`. `given_before`: the same of a try whose `[[preflight]]` failed, with its token. Missing: an older ajx made the attempt |
 | `state.json` | `shell_values` | A keyed digest of each variable of the shell that began the attempt, by its name (`values`), never the value, and when (`at`). Owed checks and cleanups wait while one differs that no terminal sets anew. Without `.ajx-console/settings.key` there is no digest (`key` is empty, each value `unknown`), and they wait in every later call |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
 | `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
 | `state.json` | `teardown.of_earlier` | The confirmed cleanup is from before the attempt was prepared again, and says nothing about what was made since |
 | `state.json` | `preflight_made` | A `[[preflight]]` that uses `$AJX_RUN_TOKEN` was started, and no `[[setup]]`: once its cleanup is confirmed the attempt can be prepared again |
-| `state.json` | `docker_seen` | Which containers and volumes were not this attempt's (`theirs`), and which its commands made (`ours`): digests, no names |
+| `state.json` | `docker_seen` | Which containers and volumes were not this attempt's (`theirs`), which its commands made (`ours`), what it met in the stack of another attempt (`met`), and of which trial it is (`trial`): digests, no names; `notes`: why the folder for its notes could not be used |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
 | `state.json` | `starting_files` | How the starting files that this attempt got differ from the record in `input-files.json`: file to digest, `null` for one that was gone, `{}` for no difference. Not there: not known (an older ajx, more files than AJX compares, or one that changed while it was copied) |
 | `state.json` | `trial_files` | The same of the files in the trial folder, which the trial's commands can read, at three moments: `before_setup` (only with a `[[setup]]`), `before_checks` and `after_checks`. File to `[digest or null, "changed" or "unsure"]`; `unsure`: a command of the trial may have written it. A moment that is not there: not known |
 | `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say), `kept[]` (folders outside the reports that hold what was there before), `no_copy` (`count`, `files[]`: changed or gone, and ajx has no earlier copy), `stays` (`why` ajx removed none of its copies, `in` which folder they lie). It changes no verdict. Missing: no starting files, or an older ajx |
-| `state.json` | `came_back` | `true`: ajx was killed while the worker ran, and the attempt's folder was deleted. ajx put back what it had and starts no second worker |
+| `state.json` | `pages` | Digests of `digest.md`, `digest.narrator.md`, `journey.md` and the two `*.prompt.md` as ajx wrote them: another one means that you wrote in the page. And of `execute.raw.jsonl` as ajx wrote it, or as it was at the worker's end when a plugin writes it |
+| `runner.printed.execute.json` | three lines, each with `bytes` and `sha256`; then plain text | How much ajx wrote so far into `execute.raw.jsonl`, into `execute.stderr.txt` and below these lines, and the digest of it. When a file does not begin with that, somebody changed it (or the disk was full). Below: the words that Kiro CLI and Gemini CLI send in small pieces, joined, each text after a line `[ajx: ...]` with its time or its tool, and a line `[ajx: end]` when it was over. As a whole the file is no JSON. `runner.printed.narrate.json` is the same for the journey |
+| `state.json` | `execute.output_note` | `true`: the agent sends its words in pieces, so they are joined in that file. When it is missing later, somebody deleted it |
+| `telemetry.execute.json` | `left_out` | Texts in the agent's own log that `execute.raw.jsonl` does not have (any more), so the report does not have them. Only when that file is not as ajx left it |
 | `state.json` | `output_gone` | `true`: `execute.raw.jsonl` was deleted while `ajx run` worked, and ajx has no copy |
-| `matrix-plan.json` | `reports_gone` | Attempts whose reports were deleted while `ajx run` worked, with the folder where ajx still has them. Without a copy: `true` when no finished cleanup of the attempt is known, else `false`. An attempt that has a report again, or that the trial does not plan any more when `ajx run` ends, does not count |
 | `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
@@ -353,7 +358,7 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is gone, and nothing stands in its place | `ajx put-back <folder>`, with the folder written out. It makes again what is gone and never writes over anything, also when you type it twice or later |
 | it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
 | it is a database (SQLite, DuckDB, LevelDB), or a new file that it keeps beside itself, such as `app.db-wal`, came | which files to move away and which to copy back, before anything opens it. They belong together |
-| a branch, a tag or a stash was deleted, and no branch or tag leads to its commits now | its name, its commit, and the one `git` command that names it again; also when there is a new branch of that name. A stash is not told when what it changed stands in your files, as after `git stash pop`, in the index or in a commit; the same of its staged part, which only `git stash pop --index` brings back. When you deleted it yourself: delete the folder that ajx names, and it says no more of it. When the repository lies elsewhere (your project is a worktree, or a part of a repository), only what was made or checked out in your project's folder counts, for others can work there too |
+| a branch, a tag or a stash was deleted, and no branch or tag leads to its commits now | its name, its commit, and the one `git` command that names it again; also when there is a new branch of that name. A popped stash is told too, for its work then stands only in your files, and an earlier version that you copy back takes it out again. A stash is not told when its work stands in a commit, or in files that were written after ajx told of it and of which ajx names no earlier version, of this or another attempt; the same of its staged part, which only `git stash pop --index` brings back. When you deleted it yourself: delete the folder that ajx names, and it says no more of it. When the repository lies elsewhere (your project is a worktree, or a part of a repository), only what was made or checked out in your project's folder counts, for others can work there too |
 | a version of a file that was only staged was dropped, as by `git reset`, and stands in no file and no commit | the file, and the `git tag` command that keeps this version under a name such as `staged-1a2b3c4`. It never touches what is staged now, whenever you type it. `git show staged-1a2b3c4` prints the version; `git tag -d staged-1a2b3c4` removes the name. When a newer version was staged or committed in its place, ajx says nothing, unless something else is gone too |
 | two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
 | the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
@@ -369,6 +374,8 @@ ajx does nothing of this by itself: you may have changed the file yourself.
 The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output
 folder gets your project as it is then, so `run`, `status`, `results` and the console go on saying it there,
 until all is back or you delete the folder with the copies that they name.
+When the project's folder is not where it was, for example after a rename, `ajx put-back` makes no folder there, brings back nothing and says what to do.
+A folder that the attempt itself deleted is made again.
 `ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
 When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first, also when the reports are gone or
 the trial has a new output folder. In a new one ajx also names each cleanup that the killed run still owes, with its command.
@@ -378,56 +385,81 @@ the trial has a new output folder. In a new one ajx also names each cleanup that
 An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
 there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
 A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
+`run`, `status`, `results`, the reports and the console leave your folders in `runs/` out. An attempt that lost its `state.json` is no folder of
+yours: when the trial plans it, or when a file or folder in `NAME-r1` has a name that ajx gives (`report.html`, `workspace`), ajx says so and starts no worker.
+A folder without any file but a `.gitignore` or what a desktop leaves (`.DS_Store`), as after `rm -rf runs/NAME-r1/*` or after `git checkout` of a branch without it, is an attempt that has not started: the next `ajx run` makes it. After a kill ajx asks first (below).
+Of one that the trial does not plan it says which folder to move out of `runs/`; the finished attempts stay as they are.
 What another `ajx run` at work takes away or writes anew itself is not named.
 What the workspace gets of them is in the skill, under "What the fixture copy leaves out".
 What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
 second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
-A change that you made in a report of another trial is not named when it is lost.
+A page (`.md`, `.html`) of another trial in which you wrote is named when another version stands there after the attempt, but not `task-prompt.md`, `digest.md`, `digest.narrator.md` and the two `*.prompt.md`. A change that you made in another report of it is not.
 
 ### Reports that a later attempt deletes
 
-The reports of a finished attempt are paid for and cannot be made again. A command of a later attempt can delete them,
-as `git clean -fdx` does when the trial lies in your project. So while `ajx run` or `ajx ci` works, each file
-of the finished attempts has a second name in the store.
+The reports of an attempt are paid for and cannot be made again, and a command of a later attempt can delete them, as `git clean -fdx` does
+when the trial lies in your project. So ajx keeps copies of them, by one rule:
 
-| At the end | What you see |
+1. **While `ajx run` or `ajx ci` works**, what it wrote holds: what something else deletes or replaces in the output folder is put back, the other version goes to `replaced/`, and your own words in a page are kept or named. There is no copy of what you write in a page while the run works.
+2. **When it has ended**, by itself or by a stop, its copies go, but for an owed cleanup, and the folder is yours: every command tells what lies there and nothing else.
+3. **After a kill**, or when something could not be put back, the copies stay until the next run. While something of them is missing in the folder, or another attempt or an older record stands there, ajx asks: no command starts, counts or hands out anything until you chose.
+4. **An attempt that owes its cleanup** leaves a copy apart. When the folder does not hold that attempt any more, `run`, `ci`, `status`, `results` and the console name the cleanup and the command that does it from that copy.
+5. **A copy apart** gives no verdict, no report and no count, and never comes back into the folder.
+
+A command that only looks (`status`, `results`, `report`, `compare`, `export`, `doctor`, `validate`, the console's page and `since`) deletes and moves nothing in these copies, whatever folder you give it. Only these drop one:
+
+| Who | What goes |
 |---|---|
-| reports, or some of their files, were deleted | ajx puts them back and says so in one line. It writes over nothing and follows no link. The exit code does not change |
-| they were deleted, and ajx has no copy | `run`, `ci`, `status` and the console name the attempt. The exit code of `run` and `status` is 1 |
-| they were deleted, and ajx cannot put them back now (a full disk, something else stands there), or ajx was killed | the same, with the folder that has them. The next `ajx run` of the trial puts them back, or starts nothing and says what is in the way |
+| `ajx run`, `ajx ci`, at the start and at the end | the copies for work, by 1 to 3. What still owes its cleanup, or is of another trial, goes apart |
+| `ajx run` or `ajx ci` that confirmed the cleanup of an attempt | the copy apart of that attempt, no other one |
+| the next `ajx run` or `ajx ci` after 90 days | copies apart, and copies whose output folder is gone |
+| you | the folder that a line names |
 
-- **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
-  rewrites a report, both change. ajx does not see that. A report that was written anew under its name during the run, as many editors do, comes
-  back as it was before, and a file that you added there does not come back.
-- When other reports stand in the place of a finished attempt at the end, as after `git checkout .` of reports that you committed before you made the attempt
-  anew, ajx puts back those that it wrote last, moves the others to `replaced/<attempt>-<random>` in the output folder, and says so. It tells them by the times in `state.json`. After a kill, or when they cannot be moved, the next `ajx run` does it.
-- The same holds while an attempt is at work, in each stage: ajx knows each file that it wrote for it. Another one in the place of its checks, its costs or what its worker
-  printed goes to `replaced/` too, and ajx's own comes back. When an old folder of an attempt comes back before that attempt began, all of it goes there, and the attempt
-  starts as planned. Until ajx looks again, at the end of a command or a stage, `ajx status` in another terminal can show the old ones. What a paid call prints is not told apart when something writes into that very file, as `cp -r` of
-  older reports does: then the cost and the transcript can be the old ones. The verdict is right.
-- The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
-  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed, or because a run asked first or was stopped:
-  ajx names it, also in a new output folder, until it is done or you close it with `--cleaned-by-hand`. When the output folder is gone, they go after 90 days.
-- To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
-  you whether to delete that folder too.
-- Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,
-  the raw output of its paid calls, the checks, the cleanup, the setup, the report and the list of what stood in your project (`project-files`). Its folder can still hold a
-  sign-in, so nothing else in it is kept. When a file of yours there is gone after a later attempt, ajx names it and says that it has no copy. It cannot tell this
-  of an attempt that was killed in the middle of a stage, or that an ajx worked on meanwhile. So put notes beside the attempts, not in such a folder. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
-  the same attempt deletes it. Without a copy `run`, `ci`, `status` and the console name the attempt (`output_gone` in `state.json`), and the exit code is not 0.
-- When ajx was killed while a worker ran, and the attempt's folder was deleted, nobody knows who did it. The next `ajx run` puts back what it has, starts no
-  second worker, says how to get a fresh attempt and ends with 1 (`ajx ci`: 4).
-- The folders of ajx's own report calls (`*.reporter`) and `host-environment` never get second names: after a kill a copy of your sign-in can lie there.
-- When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
+| You see | What to do |
+|---|---|
+| `reports of it are gone`, `another attempt stands in its place`, `it is gone from ..., or an older one stands there`; exit code 2, of `status` 1 | nobody knows whether you or a command did that, so choose. `ajx put-back <copy>` brings back all that ajx has and moves what stands in the place to `replaced/`. For what you do not need: the printed `rm -r <copy>`. While its cleanup is owed the question names the cleanup first, and waits with the `rm` |
+| `The attempt NAME-r1 of ..., which is not in ... any more: its cleanup is not confirmed` | type the command that stands there. It works in the copy, never in your output folder, and the copy goes when the cleanup is confirmed, or after 90 days. Or remove yourself what the attempt made, and add `--cleaned-by-hand`. When you changed `trial.id` or `trial.product` since, put them back for that command |
+| `ajx keeps its reports in ... for 90 days` | plain `ajx ci` ordered new attempts in an empty folder, or another trial began there, after an ajx was killed. Nothing to do: no command deletes it before. Delete that folder when you do not need it |
+| `NOTE the reports of NAME-r1 are gone ... ajx has no copy` | said once, by the run in which it happened. Later the attempt counts as one that never ran |
+| `ajx cannot tell from which files these attempts were made` | they began before `input-files.json` was made, so git, a copy or a move put them there. They count. To be sure, delete them and run again |
+
+Good to know:
+
+- ajx knows its copies by the path of the output folder, and `matrix-plan.json` holds the `run_tokens` of all attempts made in it. When you renamed, moved or copied the project after a kill, or with a cleanup owed, and this folder does not have such an attempt, ajx names the old path and starts nothing. `ajx status <output folder>`, `ajx doctor` and the console say it too. Move the project back, do what `ajx status` says of that attempt, then rename it again. Where only reports wait that you do not need, the line has an `rm -r` that ends it at once. A look, such as `ajx run --dry-run`, or a clone at the old path does not change that. ajx cannot see it when the whole output folder or its `matrix-plan.json` is gone, nor for an earlier `output_dir`: finish these before you rename.
+- `git checkout .`, `git stash`, `git pull` and `rm` after `ajx run` has ended are your own acts. When git brings old attempts with their old `input-files.json`, the commands say CHANGED SINCE if a file is another one today.
+- ajx tells another attempt by the times and the `run_token` in `state.json`, and while it works or after a kill also by the times and the outcome in `verify.json` and the task window in `report.html`. When only other files are changed, such as `asks.json`, it does not see it.
+- **For the `workspace` and the raw output a copy helps against a deletion only.** It is a hard link there and has the same bytes: when a command empties or rewrites such a file, both change. The other files have copies of their own, up to 10 MB each. When the store is on another disk, ajx copies up to 100 MB; the rest has no copy.
+- An attempt that comes in while ajx works on others (`--cells`, `--runs`) goes to `replaced/<attempt>-<random>`: it was not made from the files that this run has on record.
+- Of an attempt whose archive stage is not done, as with `--keep-workspace`, only the files that ajx itself writes have copies, for a sign-in can lie in its folder. Put your notes beside the attempts, not in such a folder. The folders of ajx's own report calls (`*.reporter`) and `host-environment` never have copies.
+- **To take a secret out of a finished attempt's reports**, take it out of every file that has it, best while no `ajx run` works. The pages are made from the other files of the attempt
+  (`execute.raw.jsonl`, `events.jsonl`, `telemetry.*.json`, `asks.json`, `journey.md`, `digest.md`, `run.json`, `state.json`, `verify.json`), so a page that you cleaned alone has it again when you have it made anew.
+  This names all files that have it, the agent's own log too; type a part of the secret in plain letters and digits, as a shell remembers what you type, and as other signs are written in another way in the JSON files (`ü` as `\u00fc`, a quote as `\"` or `\\\"`):
+  `grep -rlF 'part-of-it' <output folder> ~/.claude/projects ~/.codex ~/.kiro ~/.local/share/kiro-cli ~/.gemini ~/.local/state/ajx`.
+  Kiro CLI and Gemini CLI send what the agent says in small pieces, so in `execute.raw.jsonl` a word can stand in parts that no search finds. ajx keeps the joined words in `runner.printed.execute.json`, from the first piece on. Take the secret out there: a report made later has these words as they stand there, and does not join the pieces again. The pieces stay in `execute.raw.jsonl`, so do not hand that file on. When you change them in place while the agent speaks, what was not over at that moment is left out of the report: the text that it is saying, and the output of tools that had not ended, as more of it can end the word that you took out. The same when your editor was opened in the middle of a text and saves later. Finished texts and later ones stay. In a changed file a text without its line `[ajx: end]`, as after a kill or of a tool that never said it was over, does not count. ajx sees the change by the size and the time of the file, so not one with a text of the same length within about 10 milliseconds of its own writing: then a word that the agent was just saying can be there. The same with a change in the few milliseconds in which ajx writes the whole text of a tool that is over. So search once more after the run. And do not save an older copy of the file over your change: it looks untouched, so when `kill -9` stops ajx before the agent says more, a report joins the pieces again.
+  When you take a word out of `execute.raw.jsonl` alone while the journey or the report is being made, the events and what was made from them still have it: a line before the pages are made says so, with the `grep`.
+  An attempt that an older ajx began has no joined words: search again after the next `ajx run`, and take the secret out of what is named then. A harness plugin that joins pieces by itself has none either, and one that is built on ajx's Kiro CLI or Gemini CLI adapter but writes `execute.raw.jsonl` itself sets `says_in_pieces = False`.
+- **The agent keeps a log of its own outside of ajx**, and ajx never cleans it: Claude Code in `~/.claude/projects` (but with `config = "clean"` in `harness-config` of the attempt), Codex in `~/.codex/sessions`, Kiro CLI
+  below `~/.kiro` or `~/.local/share/kiro-cli`. Where it lies can change with the agent's version; for other agents see their own documentation. With Claude Code ajx makes the report from that log. When you changed or deleted `execute.raw.jsonl`,
+  a report takes from the log only what that file still has, and a line names the log with the command that deletes it. When you changed that file, `execute.stderr.txt` or the joined words, the agent is not asked for its journey, as its session can still have what you took out: the reporter tells it from the digest.
+  The stage `normalize` makes only `telemetry.execute.json`, `events.jsonl` and the digests anew, and without that log not whole: keep them when you delete it. The journey, the asks and the pages of before stay, with what you took out: the line names them, a `grep` that finds what still has it, and the stage `render`, which makes the pages anew without a model call.
+  ajx notes in `runner.printed.execute.json` how much it wrote into these files and the digest of it, with each line, so it also sees a change made in the file while the worker works, and after a kill. When your editor makes a new file (`sed -i`), or you delete the file, while ajx works, ajx puts its own one back: do it again then. A harness plugin that rewrites the file after the agent's call looks like such a change. What the worker prints later goes to its old place in the file: after a shorter text the next line is lost for the report.
+  An attempt that an older ajx began and a kill ended has no such note. There the time of the file tells: a change within a second after the last line, one before a later line, one that keeps the old time, or a file emptied within 5 seconds after the start is not seen,
+  and a copy (`cp -r`) looks changed too: its report is whole when nothing was taken out, but the reporter tells the journey.
+  ajx cannot keep a secret away that the agent reads again by itself in a new attempt.
+- **What you took out of one page only:** `ajx run` and `ajx ci` leave a page of a finished attempt as it is, unless its verdict changed. `ajx report`, or a stage that you name, makes it anew from the files above: yours is kept as `<name>.earlier.*`, and the line says so.
+  `ajx export` copies the page that is there, and says so (when the checks have another verdict now than such a page, it writes nothing and names the command that makes the pages of this attempt anew); `export --ask ... --format issue` is made from `asks.json` and `telemetry.execute.json`, never from `asks.md`.
+- When you change them during a run, what you wrote stays; when git also puts another verdict there in that run, ajx's reports come back as they were, with the secret, and the line that says so tells you to do it again. A copy apart has the reports as they were, and so has the store after a kill until the next run: `~/.local/state/ajx/kept/<id>/apart` and `.../reports`. Delete them when the secret has to go at once, after the cleanup that is named there.
+- `runs/` in the output folder can be a link, for example to a larger disk. ajx puts reports back through it when it was there before the run began. It never goes through a link that came later.
+- `index.html` and `matrix.md` are written at the end only, so while ajx works they can show what git put there. There is no copy of your notes in them.
+- It takes time when many attempts lie there: beside 40 finished ones about 1 second for each `ajx run` with the Go `ajx`, 2 to 5 with the Python one.
 - An `output_dir` outside your project is safe from a tool that cleans the project.
-- When `output_dir`, or a folder above it, is a link to a folder that is not there, `run`, `ci` and `status` say so and start nothing. ajx does not make that folder: its disk can be away.
 
 ### Where the copies lie
 
 - The copies lie in `~/.local/state/ajx/kept` (`$XDG_STATE_HOME/ajx/kept` when that is set to a
   full path), never in the reports. Only you can read them. They can hold secrets, such as `.env`.
 - Without a loss they are gone when `ajx run` ends. Else only what was changed or removed stays:
-  until the same bytes stand in your folder again when a new `ajx run` starts, or until the reports are gone and 90 days have passed.
+  until the same bytes stand in your folder again when a new `ajx run` starts, or until the reports are gone and 90 days have passed. When an ajx was killed and nobody was told of the copies, a run says so then, and they stay 90 days more. After a rename the next `ajx run` finds them too, and they come back into the renamed project.
   When ajx could not look to the end, all copies stay, and it says where they lie. To remove them at once,
   delete that folder while no `ajx run` is at work.
 - On APFS, xfs and btrfs they take almost no room. Elsewhere ajx copies up to 2 GB, small files
@@ -444,14 +476,25 @@ puts a `.gitignore` into the folders it makes itself, and `git add .` takes
 nothing out of them: the output folder and the console's `.ajx-console`. When the
 output folder was there before AJX, AJX adds none to it. The attempts
 (`runs/<run_id>`), `synthesis` and `share` in it get one each, which comes back first when a command of the trial deletes the reports; the pages beside
-them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git. An
+them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git,
+and they can quote what the agent said: read them before you commit them. An
 `ajx-reports` folder counts as made by AJX.
 
 To commit reports, delete the last line (`*`) of that `.gitignore` and keep the
 file; look for secrets first. AJX never changes a `.gitignore` that is there. It
-also adds none when git already tracks a file in the output folder, or the
-`matrix-plan.json` of an output folder beside it: such reports are committed on
-purpose, and new ones stay open to git as before.
+also adds none when git already tracks attempts in the output folder or in one
+beside it (`state.json` and `run.json` of a `runs/<run_id>`): new ones stay
+open to git as before. A file of your own that git tracks there, or a page such as
+`index.html`, opens nothing: git keeps what it tracks, and new attempts stay out.
+To commit one file more, use `git add -f`.
+
+Many of your own test tools do not read that `.gitignore`. `pytest`, `node --test`, `vitest`, `jest`, `mypy .`, `eslint .`, `tsc` or a formatter such as `prettier`, started without
+a path, can also take the files of the workspaces that AJX saved under the reports, and go red for them. Leave the report folder (`ajx-reports`) out in
+the tool's own settings, or set `output_dir` to a folder outside your project.
+
+Where git takes new attempts, `validate`, `doctor` and `run` say so before the
+start, with the command that keeps new ones out. It changes nothing that git
+tracks already.
 
 The same holds for a `workspace_root` that AJX makes inside a repository: git
 leaves out the agent's home and configuration folders there. It does not leave
@@ -547,14 +590,17 @@ doctor names the folder, which can hold copies of your starting files, and print
   a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
 - While the commands of a trial run on this machine, a small script of ajx stands before `docker` and `docker-compose` in their `PATH`. In a `[[teardown]]` it does not
-  run what would remove or stop a container or volume that is not of the attempt, however the command came to its name: a constant, a Makefile, `npm run`, `xargs`. In a
+  run what would remove or stop a container, volume or network that is not of the attempt, however the command came to its name: a constant, a Makefile, `npm run`, `xargs`. In a
   `[[setup]]`, a `[[preflight]]` and a check it does so for `docker compose down`, `rm`, `kill` and `stop`. The command fails with one line that names the things, and
   the cleanup is not confirmed. All else goes to docker as it was typed. `docker compose` itself says what it would do (`--dry-run`, 0.1 seconds).
-  Yours is what docker had before the first command of the attempt, also when a check starts it anew, and what came later from a compose folder outside the
+  Yours is what docker had before the first command of the attempt, also when a check starts it anew, and what came while no ajx worked on the attempt: after a try that stopped in a `[[preflight]]`, between `--stages` in parts, after a kill or a cleanup that failed. That holds also when the cleanup does not name it (`docker network prune`, `docker ps --filter ... | xargs docker rm`), and when docker was off for a moment. It holds too for what you make while a `[[preflight]]` waits that then fails. What the trial's own commands had made by the end of the ajx before, and what its worker made while it worked, still goes, also when ajx was killed and the worker went on to its own end. Held and named are: what `ajx doctor` made since, what a command that was left in the background made after the end of ajx, what a setup, a preflight or a check had just made under a fixed name when ajx was killed (`kill -9`) in that same command, what a setup made by `sudo docker` or a full path when ajx was killed later, and what a worker made under a fixed name when ajx was killed and the worker had not ended by itself before the next `ajx run` (it still worked, or the whole machine went down): you can have made it since. What docker had before the attempt is yours also in each later attempt, whatever trial it is of and whatever became of
+  the reports: each attempt that works with docker notes what was there before it, as digests without names, in `~/.local/state/ajx/docker` (`$XDG_STATE_HOME/ajx/docker`). What an attempt
+  made by its setup or check commands and left is removed by the next one as before. What its *worker* made and left under a fixed name (after a kill, or a cleanup that failed) is held by each later attempt, of the same trial and of another one, also while its stack stands, for nobody can tell it from yours: the line says so, says how to look, and has one `docker` command that removes it. After that, and the `ajx run` command behind it in the line, the next attempt is clean. Two things that *another trial* left are held too: a volume without a container, and a container of plain `docker run`. You can have used them since: look, and remove them yourself as the line says when you did not. The same trial is the same `trial.toml` in the same place with the same `id` and `product`, also with a new `output_dir` beside the old one: what its commands left goes. A volume or network that a *worker* made by plain `docker` words or under a compose name of its own, and another attempt met when it began, is removed only when its name holds the attempt's `$AJX_RUN_TOKEN` (`${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop_data`) or the name of its workspace (`docker compose -p shop-$(basename "$PWD") up -d`). Under any other name it is held, also when the trial is healthy (but for what is in a compose stack that this attempt's worker has up), for nobody can tell it from yours: remove it as the line says when it is the attempt's. To avoid that with `parallel` or two trials at once, let the worker's stack keep the name that ajx gives, put the run token or the workspace's name into it, or make it in a `[[setup]]`. So a volume that you make while a worker works, and name after its workspace or token, counts as the worker's. So does a volume or network that you put into the compose stack of an attempt while it works, and a network that you put there later. Each other attempt that begins then, and each later one of the same trial, holds it. And so does a container that you start by plain `docker run` while a worker works, under any name: docker does not tell who started it, and a cleanup that names it removes it. Where no note says whose a thing is (made by an older ajx, by another user or on another machine, the notes were deleted, the attempt was killed while
+  its setup, preflight or check made it, or 30 days have passed), the cleanup is held and names it: look, and remove it with the one `docker` command in the line when it is an attempt's. After that, and the `ajx run` command behind it, the next attempt is clean. Yours is also what came later from a compose folder outside the
   workspace, unless a setup or check brought it. So a stack that the *worker* starts with a compose file outside the workspace counts as yours too, and what you start yourself while the same
   setup command or check, or what it left in the background, brings something up counts as the attempt's. What you start while a cleanup or a check runs is not on the list yet. When docker gave no answer before the cleanup and gives one in it, only what has the attempt's own project name is removed. With an environment profile, and outside an attempt, what is older than the first command is held then.
   The script stands there also with an environment profile whose commands run here (`backend = "local"`, `location = "host"`) and with `agent_configuration`. It lies in the attempt's
-  report folder until the run ends, or in a folder of its own in `TMPDIR` when no program can be started from the reports (a `:` in the path, a disk mounted with `noexec`). Where it can stand in
+  report folder until the run ends, and a second time in a folder `guard-<random>` in `~/.local/state/ajx/docker`, or in `TMPDIR` where the home cannot be written, so it still stands when the reports are deleted while a cleanup works. That second folder goes when the attempt ends too; after a kill of ajx one in the home stays for a week or more, for a command of that attempt can still work. It holds the script, the names of your containers, volumes and networks, and `DOCKER_HOST` as you set it, and only you can read it. When it can be written nowhere, no `[[teardown]]` command starts while docker has what the attempt did not make, until you have looked. The first one lies in a folder of its own in `TMPDIR` when no program can be started from the reports (a `:` in the path, a disk mounted with `noexec`). Where it can stand in
   neither, ajx says so before the first command, and no `[[teardown]]` command starts while docker has what the attempt did not make, until you have looked.
   It stands also before the commands that start outside an attempt: a `[[preflight]]` and the `identity_cmd` in `ajx doctor` (so also in `ajx ci`), and the `product_version_cmd`. There all that
   docker had before the first of them is yours.
@@ -563,17 +609,18 @@ doctor names the folder, which can hold copies of your starting files, and print
   `touch .ajx-console/right-docker-<id>` says that today's one is right (what the attempt made on the first stays there then). The id stays the same after a restart of docker or of the
   machine and for each address that leads there. It is another one after Docker Desktop was reset to its factory settings or a VM was made anew. A command that names its docker itself (`-H`, `--context`, a variable, `docker context use` in a check or a cleanup) removes there nothing that is older than the attempt. It, a trial whose `[[setup]]`
   types `docker context use` (what it leads to is its docker then), a docker that needs more than two seconds to answer or gives another id each time (podman behind docker's client), and a trial with an environment profile are not asked.
+  When both of its folders are deleted or closed while one command works, nothing stands before docker for the rest of that command; when only its lists are gone, or the disk is full, it removes nothing. When the folder for the notes cannot be written (a home that only can be read, a file in its place, a full disk, `HOME` not set) or a note in it cannot be read, nobody can tell the attempt that a thing is yours. Then it holds all but this: what has its run token or its workspace's name in the name, what has its own compose project, what one of its setup or check commands brought while it looked before and after, and what the reports beside these say that this same trial left. The line names the folder. A thing that the worker made under a fixed name is held then too: look, and remove it as the line says when it is the attempt's. When docker answers then, a line says it before the attempt's worker starts, with the folder. Make it a folder that you can write in for the next run, or delete the note that cannot be read. A volume that only such a run met is not protected later: no note says that it was there. A docker that does not tell its networks gets none held.
   It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
   that goes on in the background after the attempt, a
   container with docker's socket, a docker on another machine, podman (one line says so when the trial speaks of docker), and commands that run in the container of a profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
 - A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
-  command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
+  command starts while docker has a compose project, a container, a volume or a network that came after the attempt began, that no attempt made, and whose name stands anywhere in
   what the cleanup reads: its commands, `[env]`, and, unless these are plain `docker` commands, the setup commands and the scripts, settings and code of the workspace. So a name in a variable
   counts too, and at times ajx asks for nothing. A project that a script or code names with `-p` counts also when it was there before. One line names it, and the two
   ways on: leave it there, remove yourself what the attempt made, and add `--cleaned-by-hand`; or, only when nothing in it is yours, remove it and repeat. A docker that is on and gives no whole answer in
   10 seconds, or answers only to root while something here uses `sudo`, holds the cleanup back as well. It asks too about an attempt's stack whose compose file lies in your project, not in a trial folder below it (`-f $AJX_TRIAL_DIR/../compose.yaml`). Not seen: a docker that is off and that the cleanup starts itself; podman's own; a folder of yours whose name has ten digits; a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
   tell from its own; a volume with a `name:` in a compose file when the cleanup is a plain `docker compose down -v`; a docker that only `[env]` of the trial leads to; and that you used the
-  attempt's own stack after a kill: there `ajx status` says that the cleanup deletes what is in it, and which file names it, when a script or code does so with `-p`. What an attempt was making at the moment of the kill can count as yours.
+  attempt's own stack after a kill, or made something in docker while its worker still worked: that can count as the worker's, and `ajx status` and the next `ajx run` say so before the cleanup when the trial or its project speaks of docker. `ajx status` also says that the cleanup deletes what is in it, and which file names it, when a script or code does so with `-p`. What an attempt was making at the moment of the kill can count as yours.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
   `${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}` in front of its name, as in `name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata"`.
@@ -643,6 +690,7 @@ NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm 
 ```
 
 - `validate`, `doctor`, `run`, its dry run, `ci`, the page's Start card and its Restart box say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run: also a check that was cut and a cleanup that was held back, with the text that they have today, whatever stages you type.
+- When the trial or a file of its project speaks of docker, the line ends with: "If they use docker, ajx holds back only some plain `docker` commands that would remove what is yours. Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script." Which ones it holds back stands [above](#each-attempt-has-its-own-docker-compose-project). It is not said when all these commands run in a container of ajx. ajx looks for the word in the commands, in the scripts that they name, and in the project's files as they are at the start, not in each: not in a big file, a folder far down, a script that another script starts, or what the worker writes. So a line without this sentence does not say that nothing uses docker, and a project that only looks like docker (`compose` in its code) gets it too.
 - Not named are commands that only read (`test -f out.csv`, `grep`), that only change files in the workspace (`git init`, `mkdir`, `cp a b`, `rm -rf out`), that can only reach the
   attempt's own things (`dropdb shop_$AJX_RUN_TOKEN`), and those in a container of ajx with `network = "none"`. A trial with nothing else gets no line.
   Only a few plain programs count so. `find`, `awk`, a script and `git commit` (it runs the project's hooks) are named: ajx cannot tell what they do.

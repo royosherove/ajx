@@ -38,10 +38,10 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
+from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, given, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
 from . import model_catalog, unrun_setup, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
+from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, ignore_marked, kept_pages, loads, now, own_folder, parse_ts, same_process,
                    sha256_bytes, whole, worker_may_run)
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
@@ -1282,13 +1282,11 @@ def _execution_uncached(spec, d, st):
     if timed_out:
         error = "it reached the time limit"
     elif code not in (None, 0) and not ex.get("interrupted"):
-        candidates = [_ends(" ".join(((tel or {}).get("final_text") or "").split()), 300)]
-        candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
-        stderr = d / "execute.stderr.txt"
-        if stderr.is_file():
-            candidates += [known_values.without_said(line.strip()) for line in stderr.read_text(encoding="utf-8", errors="replace").splitlines()
-                           if line.strip()][:1]
-        error = next((" ".join(c.split()) for c in candidates if c), None) or f"exit {code}"
+        error = ex.get("error_text")
+        if error is None and spec:   # an older ajx ran it
+            specmod.note_secrets(spec)
+            error = given.worker_error(given.Outside(spec, lambda text: None, d, st), harness, tel)
+        error = error or f"exit {code}"
     duration = None
     began, ended = ex.get("started_at"), ex.get("stopped_at")
     if began and ended and isinstance(began, str) and isinstance(ended, str):  # a cut-off run has no stop time
@@ -1376,13 +1374,13 @@ def journal_progress(trial, out, spec=None):
     seen = state_dir(trial) / "seen"
     seen.mkdir(exist_ok=True)
     changed = False
-    for d in sorted(p for p in runs.iterdir() if p.is_dir()):
-        st = _run_state(d)
+    for d in specmod.attempts_in(out, spec):
+        st = _run_state(project_files.state_folder(out, d.name))
         older.note(st, d, live=bool(runner.lock_problem(out)))
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
-            text = _progress_text(d.name, stage, mark.get("status"), d, st, mark, spec) if mark.get("status") else None
+            text = _progress_text(d.name, stage, mark.get("status"), project_files.state_folder(out, d.name), st, mark, spec) if mark.get("status") else None
             if not text:
                 continue
             key = re.sub(r"[^A-Za-z0-9._-]", "_", f"{d.name}.{stage}.{mark['status']}.{mark.get('at')}")
@@ -1516,8 +1514,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     execution = st.get("execute") or {}
     exec_mark = marks.get("execute") or {}
     exec_started = execution.get("started_at") or (exec_mark.get("at") if exec_mark.get("status") == "running" else None)
-    verify = None if envcheck.no_verdict(st) else read_json(d / "verify.json", None)
-    run_json = read_json(d / "run.json", None) or {}
+    verify = None if envcheck.no_verdict(st) else read_json(kept / "verify.json", None)
+    run_json = read_json(kept / "run.json", None) or {}
     teardown = (st.get("teardown") or {}).get("status")
     env_cleanup = st.get("environment_cleanup")
     cell = _cell_for_run(spec, rid)
@@ -1546,8 +1544,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     after_stop = to_start
     if left is None and prepared == "running":
         after_stop = not owned_env and (not st.get("setup_started") or st.get("preflight_made") is True)
-    feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
-    asks_data = read_json(d / "asks.json", None)
+    feed, note = (_feed(spec, kept, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
+    asks_data = read_json(kept / "asks.json", None)
     # no command helps before the person has looked for the worker
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
     if left:
@@ -1594,17 +1592,17 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
-                              for c in (read_json(d / "teardown.json", None) or []) if isinstance(c, dict)][:20],
+                              for c in (read_json(kept / "teardown.json", None) or []) if isinstance(c, dict)][:20],
         "environment_cleanup": None if not env_cleanup else {
             "status": env_cleanup.get("status"), "confirmed": env_cleanup.get("confirmed"),
             "reason": _clip(env_cleanup.get("reason"), 300) or None, "error": _clip(env_cleanup.get("error"), 300) or None},
         "cell": (cell or {}).get("id"), "group": (cell or {}).get("group"),
         "attempt": int(rid.rsplit("-r", 1)[1]) if re.fullmatch(r".+-r\d+", rid) else None,
         "asks": asked,
-        "result": _execution(spec, d, st) if exec_mark.get("status") in runner.TERMINAL else None,
+        "result": _execution(spec, kept, st) if exec_mark.get("status") in runner.TERMINAL else None,
         "model": (((st.get("execute") or {}).get("requested") or {}).get("model") if (st.get("execute") or {}).get("requested")
                   else (run_json.get("agent") or {}).get("model_requested") if run_json else (cell or {}).get("model")),
-        "models_seen": list(((read_json(d / "telemetry.execute.json", {}) or {}).get("model_ids") or [])),
+        "models_seen": list(((read_json(kept / "telemetry.execute.json", {}) or {}).get("model_ids") or [])),
         "strengths": [{"title": x.get("title"), "how_observed": _clip(x.get("how_observed"), 300),
                        "event_refs": x.get("event_refs") or []}
                       for x in ((asks_data or {}).get("strengths") or [])[:8]],
@@ -1613,14 +1611,14 @@ def _run_view(spec, out, rid, planned, feed_limit):
                   for x in ((asks_data or {}).get("gates") or [])[:8]],
         "review_status": run_json.get("review_status"),
         "outputs": outputs, "outputs_truncated": truncated,
-        "journey": _journey_view(d, st) if feed_limit > 0 else None,
+        "journey": _journey_view(kept, st) if feed_limit > 0 else None,
         "declared": _ends(run_json.get("task_outcome_declared"), 400) or None,
         "journey_provenance": st.get("journey_provenance"),
         "feed": feed, "feed_note": note,
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
-            ("journey_md", "journey.md")) if (d / name).is_file()},
-        "kept_pages": kept_pages(d),
+            ("journey_md", "journey.md")) if (d / name).is_file() and kept == d},   # other reports can stand there now
+        "kept_pages": kept_pages(kept),
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
@@ -1663,12 +1661,13 @@ def _runs(spec, out, feed_limit):
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
     planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else list(meta.get("order") or [])
     runs_dir = Path(out) / "runs"
-    existing = sorted(d.name for d in runs_dir.iterdir() if d.is_dir()) if runs_dir.is_dir() else []
+    existing = [d.name for d in specmod.attempts_in(out, spec)] if runs_dir.is_dir() else []
     ids = []
     for rid in list(meta.get("order") or []) + existing + planned:
         if rid not in ids:
             ids.append(rid)
-    return [_run_view(spec, out, rid, rid in planned, feed_limit) for rid in ids]
+    asked = project_files.in_question(out)
+    return [_run_view(spec, out, rid, rid in planned, feed_limit) | ({"verify": None} if rid in asked else {}) for rid in ids]
 
 
 _INPUTS = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last comparison only
@@ -1700,7 +1699,7 @@ def _own_files(spec, out):
     if known and time.monotonic() - known[0] < 5 * known[1]:
         return known[2]
     start, live, folder = time.monotonic(), runner.at_work(out), Path(out) / "runs"
-    attempts = [(d.name, _run_state(d), live) for d in sorted(folder.iterdir()) if d.is_dir()] if folder.is_dir() else []
+    attempts = [(d.name, _run_state(d), live) for d in specmod.attempts_in(out, spec)] if folder.is_dir() else []
     each, listed = {}, []
     with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
         asked = project_files.kept.Asked()
@@ -1769,8 +1768,12 @@ def _output(spec, out, runs):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
                        "comparable conditions) or use a fresh output folder.")
+    try:
+        project_files.question(out)
+    except specmod.SpecError as exc:
+        kind, blocker = "question", str(exc)
     left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
-    if left and kind in (None, "complete"):
+    if left and kind in (None, "complete", "question"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
     lock = _foreign_lock(out)
     if lock and kind is None:
@@ -1861,7 +1864,17 @@ def _check_view(c):
     return {"name": c.get("name"), "type": t, "location": c.get("location"), "detail": _clip(detail, 400)}
 
 
-def _trial_view(trial, spec, error, out):
+_OWN_NOTES = {}   # the last answer, for a moment: the page asks every few seconds, and a project can have thousands of files
+
+
+def _runs_as_you(trial, plan, spec):
+    key, said = (str(trial), plan), _OWN_NOTES.get("last")
+    if not said or said[0] != key or time.monotonic() - said[2] > 10:   # the plan does not cover a script outside the project
+        said = _OWN_NOTES["last"] = key, "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])), time.monotonic()
+    return said[1]
+
+
+def _trial_view(trial, spec, error, out, plan):
     data = Path(trial).read_bytes() if Path(trial).is_file() else b""
     text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     raw = _raw(trial)
@@ -1909,7 +1922,8 @@ def _trial_view(trial, spec, error, out):
         "checks": [_check_view(c) for c in spec["verify"]],
         "setup": [c.get("name") for c in spec["setup"]], "teardown": [c.get("name") for c in spec["teardown"]],
         "preflight": [c.get("name") for c in spec["preflight"]],
-        "runs_as_you": "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])),   # before any check, for one press checks and starts
+        "runs_as_you": _runs_as_you(trial, plan, spec),   # before any check, for one press checks and starts
+        "report_payer": unrun_setup.report_payer(spec, [(c, 1) for c in spec["cells"]]),
         "cells": cells, "reporter": {"harness": rep.get("harness"), "model": rep.get("model"), "auth": rep.get("auth"),
                                      "model_suggestions": KNOWN_MODELS.get(rep.get("harness"), []) + seen.get(rep.get("harness"), []),
                                      "model_hint": model_catalog.hint(rep.get("harness"))},
@@ -2063,7 +2077,7 @@ def describe(e):
     if k in ("message", "note", "progress"):
         return str(e.get("text") or "")  # the actor says who wrote it
     if k == "attempt_added":
-        return "Added one attempt per worker: " + ", ".join(e.get("changes") or [])
+        return "Added one attempt per worker: " + ". ".join(e.get("changes") or [])
     if k == "exported":
         return f"Exported {e.get('run')} for sharing"
     return str(k)
@@ -2155,7 +2169,8 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     output = _output(spec, out, runs)
     if output["blocker_kind"] == "changed" and own:
         output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH if any(part["kept"] for part in own) else LOOK_FIRST, 1)
-    output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
+    (reps, same), (_, fresh) = (_again_runs(spec, out, mode, entries) for mode in ("same-folder", "fresh-folder"))
+    output["run_again"] = {"same_folder": same, "fresh_folder": fresh, "later": _later_says(spec, out, reps)}
     process = _process(trial, entries, job, out, ready, restarting)
     # As `ajx status` says it, of a cleanup that has no recorded end. A run that is at work can still do it.
     for left in left_cleanups.in_folder(trial, out, _run_state) if process["state"] == "idle" else ():
@@ -2180,7 +2195,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _foreign_lock(out))
     return {
         "schema": SCHEMA, "generated_at": now(),
-        "trial": _trial_view(trial, spec, error, out),
+        "trial": _trial_view(trial, spec, error, out, plan["sha"]),
         "plan": {"sha": plan["sha"], "short": plan["sha"][:12], "complete": plan["complete"], "covers": plan["covers"],
                  "parts": plan["parts"],
                  "approval": _approval(entries, plan["sha"]), "ready_to_start": ready_to_start, "not_ready": not_ready},
@@ -2279,11 +2294,15 @@ def since(trial, cursor=0, touch=True):
     if busy:
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
+        more = snap["output"]["run_again"]["later"]
         do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
                       f"--same-folder` (starts {agents(snap['output']['run_again']['same_folder'])}) or `--fresh-folder` "
-                      f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number")
+                      f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number"
+                      + (f". Tell them this of `--same-folder` too: {more}" if more else ""))
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+    elif kind == "question":
+        do_not.append("start in this output folder, or answer for the user: which reports stay is theirs to say. Show them the blocker")
     elif kind in ("worker", "left_worker"):
         do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":
@@ -2306,7 +2325,8 @@ def since(trial, cursor=0, touch=True):
                      "text": _entry_text(e)} for e in entries],
         "messages_for_agent": messages,
         "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
-                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"], "runs_as_you": snap["trial"].get("runs_as_you") or ""},
+                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"], "runs_as_you": snap["trial"].get("runs_as_you") or "",
+                 "report_payer": snap["trial"].get("report_payer") or ""},
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
@@ -2556,7 +2576,7 @@ def _again_preflight(trial, mode, plan):
     if mode == "same-folder":
         out = output_dir(trial, spec)
         view = _output(spec, out, _runs(spec, out, 0))
-        if view["blocker_kind"] == "changed":
+        if view["blocker_kind"] in ("changed", "question"):
             raise ConsoleError(view["blocker"])
         # with the attempt that is asked for
         reps = _again_runs(spec, out, mode, [])[0]
@@ -2592,9 +2612,10 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
         # What can start only since the stop was not named to the person: it stays left. The others go on as they are.
         untold = [rid for rid in named if told is not None and rid not in told]
-        if untold:
+        later_ = sum(_later_runs(spec, out, reps), [])   # planned from now on, and not asked for
+        if untold or later_:
             named = [rid for rid in named if rid not in untold]
-            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
+            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold and rid not in later_]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
     known = _known_own(readiness(trial, current), seen)
     ready = _check_again(trial, actor, current, text, stop)
@@ -2679,19 +2700,67 @@ def _too_many():
 
 def _again_runs(spec, out, mode, entries):
     """What run again starts a worker for, one attempt for each worker of the plan, and the `repetitions` it
-    writes. A new attempt in the same folder takes a number no attempt there has had."""
+    writes. A new attempt in the same folder takes the first number above the plan that is free for every
+    worker: each number that it leaves out is planned from then on, see _later_runs."""
     if not spec:
         return 0, []
     if mode != "same-folder":
         reps = _planned_reps(spec, entries)
         return reps, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))]
-    cells = {c["id"] for c in spec["cells"]}
-    runs_dir = Path(out) / "runs"
-    had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
-    top = max([spec["trial"]["repetitions"], *(int(m[2]) for m in had if m and m[1] in cells)]) + 1
-    if top > MAX_ATTEMPTS:
-        return top, []
-    return top, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, top)) if r == top]
+    for n in range(spec["trial"]["repetitions"] + 1, MAX_ATTEMPTS + 1):
+        ids = _numbered(spec, n)
+        if all(_is_free(spec, out, rid) for rid in ids):
+            return n, ids
+    return MAX_ATTEMPTS + 1, []
+
+
+def _numbered(spec, n):
+    """The attempt n of each worker."""
+    return [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, n)) if r == n]
+
+
+def _is_free(spec, out, rid):
+    """No worker began the attempt, and its folder, when there is one, has nothing of the person."""
+    folder = Path(out) / "runs" / rid
+    try:
+        names = [p.name for p in folder.iterdir()]
+    except OSError:
+        names = []
+    if not (folder / "state.json").is_file() and any(name != ".gitignore" or not ignore_marked(folder) for name in names):
+        return False
+    return _run_view(spec, out, rid, False, 0)["to_start"]
+
+
+def _later_runs(spec, out, reps):
+    """What run again here plans beside its own attempts, for its `repetitions` is a count: the attempts below
+    their number that nobody planned and that are not done. It starts none of them, and the next run does.
+    (those that get a worker, those whose report alone calls a model, also after its last try failed)."""
+    agents_, reports = [], []
+    for n in range(spec["trial"]["repetitions"] + 1, min(reps, MAX_ATTEMPTS + 1)) if spec else ():
+        for rid in _numbered(spec, n):
+            if _is_free(spec, out, rid):
+                agents_.append(rid)
+            elif not (r := _run_view(_with_reps(spec, n), out, rid, True, 0))["to_start"] and r["report_calls"]:
+                reports.append(rid)
+    return agents_, reports
+
+
+def _later_says(spec, out, reps):
+    """_later_runs in words, "" when there is none."""
+    runs, reports = _later_runs(spec, out, reps)
+    does = ([f"starts {agents(runs)}"] if runs else []) + ([f"finishes the report for {attempt_list(reports)}"] if reports else [])
+    if not does or reps > MAX_ATTEMPTS:
+        return ""
+    return (f"Later, the next Resume, `ajx run` or `ajx ci` also {' and '.join(does)}, "
+            f"because the plan then goes up to attempt {reps}.")
+
+
+def later(trial):
+    """What `ajx console again --same-folder` plans beside what it starts, in words; "" when there is nothing."""
+    trial = trial_file(trial)
+    spec, _ = load(trial)
+    out = output_dir(trial, spec)
+    return _later_says(spec, out, _again_runs(spec, out, "same-folder", [])[0])
 
 
 def _would_start(trial, mode="", restart=False):
@@ -2706,12 +2775,12 @@ def _would_start(trial, mode="", restart=False):
     return ids
 
 
-def _told_other(told, now_, kept):
-    """Refuse a press on a button whose page named other agents than it would start by now. `told` None: the caller
-    named none. `kept`: what did not happen."""
-    if told is None or told == now_:
+def _told_other(body, now_, kept, more=""):
+    """Refuse a press on a button whose page named other agents than it would start by now. No `starts` in `body`: the
+    caller named none. `more`: what a later run starts now, in words. `kept`: what did not happen."""
+    if body.get("starts") in (None, now_) and body.get("later") in (None, more):
         return
-    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. "
+    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. {more and more + ' '}"
                      "Look at the numbers, then press again.")
     other.extra = {"starts": now_}
     raise other
@@ -2757,11 +2826,12 @@ def start_says(trial):
 def _new_attempt(trial, spec, text, entries):
     """One more attempt for each worker in this output folder: (text, journal kind, its fields)."""
     before = spec["trial"]["repetitions"]
-    reps = _again_runs(spec, output_dir(trial, spec), "same-folder", entries)[0]
+    out = output_dir(trial, spec)
+    reps = _again_runs(spec, out, "same-folder", entries)[0]
     if reps > MAX_ATTEMPTS:
         raise _too_many()
     return set_value(text, "trial", "repetitions", reps), "attempt_added", {
-        "changes": [f"attempts {before} -> {reps}"], "repetitions": reps, "planned": _planned_reps(spec, entries)}
+        "changes": [f"attempts {before} -> {reps}", *filter(None, [_later_says(spec, out, reps)])], "repetitions": reps, "planned": _planned_reps(spec, entries)}
 
 
 def _new_folder(trial, spec, text, entries):
@@ -2957,7 +3027,7 @@ def _ask_left(runs, rids, sure):
     """_ask_unplaced for the workers that a killed ajx left in these attempts."""
     asked, workers = [], []
     for rid in rids:
-        state = _run_state(runs / rid)
+        state = _run_state(project_files.state_folder(runs.parent, rid))
         place = state.get("place")
         if place != "here" and not (isinstance(place, dict) and place.get("ino")):
             asked.append(rid)
@@ -3008,7 +3078,7 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
+    lefts = {d.name: abandoned.look(d, _run_state(project_files.state_folder(runs.parent, d.name))) for d in specmod.attempts_in(runs.parent, spec)} if runs.is_dir() else {}
     lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
     # of an older ajx's worker there is no proof which process it is
     problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}
@@ -3055,7 +3125,7 @@ def run_stages(trial, actor, run_id, stages, on_launch=None, sure=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
-    left = abandoned.look(out / "runs" / run_id, _run_state(out / "runs" / run_id))
+    left = abandoned.look(out / "runs" / run_id, _run_state(project_files.state_folder(out, run_id)))
     if abandoned.may_run(left) and not left["older"]:   # it would end the worker
         _ask_left(out / "runs", [run_id], sure)
     # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
@@ -3657,7 +3727,7 @@ def _handler(app):
                     if app.busy():
                         raise Conflict("a readiness check or command is already running")
                     preflight_start(t, body.get("plan"))
-                    _told_other(body.get("starts"), _would_start(t), "Nothing was started: ")
+                    _told_other(body, _would_start(t), "Nothing was started: ")
                     record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12], pid=os.getpid())
                     app.checking.set()
 
@@ -3749,7 +3819,7 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _beside_job(t, job)
                     _restart_preflight(t, spec, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
+                    _told_other(body, _would_start(t, mode, True), "Not restarted, and the run goes on: ", later(t) if mode == "same-folder" else "")
                     left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
                     stop(t, "user", sure=body.get("unplaced_ok"))
                     record(t, "user", "restart_requested", mode=mode, **{"from": left}, job_n=job.get("n"), plan=str(plan or "")[:12],
@@ -3758,7 +3828,7 @@ def _handler(app):
                     _ensure_idle(t)
                     other_check(t)
                     _again_preflight(t, mode, plan)
-                    _told_other(body.get("starts"), _would_start(t, mode), "Nothing was started: ")
+                    _told_other(body, _would_start(t, mode), "Nothing was started: ", later(t) if mode == "same-folder" else "")
                 app.checking.set()
                 waits = app.restart = _Restart(app) if restart else None
 

@@ -68,8 +68,12 @@ func OwnInputs(data []byte) bool {
 
 // readInputs is the record in out; empty when there is none that ajx wrote.
 func readInputs(out string) M {
-	if data, err := os.ReadFile(filepath.Join(out, InputsFile)); err == nil && OwnInputs(data) {
-		return util.ReadMap(filepath.Join(out, InputsFile))
+	path := filepath.Join(out, InputsFile)
+	if k := KeptFor(out); isFile(k.Reports()+"/"+InputsFile) && otherThan(InputsFile, path, k.Reports()+"/"+InputsFile) {
+		path = k.Reports() + "/" + InputsFile // an older one came in its place
+	}
+	if data, err := os.ReadFile(path); err == nil && OwnInputs(data) {
+		return util.ReadMap(path)
 	}
 	return M{}
 }
@@ -85,6 +89,7 @@ type InputCheck struct {
 	Unknown  string       // why (some of) the files cannot be compared; "" when all were
 	Record   M            // the record the attempts were made with, nil when there is none
 	Started  bool         // the output folder holds attempts
+	earlier  []string     // those that began before Record was made
 	now      M
 	back     bool     // a file that was noted as changed is as recorded again
 	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
@@ -219,7 +224,7 @@ func logFile(name string) bool { return strings.HasSuffix(name, ".log") || name 
 // neverInput: files of tools and editors, which no person means as an input.
 func neverInput(name string) bool {
 	return util.Contains([]string{".git", ".DS_Store", ".pytest_cache", ".idea", ".vscode"}, name) ||
-		name == ".lock" || name == "matrix-plan.json.tmp" || // another trial's output folder, just being made
+		name == ".lock" || name == "matrix-plan.json.tmp" || name == "input-files.json.tmp" || begins.MatchString(name) || // another trial's output folder, just being made
 		strings.HasSuffix(name, ".swp") || strings.HasSuffix(name, "~") ||
 		strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") // the console's, while it saves
 }
@@ -830,6 +835,12 @@ func (c *InputCheck) Unrecorded(sp M) bool {
 	return false
 }
 
+// PreparedAt is when this attempt was begun.
+func PreparedAt(state M) string {
+	prepare := util.Get(state, "stages", "prepare")
+	return util.OrStr(util.S(util.Get(prepare, "started_at")), util.S(util.Get(prepare, "at")))
+}
+
 // CheckInputs compares today's files with the record in the trial's output
 // folder. It writes nothing there.
 func CheckInputs(sp M) *InputCheck {
@@ -889,10 +900,11 @@ func CheckInputs(sp M) *InputCheck {
 			files[r.label] = r.now
 		}
 		if c.Record != nil {
+			c.stillThere(sp, r, fixture, own)
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times, isOutput, printed)
+			c.compareFiles(sp, r, base, fixture, own, times, isOutput, printed)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -926,6 +938,13 @@ func CheckInputs(sp M) *InputCheck {
 	if c.Record != nil {
 		c.compareSettings(sp)
 		c.adopted()
+		recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
+		for _, path := range states {
+			began, err := util.ParseTS(PreparedAt(util.ReadMap(path)))
+			if err == nil && began.Before(recorded) && !c.Older {
+				c.earlier = append(c.earlier, filepath.Base(filepath.Dir(path)))
+			}
+		}
 	} else if c.Started {
 		c.Older, c.Unknown = true, olderAttempts
 	}
@@ -939,8 +958,42 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths), "reports_by": byContent}
 	return c
+}
+
+// stillThere looks at the disk for each file of the record that the rule leaves out today: its folder can have become the output folder
+// of another trial. The .gitignore that ajx was just making there was never a starting file, so the record forgets it.
+func (c *InputCheck) stillThere(sp M, r inputRoot, fixture string, own map[string]bool) {
+	was, _ := util.MapOr(c.Record["files"])[r.label].(M)
+	for key, old := range was {
+		if _, there := r.now[key]; there || r.now == nil {
+			continue
+		}
+		path := filepath.Join(r.path, filepath.FromSlash(key))
+		if filepath.Base(key) == ".gitignore" && (old == any(ownIgnore) || util.IgnoreMarked(filepath.Dir(path))) { // the first also when that folder is gone by now
+			delete(was, key)
+			delete(util.MapOr(c.Record["during"]), r.label+"/"+key)
+			continue
+		}
+		st, err := os.Stat(path)
+		if real := Resolve(path); err == nil && st.Mode().IsRegular() && !own[real] && !(fixture != "" && inside(path, fixture)) { // no workspace has it: a check reads it where it lies
+			r.now[key], r.seen[key] = fileMark(real, st, !strings.HasPrefix(util.S(old), "part")), inputFile{real, st}
+		}
+	}
+}
+
+var ownIgnore = fmt.Sprintf("%x %d", sha256.Sum256([]byte(util.IgnoreAll)), len(util.IgnoreAll))
+
+var ajxPrints = regexp.MustCompile(`-r\d+\] stage | trial_sha256=|(?m:^)ci: decision |` + bannerLine)
+
+// ajxSaid: this log is what a command of ajx printed (`ajx run | tee reports/run.log`), or this one prints there now.
+func ajxSaid(path string, printed *util.Printed) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() == 0 || sinceStart(st) || printed.Only(path, 0, st.Size()) {
+		return true
+	}
+	return ajxPrints.MatchString(smallText(path))
 }
 
 // whoBegan names the attempts that began before a starting file was what it is today, and after; "" when none began after.
@@ -1123,7 +1176,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
+func (c *InputCheck) compareFiles(sp M, r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, printed *util.Printed) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -1171,7 +1224,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			key256 = key
 		}
 	}
-	said := util.Strings(c.Record["doctor_said"])
+	said, older := util.Strings(c.Record["doctor_said"]), olderRule(sp, r.path)
+	recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
 	if c.differ == nil {
 		c.differ = M{}
 	}
@@ -1248,6 +1302,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
+		case c.Record["reports_by"] == nil && (!there || !then && recorded.After(changedAt(f.info))) && older(path, there):
+			continue
 		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue
 		case there:
@@ -1265,6 +1321,11 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			what = " (new)"
 		case !there:
 			what = " (gone)"
+			if _, err := os.Stat(path); isFile(path) {
+				what = " (still there, but the workspace gets it no more)"
+			} else if errors.Is(err, fs.ErrPermission) {
+				what = " (cannot be read)"
+			}
 		}
 		endMark := mark // "keyed" for a secret's name when there is no key
 		if there && secretFile(key) && !strings.HasPrefix(mark, "keyed") {
@@ -1418,7 +1479,7 @@ func sealMark(key, name, mark string) string {
 // recorded attempts were made with; only ajx's own files are added. The settings
 // are those of today: a changed one was refused before.
 func (c *InputCheck) Save(sp M) error {
-	record, out := c.now, util.S(util.Get(sp, "trial", "output_dir"))
+	record, out := util.Copy(c.now), util.S(util.Get(sp, "trial", "output_dir"))
 	secret := false
 	for _, files := range util.MapOr(record["files"]) {
 		for name := range util.MapOr(files) {
@@ -1436,7 +1497,7 @@ func (c *InputCheck) Save(sp M) error {
 			record["adopted_at"] = at
 		}
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at", "reports_by"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
@@ -1824,6 +1885,9 @@ func (c *InputCheck) UnsureLines() (lines []string) {
 	}
 	if c.Unknown != "" {
 		lines = append(lines, "ajx cannot tell whether everything that a check can read is unchanged: "+c.Unknown+".")
+	}
+	if len(c.earlier) > 0 {
+		lines = append(lines, "ajx cannot tell from which files these attempts were made: "+InputList(c.earlier)+". They are older than its record of the files here, so something put them there.")
 	}
 	return lines
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -528,6 +529,16 @@ func CheckPlaceNotes(sp util.M, plan []PlanItem) []string {
 		"makes there, such as a .venv or a build folder, may not work here: right work can fail, and wrong work can pass. To check in the "+
 		"container, write location = \"environment\" in the [[verify]]. If this machine is right, write location = \"host\", and this line is gone",
 		strings.Join(checks, ", "), strings.Join(cells, ", "))}
+}
+
+// FileCheckNotes names each file check on a [name] that the starting files pass already by another file.
+func FileCheckNotes(sp util.M) (notes []string) {
+	for _, check := range util.Maps(sp["verify"]) {
+		if note := builtin.ReadAsSet(sp, check); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return notes
 }
 
 // RunAsYou is the setting that makes a container's worker use the caller's ids.

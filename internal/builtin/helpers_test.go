@@ -57,6 +57,19 @@ func writeRaw(t *testing.T, path string, events []any, trailing string) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"+trailing), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	asLeft(t, path, len(events))
+}
+
+// asLeft gives a capture the time of its last line, as ajx leaves it.
+func asLeft(t *testing.T, path string, lines int) {
+	t.Helper()
+	at, err := util.ParseTS(T[max(lines-1, 0)%len(T)])
+	if err == nil {
+		err = os.Chtimes(path, at, at)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // writeRawLines wraps fixture lines verbatim.
@@ -69,6 +82,7 @@ func writeRawLines(t *testing.T, path string, lines []string) {
 	if err := os.WriteFile(path, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	asLeft(t, path, len(lines))
 }
 
 func fixtureLines(t *testing.T, name string) []string {

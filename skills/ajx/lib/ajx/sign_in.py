@@ -85,6 +85,7 @@ class Query(NamedTuple):
     folder: object   # the one it works in: its settings files count
     run: object      # run(folder, env, *argv) starts one free command there; None when the agent works elsewhere
     kept: tuple = ()  # the caller's own that the sign-in keeps from it (payers.kept)
+    said: object = str   # the words for what a command printed (given.answer)
 
     def ask(self, *argv):
         return self.run(self.folder, self.env, *argv)
@@ -217,7 +218,7 @@ def _claude(query):
             return found
         if here and shutil.which("aws", path=env.get("PATH", "")):
             probe = query.ask(*ask_aws(["aws", "sts", "get-caller-identity", "--output", "text"], env))
-            said = _one_line(probe["output"])
+            said = query.said(_one_line(probe["output"]))
             if probe["ok"]:
                 return SHOWN, said
             if probe["timed_out"] or not _AWS_SIGNED_OUT.search(probe["output"]):

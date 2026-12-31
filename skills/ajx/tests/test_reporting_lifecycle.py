@@ -13,7 +13,7 @@ from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
-from test_ajx import _cli, render, runner, specmod, read_json, write_json
+from test_ajx import _cli, base, render, runner, specmod, read_json, write_json
 
 
 class ReportingLifecycleTest(unittest.TestCase):
@@ -67,6 +67,7 @@ harness = "fake"
                 run = self.make_run(tmp)
                 run.harness.can_resume = can_resume
                 run.state["execute"] = {"session_id": "synthetic-session"} if session else {}
+                run.state["pages"] = {"execute.raw.jsonl": runner.kept_reports.page_sums(run.run_dir / "none")}   # nothing was recorded, and nobody changed that
                 run.mark("execute", "done")
                 write_json(run.run_dir / "telemetry.execute.json", {})
                 (run.run_dir / "digest.md").write_text("Synthetic evidence.")
@@ -94,6 +95,66 @@ harness = "fake"
                 self.assertEqual(failure["category"], category)
                 if error:
                     self.assertEqual(failure["message"], f"{type(error).__name__}: {error}")
+
+    def test_the_worker_tells_nothing_when_its_output_was_changed(self):
+        # its session still has what a person took out of the recorded output: it is not asked, and the reporter gets the digest
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.make_run(tmp)
+            run.harness.can_resume = True
+            run.state.update(execute={"session_id": "synthetic-session"}, pages={"execute.raw.jsonl": runner.kept_reports.page_sums(run.run_dir / "none")})
+            run.mark("execute", "done")
+            write_json(run.run_dir / "telemetry.execute.json", {})
+            (run.run_dir / "digest.md").write_text("Synthetic evidence.")
+            (run.run_dir / "execute.raw.jsonl").write_text("changed")
+            with mock.patch.object(run.harness, "narrate") as asked, \
+                 mock.patch.object(runner.reporter, "reconstruct", return_value={"text": "# Journey: synthetic", "proc": {"exit_code": 0}}):
+                run.stage_narrate()
+            asked.assert_not_called()
+            failure = run.state["narration_failure"]
+            self.assertEqual(failure["category"], "session_unavailable")
+            self.assertIn("execute.raw.jsonl" + runner.taken_out.WAS_CHANGED, failure["message"])
+
+    def test_a_change_while_the_journey_is_told_is_said(self):
+        for change in (False, True):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                run, said = self.make_run(tmp), []
+                run.log, run.harness.can_resume, raw = said.append, True, run.run_dir / "execute.raw.jsonl"
+                raw.write_text("all of it")
+                (run.run_dir / "events.jsonl").write_text("")
+                for path, at in ((raw, 1), (run.run_dir / "events.jsonl", 2)):   # the events were made from it
+                    os.utime(path, (at, at))
+                run.state.update(execute={"session_id": "synthetic-session"}, pages={raw.name: runner.kept_reports.page_sums(raw)})
+                run.mark("execute", "done")
+                write_json(run.run_dir / "telemetry.execute.json", {})
+                (run.run_dir / "digest.md").write_text("Synthetic evidence.")
+
+                def told(*_):
+                    if change:
+                        raw.write_text("a part")
+                    (run.run_dir / "narrate.raw.jsonl").write_text("")
+                    return {"exit_code": 0}
+                with mock.patch.object(run.harness, "narrate", told), mock.patch.object(run.harness, "normalize", return_value={"final_text": "# Journey: synthetic"}), \
+                     mock.patch.object(runner.reporter, "reconstruct", return_value={"text": "# Journey: synthetic", "proc": {"exit_code": 0}}):
+                    run.stage_narrate()
+                self.assertEqual(any("changed while the agent told its journey" in line and "narrate.raw.jsonl, telemetry.narrate.json can have" in line for line in said), change, said)
+                said.clear()
+                run.stage_render()
+                self.assertEqual(any("after the events were made from it. report.html and pretty-journey.html, which are made now, and events.jsonl, digest.md, journey.md can have what was taken out" in line for line in said),
+                                 change, said)
+
+    def test_what_normalize_did_not_make_anew_is_named(self):
+        # hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid
+        for there in ((), ("journey.md", "report.html")):
+            with self.subTest(there=there), tempfile.TemporaryDirectory() as tmp:
+                run, said = self.make_run(tmp), []
+                run.log = said.append
+                for name in there:
+                    (run.run_dir / name).write_text("of before")
+                with mock.patch.object(run.harness, "normalize", return_value={**base.empty_telemetry(), "left_out": 2, "transcript_path": "/log"}):
+                    run.stage_normalize()
+                self.assertEqual(len(said), 1, said)
+                self.assertEqual("This stage did not make journey.md, report.html anew: they can still have what was taken out" in said[0], bool(there), said)
+                self.assertEqual("--runs fake-r1 --stages render" in said[0], bool(there), said)
 
     def test_final_record_failure_does_not_prevent_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:

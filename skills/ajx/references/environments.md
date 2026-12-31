@@ -346,8 +346,11 @@ required_env = ["KIRO_API_KEY"]
 ### The sign-in that the trial names pays
 
 Each agent takes its credentials in an order of its own, and a variable of your shell can stand before the one that your trial names. AJX
-keeps such a variable from every call of that agent: the worker, its own account and the report calls, with an environment profile or
-without. Setup, checks and cleanup still get it, and `ajx doctor` says that it is not used.
+keeps such a variable from every call that has this sign-in: the worker and its own account, with an environment profile or without, and the
+report calls when `[reporter]` names a sign-in too. A `[reporter]` with a `harness` and no `auth` goes on with what your shell has: beside a cell on your plan
+an `ANTHROPIC_API_KEY` of your shell pays the report calls. `validate`, `run`, `ci` and the page say so before the start; to put them on your
+plan too, write `auth = "claude-subscription"` under `[reporter]`. Setup, preflight, checks and cleanup still get it, so a product that calls Claude or Gemini itself can be tested beside any sign-in.
+`ajx doctor` says it in one line: "the agent does not get ANTHROPIC_API_KEY of your shell; setup, checks and cleanup do ...".
 
 | The trial names | AJX keeps from the agent, when only your shell has it |
 |---|---|
@@ -361,6 +364,12 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
 | `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS` (`gemini-vertex`) | `GOOGLE_GENAI_USE_GCA`; that and `GOOGLE_API_KEY` |
 | `auth` with `cursor-login` or `github-login` | `CURSOR_API_KEY`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` |
 
+- **A command of yours that starts the agent itself**, such as a check with `claude -p`, gets the key too, and then that call is paid with it and not with
+  the sign-in of the trial. Write `env -u ANTHROPIC_API_KEY claude -p ...` there to keep it on your plan. ajx cannot see what each command starts, so
+  `validate` and `run` say it in one NOTE whenever your shell has `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or a `*_USE_*` switch that the sign-in type keeps from the agent.
+- **To keep one from the commands too**, write it under `unset` in the `[auth.*]` table: `unset = ["ANTHROPIC_API_KEY"]`. Then no NOTE is said.
+- **An attempt that an ajx up to version 1.2.3 began** goes on as it began: its checks and its cleanup do not get the key. For checks with the key start a new attempt.
+- **An `[environments.*]` profile** gives nothing of your shell to the commands: hand the key over under another name, as `TASK_ANTHROPIC_API_KEY` below.
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
   the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
 - **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` or `gemini-vertex` without an account.
@@ -536,7 +545,9 @@ Shell checks can explicitly select either location. A cell with a legacy
 `"host"` or to use an environment profile. `ajx status` and the cleanup stages
 still read such a trial. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
-globs must stay beneath the workspace. Only regular files can satisfy a file
+globs must stay beneath the workspace. `*`, `?` and `**` are patterns, and `[0-9]` is one of these characters. A part in brackets also counts
+as the name that it is, so `app/[slug]/page.tsx` finds that file of Next.js. It finds `app/s/page.tsx` too: when the starting files pass
+the check by such a file, `validate` and `run` say it before the start, with the path for the name alone (`app/[[]slug]/page.tsx`). Only regular files can satisfy a file
 check, reached without symlinks; a symlink that the starting files have counts
 as what it leads to in the workspace, one that the worker made never does. `**`
 goes into no linked folder.

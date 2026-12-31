@@ -13,6 +13,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
+from ..taken_out import WAS_CHANGED, InStream, stream_changed
 from .own_address import key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
@@ -277,9 +278,12 @@ class ClaudeCode(Harness):
         sid = self.stage_state(ctx, stage).get("session_id")
         out = empty_telemetry(session_id=sid, timestamp_source="transcript event timestamps (harness clock)")
         stream_tool_ids, results = set(), []
+        printed = InStream() if stream_changed(raw, ctx.get("state")) else None
         for _, ev, _ in stream_records(raw):
             if not ev:
                 continue
+            if printed:
+                printed.add(ev)
             if ev.get("type") == "system" and ev.get("subtype") == "init":
                 skills = ev.get("skills")
                 commands = ev.get("slash_commands")
@@ -356,7 +360,7 @@ class ClaudeCode(Harness):
                     order.append(mid)
                 messages[mid]["output_tokens"] = int((msg.get("usage") or {}).get("output_tokens") or 0)
                 for block in msg.get("content") or []:
-                    if not isinstance(block, dict):
+                    if not isinstance(block, dict) or printed and not (block := printed.now(mid, block)):
                         continue
                     if block.get("type") == "tool_use":
                         call = {"kind": "tool", "tool_use_id": block.get("id"), "name": block.get("name"),
@@ -364,19 +368,24 @@ class ClaudeCode(Harness):
                                 "at": ts, "end": None, "is_error": None, "output": "", "message_id": mid}
                         pending[block.get("id")] = call
                         events.append(call)
-                    elif block.get("type") == "text" and block.get("text", "").strip():
+                    elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
                         events.append({"kind": "text", "text": excerpt(block["text"], 1200), "at": ts,
                                        "message_id": mid})
             elif row.get("type") == "user" and msg and isinstance(msg.get("content"), list):
                 for block in msg["content"]:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         call = pending.get(block.get("tool_use_id"))
-                        if call:
+                        if printed:
+                            block = printed.now(None, block)
+                        if call and block:
                             content = block.get("content")
                             if isinstance(content, list):
-                                content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+                                content = "\n".join(c["text"] if isinstance(c.get("text"), str) else "" for c in content if isinstance(c, dict))
                             call.update(end=ts, is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
                                         output=excerpt(content, 1500))
+        if printed and printed.left_out:
+            out["left_out"] = printed.left_out
+            out["limitations"].append(f"{stage}: execute.raw.jsonl{WAS_CHANGED}; {printed.left_out} texts that only the agent's own log has were left out")
         out["events"], out["message_ids"] = events, order
         out["usage"] = [{"id": m, "at": messages[m]["at"], "output_tokens": messages[m]["output_tokens"]}
                         for m in order]
@@ -438,9 +447,7 @@ class ClaudeSubscription(Auth):
     isolates_config = False   # a fresh CLAUDE_CONFIG_DIR has no login; clean = --safe-mode only
     model_env = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "anthropic-api")
@@ -450,8 +457,7 @@ class AnthropicApi(Auth):
     required_env = ("ANTHROPIC_API_KEY",)
     model_env = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 
-    def unset(self):
-        return ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-bedrock")
@@ -471,8 +477,7 @@ class ClaudeBedrock(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_BEDROCK": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-vertex")
@@ -490,8 +495,7 @@ class ClaudeVertex(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_VERTEX": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")
 
 
 @register("auth", "claude-foundry")
@@ -509,5 +513,4 @@ class ClaudeFoundry(CloudAuth):
     def env(self):
         return {"CLAUDE_CODE_USE_FOUNDRY": "1", **super().env()}
 
-    def unset(self):
-        return ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] + super().unset()
+    kept_from_agent = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")

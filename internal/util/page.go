@@ -57,28 +57,64 @@ func EditedPage(path string) (bool, []byte) {
 	return at < 0 || string(data) != MarkPage(string(data[:at])), data
 }
 
+// PageMarked: the page has a mark of ajx, right or not.
+func PageMarked(path string) bool {
+	data, _ := os.ReadFile(path)
+	return Marked(data)
+}
+
+// Marked: so has this text.
+func Marked(data []byte) bool { return pageMark.Match(data) }
+
 // PageNote tells the person about a page that was kept; tests replace it.
 // Standard output is a path or a JSON document, so it goes to standard error.
 var PageNote = func(line string) { fmt.Fprintln(Stderr, line) }
+
+// madeFrom names what a page is made from.
+func madeFrom(page string) string {
+	switch page {
+	case "digest.md", "digest.narrator.md":
+		return "execute.raw.jsonl and verify.json"
+	case "journey.md", "narrate.prompt.md", "extract.prompt.md":
+		return "digest.md, digest.narrator.md and journey.md"
+	case "matrix.md", "index.html", "ci-summary.md", "ci-doctor.txt":
+		return "the files in runs/"
+	case "README.md", "task-prompt.md": // of the example: built in
+		return ""
+	}
+	return "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
+}
+
+// KeepPage moves a page to <name>.earlier<ext> beside it, never over one that is there, and says so.
+func KeepPage(path, why string) error {
+	ext := filepath.Ext(path)
+	stem := strings.TrimSuffix(path, ext) + ".earlier"
+	kept := stem + ext
+	for n := 2; exists(kept); n++ {
+		kept = fmt.Sprintf("%s-%d%s", stem, n, ext)
+	}
+	if err := os.Rename(path, kept); err != nil {
+		return fmt.Errorf("%s %s. It was not replaced, because that version could not be kept: %w", path, why, err)
+	}
+	again := ""
+	if from := madeFrom(filepath.Base(path)); from != "" {
+		again = ". The new page is made from " + from + ": what you took out of the old one can be in it again. Clean those first, then type this again"
+	}
+	PageNote(fmt.Sprintf("%s %s. That version is kept as %s%s", path, why, filepath.Base(kept), again))
+	return nil
+}
 
 // WritePage writes a report page with its mark. A page a person changed is
 // first moved to <name>.earlier<ext> beside it, and that is said.
 func WritePage(path, text string) error {
 	if edited, old := EditedPage(path); edited && !samePage(string(old), text) { // the same words: nothing is lost
-		ext := filepath.Ext(path)
-		stem := strings.TrimSuffix(path, ext) + ".earlier"
-		kept := stem + ext
-		for n := 2; exists(kept); n++ {
-			kept = fmt.Sprintf("%s-%d%s", stem, n, ext)
-		}
-		if err := os.Rename(path, kept); err != nil {
-			return fmt.Errorf("%s was changed after ajx wrote it. It was not replaced, because the changed version could not be kept: %w", path, err)
-		}
 		why := "was changed after ajx wrote it"
 		if !pageMark.Match(old) {
 			why = "was changed, or an older ajx wrote it"
 		}
-		PageNote(fmt.Sprintf("%s %s. That version is kept as %s", path, why, filepath.Base(kept)))
+		if err := KeepPage(path, why); err != nil {
+			return err
+		}
 	}
 	info, statErr := os.Lstat(path)
 	if err := WriteFileAtomic(path, []byte(MarkPage(text)), 0o644); err != nil {
@@ -90,7 +126,7 @@ func WritePage(path, text string) error {
 	return nil
 }
 
-var keptPage = regexp.MustCompile(`^.+\.earlier(-\d+)?\.(md|html)$`)
+var keptPage = regexp.MustCompile(`^.+\.earlier(-\d+)?\.(md|html|txt)$`)
 
 // KeptPages names the pages in dir that WritePage kept for the person.
 func KeptPages(dir string) []any {
