@@ -219,7 +219,11 @@ func cmdCI(ns *Namespace) (int, error) {
 	if resultPath != "" {
 		say("ci: result " + resultPath)
 	} else {
-		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)")
+		older := ""
+		if at := sess.Claimed()[1]; isFile(at) {
+			older = ". " + at + " and the files beside it are of another call, not the answer of this one"
+		}
+		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)" + older)
 	}
 	if junitPath != "" {
 		say("ci: junit  " + junitPath)

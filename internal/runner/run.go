@@ -3406,7 +3406,7 @@ func (r *Run) leaveNoSignIn() {
 	} else if r.Status("archive") != "error" { // that one has said it
 		r.Log(fmt.Sprintf("[%s] ajx copied no sign-in, but could not look for one that the worker may have left: %s", r.RunID, pyMessage(err)))
 	}
-	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
+	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && !r.cleansUp()) {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
 		if err := r.removeHostContext(); err != nil {
 			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",
