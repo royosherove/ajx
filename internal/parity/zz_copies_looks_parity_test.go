@@ -554,7 +554,10 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 				dir, beside := ownFilesLost(t, first, false)
 				away := beside + "/renamed/"
 				if how != "another trial runs first" {
-					runCLI(t, other, dir, runTrial...) // it looks
+					for i := 0; i < 20 && here(dir+"own/runs/a-r1/project-files"); i++ { // it looks; on a Mac what was killed can still be ending
+						runCLI(t, other, dir, runTrial...)
+						time.Sleep(200 * time.Millisecond)
+					}
 				}
 				moved(t, dir, away)
 				copyTree(t, away, dir)
