@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 from ajx import plugins  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
-from ajx.taken_out import stream_changed  # noqa: E402
+from ajx.taken_out import output_changed, stream_changed  # noqa: E402
 from ajx.util import now, parse_ts, run_streaming, sha256_bytes, stream_note  # noqa: E402
 
 FIX = HERE / "fixtures"
@@ -253,12 +253,101 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 go.touch()
                 worker.join(30)
                 self.assertEqual((killed, stream_changed(raw, None), stream_changed(raw, {"pages": {raw.name: [sha256_bytes(raw.read_bytes())]}})), (want,) * 3)
-                note = json.loads(stream_note(raw).read_text())
+                note = json.loads(stream_note(raw).read_text().splitlines()[0])
                 if not change:
                     self.assertEqual(note, {"bytes": raw.stat().st_size, "sha256": sha256_bytes(raw.read_bytes())})
                     with raw.open("ab") as handle:   # a kill between the line and its note
                         handle.write(b'{"at": "2026')
                     self.assertFalse(stream_changed(raw, None))
+
+    def test_words_in_pieces_are_found_and_stay_out_once_cut(self):
+        """Faults H1066 and H1067: Kiro CLI and Gemini CLI send words in small pieces. ajx joined them again after a person had cut all that a search
+        found, and a cut in execute.stderr.txt was not seen."""
+        def kiro(**update):
+            return {"type": "sessionUpdate", "data": {"sessionId": "s", "update": update}}
+
+        def chunk(text):
+            return kiro(sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+
+        def shows(tool, text):
+            return kiro(sessionUpdate="tool_call_update", toolCallId=tool, content=[{"type": "content", "content": {"type": "text", "text": text}}])
+
+        def calls(tool):
+            return kiro(sessionUpdate="tool_call", toolCallId=tool, title=tool, kind="execute")
+        streams = {
+            "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+                         shows("t2", "other"), shows("t1", "lueotter z"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
+            "gemini-cli": [{"type": "init", "session_id": "s"}, *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("The key is q7bl", "ueotter.")),
+                           {"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": {}}, {"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"},
+                           *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("do", "ne"))]}
+        whole = {"kiro-cli": ["The key is q7blueotter.", "a q7blueotter z", "other", "done"], "gemini-cli": ["The key is q7blueotter.", "fine", "done"]}
+        for name, events in streams.items():
+            as_was, gone = whole[name], [text if text == "fine" else "" for text in whole[name]]
+            for change, want, file in (
+                    (None, as_was, ""),
+                    (lambda note: note.replace(b"q7blueotter", b"gone"), [text.replace("q7blueotter", "gone") for text in as_was], "runner.printed.execute.json"),
+                    (lambda note: b"\n".join(line for line in note.split(b"\n") if b"q7blueotter" not in line), [text if text in ("other", "done", "fine") else "" for text in as_was], "runner.printed.execute.json"),
+                    (lambda note: note.replace(b"[ajx: ", b"["), gone, "runner.printed.execute.json"),
+                    (lambda note: b"", gone, "runner.printed.execute.json"),
+                    (lambda note: note.replace(b"q7blueotter", b"q7b" + b"\0" * 40 + b"lueotter"), [" ".join(" " if "q7blue" in word else word for word in text.split(" ")).strip() for text in as_was], "runner.printed.execute.json"),
+                    ("stderr", as_was, "execute.stderr.txt")):
+                with self.subTest(name=name, want=want), tempfile.TemporaryDirectory() as tmp:
+                    ctx = _ctx(tmp, {"execute": {"session_id": "s", "output_note": True}})
+                    raw, errors, script = ctx["run_dir"] / "execute.raw.jsonl", ctx["run_dir"] / "execute.stderr.txt", Path(tmp) / "events"
+                    script.write_text("".join(json.dumps(event) + "\n" for event in events))
+                    # each event at a time of its own, as an agent sends them
+                    run_streaming(["/bin/sh", "-c", f"while IFS= read -r line; do printf '%s\\n' \"$line\"; sleep 0.01; done < '{script}'; echo q7blueotter >&2"], tmp, raw, errors, 30,
+                                  record=Path(tmp) / "execute.process.json", pieces=True)
+                    self.assertEqual((b"q7blueotter" in raw.read_bytes(), b"q7blueotter" in stream_note(raw).read_bytes()), (False, True))
+                    if change == "stderr":
+                        errors.write_text("gone")
+                    elif change:
+                        stream_note(raw).write_bytes(change(stream_note(raw).read_bytes()))
+                    tel = plugins.get("harness", name)().normalize(ctx, "execute")
+                    self.assertEqual([ev["text"] if ev["kind"] == "text" else ev["output"] for ev in tel["events"]], want)
+                    self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1], file))
+
+    def test_a_cut_while_the_agent_works_is_not_written_again(self):
+        def shows(tool, text):
+            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}})
+        for change, want in ((lambda note: note.replace(b"q7blueotter", b"gone"), "gone and more"), (lambda note: b"", " and more")):
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+                raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
+                script = f"echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t1', ' and more')}'"
+                worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", script], tmp, raw, Path(tmp) / "err", 30), kwargs={"pieces": True})
+                worker.start()
+                while b"t2" not in (raw.read_bytes() if raw.exists() else b""):
+                    time.sleep(0.02)
+                time.sleep(0.1)
+                data = stream_note(raw).read_bytes()
+                with stream_note(raw).open("r+b") as handle:   # in place, as nano and vim do it
+                    handle.truncate(0)
+                    handle.write(change(data))
+                go.touch()
+                worker.join(30)
+                note = stream_note(raw).read_text()
+                self.assertNotIn("q7blueotter", note)
+                self.assertIn("and more", note)
+
+    def test_words_that_come_all_at_once_are_joined_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, script = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "lines"
+            script.write_text("".join(json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}}) + "\n"
+                                      for tool, text in (("t1", "q7b"), ("t2", "x"), ("t1", "lue"), ("t2", "y"), ("t1", "otter"))))
+            run_streaming(["/bin/cat", str(script)], tmp, raw, Path(tmp) / "err", 30, pieces=True)
+            self.assertIn("q7blueotter", stream_note(raw).read_text())
+
+    def test_an_odd_line_never_stops_the_recording(self):
+        """The words are joined from what an agent prints, whatever that is."""
+        update = '{"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": 7, "content": %s}}}'
+        lines = ["[" * 50000 + "]" * 50000, "null", "7", '{"type": "message", "role": "assistant", "content": ["x"]}', '{"data": "x"}', '{"data": {"update": ["x"]}}',
+                 *(update % content for content in ('"x"', "5", '["x", null, {"content": "s"}, {"content": {"text": "q7blue"}}]')), "the end"]
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, script = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "lines"
+            script.write_text("\n".join(lines) + "\n")
+            done = run_streaming(["/bin/cat", str(script)], tmp, raw, Path(tmp) / "err", 30, record=Path(tmp) / "execute.process.json", pieces=True)
+            self.assertEqual((done["exit_code"], [json.loads(line)["line"] for line in raw.read_text().splitlines()]), (0, lines))
+            self.assertIn("q7blue", stream_note(raw).read_text())
 
     def test_single_result_session_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:

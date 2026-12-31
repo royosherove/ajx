@@ -102,7 +102,7 @@ func TestTheWorkerTellsNothingWhenItsOutputWasChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := util.MapOr(r.State["narration_failure"])
-	if failure["category"] != "session_unavailable" || !strings.Contains(util.S(failure["message"]), util.StreamWasChanged) || !strings.Contains(sent, "Synthetic evidence.") {
+	if failure["category"] != "session_unavailable" || !strings.Contains(util.S(failure["message"]), "execute.raw.jsonl"+util.WasChanged) || !strings.Contains(sent, "Synthetic evidence.") {
 		t.Fatal(failure, sent)
 	}
 }

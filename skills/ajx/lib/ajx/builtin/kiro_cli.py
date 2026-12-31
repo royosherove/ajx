@@ -5,6 +5,7 @@ from ..base import (Auth, Harness, auth_args, empty_telemetry, finish_tool, perm
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
+from ..taken_out import said_now
 
 
 def _restricted_auth_args(ctx):
@@ -36,6 +37,7 @@ class KiroCli(Harness):
     binary = "kiro-cli"
     version_argv = ["kiro-cli", "--version"]
     can_resume = True
+    says_in_pieces = True
     can_report = True
     clean_supported = False
     verified_live = True
@@ -111,7 +113,7 @@ class KiroCli(Harness):
                           if configuration(ctx) else
                           "kiro loads ~/.kiro steering/agents/MCP; config cannot be made clean")])
         calls, events, buf, buf_at, full_texts = {}, [], [], None, []
-        for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
+        for at, ev, _ in said_now(ctx["run_dir"] / f"{stage}.raw.jsonl", ctx.get("state")):
             if not ev:
                 continue
             data = ev.get("data") or {}

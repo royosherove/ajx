@@ -462,7 +462,7 @@ func (r *Reports) own(id string) {
 		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
 			util.Wrote(path, false)
 			continue
-		case none == nil && (isPrintedNote(name) || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
+		case none == nil && (isPrintedNote(name) && !util.WordsCut(path) || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
 			err = os.Remove(path)
 		default:
 			err = r.moves(path, aside+"/"+name)
@@ -478,7 +478,7 @@ func (r *Reports) own(id string) {
 	}
 }
 
-// isPrintedNote: util.StreamNote, which no person writes.
+// isPrintedNote: util.StreamNote. The agent's words are in it, and a person can have taken a secret out of them: util.WordsCut.
 func isPrintedNote(name string) bool {
 	return strings.HasPrefix(filepath.Base(name), "runner.printed.")
 }
