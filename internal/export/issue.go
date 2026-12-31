@@ -303,6 +303,80 @@ var (
 	ourSignRe   = regexp.MustCompile("[\ue001-\ue004]")
 )
 
+const keyGone = "<private key removed>"
+
+// A private key that a tool prints as plain text (openssl pkey -text, certtool
+// -k): a label, then rows of hex pairs. This runs last, so that it can only hide
+// more: a row can hold a marker already. Else it has 8 pairs or more: a MAC
+// address and a time are shorter.
+var printedInLineRe, printedStartRe, printedRowRe = func() (_, _, _ *regexp.Regexp) {
+	row := `(?:(?:[0-9A-Fa-f]{2}:[ \t]*)+` + secretMarker + `|[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}(?::[0-9A-Fa-f]?)?|` + secretMarker + `(?::[0-9A-Fa-f]{2})+:?)`
+	label := "(?:" + ci("priv") + "(?:" + ci("ate") + ")?(?:[ _-]?(?:" + cis("key", "exponent") + "))?|(?:" + ci("prime") + "|" + ci("exp") + "(?:" + ci("onent") + ")?)[ _]?[0-9]{1,3}|" +
+		ci("coefficient") + "[0-9]{0,3}|" + ci("dk") + `)(?: \([0-9]{1,5} bits?\))?["' \t]*:`
+	before := `(^|\n|[^A-Za-z0-9_]|\\t|:[0-9A-Fa-f]{2})`
+	here := label + `[^0-9A-Za-z\n]{0,40}` + row + `(?:[ \t]+` + row + ")*"
+	return regexp.MustCompile(before + here + `(?:[^0-9A-Za-z\n]{0,40}` + here + ")*"),
+		regexp.MustCompile(before + "(?:" + label + "(?:(?:" + secretMarker + `)?[^0-9A-Za-z]*|["'][ ,}].*)|` + keyGone + "[^0-9A-Za-z]*)$"), regexp.MustCompile(row)
+}()
+
+var (
+	printedLastRowRe = regexp.MustCompile(`^(?:.*[^0-9A-Za-z:=])?([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*(?::[0-9A-Fa-f]?)?)(?:[^0-9A-Za-z]*|["'].*)$`)
+	otherLabelRe     = regexp.MustCompile(`:[^0-9A-Za-z]{0,20}$`)
+	digitRe          = regexp.MustCompile(`[0-9]`)
+	seedRe           = regexp.MustCompile(`^(?:.*[^A-Za-z0-9_])?seed:[^0-9A-Za-z]*$`)
+	lineEndRe        = regexp.MustCompile(`\n|(?:\\{1,8}r)?\\{1,8}n`) // also written out, as in a JSON text
+	signsRe          = regexp.MustCompile(`^[^0-9A-Za-z]*$`)
+)
+
+// hidePrintedKeys puts one marker for the rows of hex below a private label, up
+// to another label or the fourth line that is none. A row that follows another
+// right away goes into its marker, with the private labels between them.
+func hidePrintedKeys(text string) string {
+	text = printedInLineRe.ReplaceAllString(text, "${1}"+keyGone)
+	var out []string
+	first, kept, left, more, indent := -1, "", 0, false, "" // first: where in out the marker belongs; more: the last row ends with a colon
+	ends := append(lineEndRe.FindAllStringIndex(text, -1), []int{len(text), len(text)})
+	at := 0
+	for _, end := range ends {
+		line, lineEnd := text[at:end[0]], text[end[0]:end[1]]
+		at = end[1]
+		if label := printedStartRe.FindStringSubmatchIndex(line); label != nil {
+			if first < 0 {
+				first, kept = len(out), line[:label[3]]
+			}
+			left, more, indent = 4, false, ""
+		} else if strings.Contains(line, "ingerprint") { // it is public
+			first, left = -1, 0
+		} else if left > 0 {
+			rows := printedRowRe.FindAllStringIndex(line, -1)
+			if len(rows) == 0 {
+				if last := printedLastRowRe.FindStringSubmatchIndex(line); last != nil && (more || indent != "") && digitRe.ReplaceAllString(line[:last[2]], "0") == digitRe.ReplaceAllString(indent, "0") { // below the others
+					rows = [][]int{last[2:4]}
+				}
+			}
+			if len(rows) > 0 {
+				if first < 0 {
+					first, kept = len(out), line[:rows[0][0]]
+				}
+				stop := rows[len(rows)-1][1]
+				left, indent, more = 4, line[:rows[0][0]], (line[stop-1] == ':' || line[stop-1] == '>') && signsRe.MatchString(line[stop:])
+				out = append(out[:first], kept+keyGone+line[stop:], lineEnd)
+				continue
+			}
+			if !signsRe.MatchString(line) && !seedRe.MatchString(line) {
+				first = -1
+				if otherLabelRe.MatchString(line) {
+					left = 0
+				} else if !strings.Contains(line, secretMarker) { // a row can be hidden whole
+					left--
+				}
+			}
+		}
+		out = append(out, line, lineEnd)
+	}
+	return strings.Join(out, "")
+}
+
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
@@ -370,6 +444,11 @@ func (k *masker) mask(text string, named bool) string {
 	text = k.hide(text, nearby(text, named), secretMarker)
 	text = strings.ReplaceAll(text, grouped, " ")
 	k.found = append(k.found, leftBehind(text)...)
+	keys := strings.Count(text, keyGone)
+	text = hidePrintedKeys(text)
+	if n := strings.Count(text, keyGone) - keys; k.counts != nil && n > 0 {
+		k.counts["private key"] += n
+	}
 	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
 		k.counts["secret"] += n
 	}

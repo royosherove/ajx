@@ -428,6 +428,7 @@ class AskIssueTest(unittest.TestCase):
                 self.assertNotIn(value, got, text)
                 self.assertEqual(got, want, text)
                 self.assertEqual(counts.get("secret", 0), want.count("<secret removed>"), text)
+                self.assertEqual(counts.get("private key", 0), want.count("<private key removed>"), text)
             for text in shapes["kept"]:
                 self.assertEqual(export_issue.mask(text.replace("{V}", value)), text.replace("{V}", value))
 
