@@ -1621,6 +1621,7 @@ func (r *Run) stageExecute() error {
 	if r.crowd != nil {
 		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
 	}
+	exec["output_note"] = r.Harness.Base().SaysInPieces // its words are in util.StreamNote
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	r.State["own_compose_worker"] = true // so its checks have the name too, also when an older ajx prepared the attempt
@@ -2777,8 +2778,8 @@ func (r *Run) stageNormalize() error {
 		still = fmt.Sprintf(", and %s texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "+
 			"`rm %s`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again%s", pyStr(tel["left_out"]), util.ShellQuote(util.S(tel["transcript_path"])), still)
 	}
-	if still != "" && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
-		r.Log(fmt.Sprintf("[%s] NOTE %s. So the events and the digest have only what stands there now%s", r.RunID, util.StreamWasChanged, still))
+	if file := util.OutputChanged(r.RunDir, r.State); still != "" && file != "" {
+		r.Log(fmt.Sprintf("[%s] NOTE %s%s. So the events and the digest have only what stands there now%s", r.RunID, file, util.WasChanged, still))
 	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
@@ -2911,8 +2912,8 @@ func (r *Run) stageNarrate() error {
 	}
 	resumes := r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id"))
 	taken, pages := "", util.MapOr(r.State["pages"])
-	if resumes && util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
-		taken = util.StreamWasChanged
+	if file := util.OutputChanged(r.RunDir, r.State); resumes && file != "" {
+		taken = file + util.WasChanged
 	} else if pages["digest.narrator.md"] != nil && spec.WhyKept(filepath.Join(r.RunDir, "digest.narrator.md"), pages) != "" {
 		taken = "digest.narrator.md was changed after ajx wrote it"
 	}
@@ -2951,8 +2952,8 @@ func (r *Run) stageNarrate() error {
 			}
 			narrateTel = ntel
 			text = strings.TrimSpace(util.S(ntel["final_text"]))
-			if util.StreamChanged(filepath.Join(r.RunDir, "execute.raw.jsonl"), r.State) {
-				r.Log(fmt.Sprintf("[%s] NOTE execute.raw.jsonl was changed while the agent told its journey, and its session still had all of it%s", r.RunID,
+			if file := util.OutputChanged(r.RunDir, r.State); file != "" {
+				r.Log(fmt.Sprintf("[%s] NOTE %s was changed while the agent told its journey, and its session still had all of it%s", r.RunID, file,
 					r.canHaveIt("The journey, the pages made from it, and %s can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json")))
 			}
 		}

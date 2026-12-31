@@ -2867,7 +2867,7 @@ class Run(held_sign_in.Holder):
                                  "stop_reason": "running", "process_record": str(self.process_record),
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
-                                 "runner_stop": None}
+                                 "runner_stop": None, "output_note": self.harness.says_in_pieces}   # its words are in util.stream_note
         self.state["own_compose_worker"] = True   # so its checks have the name too, also when an older ajx prepared the attempt
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
@@ -2894,8 +2894,10 @@ class Run(held_sign_in.Holder):
                          "attempt raise repetitions, or use a new output_dir")
             raise
         finally:
-            printed = util.STREAMS.get(str(raw := self.run_dir / "execute.raw.jsonl"))   # not what lies there: a person can have changed it
+            printed = util.STREAMS.get((str(raw := self.run_dir / "execute.raw.jsonl"), 0))   # not what lies there: a person can have changed it
             self.state.setdefault("pages", {})[raw.name] = [printed] if printed else kept_reports.page_sums(raw)
+            if not printed:   # a plugin, or no start
+                self.state["execute"].pop("output_note", None)
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
                                  **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
@@ -4334,8 +4336,8 @@ class Run(held_sign_in.Holder):
         if tel.get("left_out"):
             still = (f", and {tel['left_out']} texts of the agent's own log were left out. That log still has them, and ajx does not clean it. To delete it: "
                      f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again{still}")
-        if still and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
-            self.log(f"[{self.run_id}] NOTE {taken_out.STREAM_WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
+        if still and (file := taken_out.output_changed(self.run_dir, self.state)):
+            self.log(f"[{self.run_id}] NOTE {file}{taken_out.WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4410,8 +4412,8 @@ class Run(held_sign_in.Holder):
             failure = {"category": "session_unavailable", "message": "the execution has no resumable session identifier"}
         resumes = self.harness.can_resume and (self.state.get("execute") or {}).get("session_id")
         pages, taken = self.state.get("pages") or {}, ""
-        if resumes and taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
-            taken = taken_out.STREAM_WAS_CHANGED
+        if resumes and (file := taken_out.output_changed(self.run_dir, self.state)):
+            taken = file + taken_out.WAS_CHANGED
         elif pages.get("digest.narrator.md") and kept_reports.why_kept(str(narrator_digest), pages):
             taken = "digest.narrator.md was changed after ajx wrote it"
         if resumes and taken:
@@ -4433,8 +4435,8 @@ class Run(held_sign_in.Holder):
                 ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
-                if taken_out.stream_changed(self.run_dir / "execute.raw.jsonl", self.state):
-                    self.log(f"[{self.run_id}] NOTE execute.raw.jsonl was changed while the agent told its journey, and its session still had all of it"
+                if file := taken_out.output_changed(self.run_dir, self.state):
+                    self.log(f"[{self.run_id}] NOTE {file} was changed while the agent told its journey, and its session still had all of it"
                              + self._can_have_it("The journey, the pages made from it, and {} can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json"))
         rejected = narration_rejection(text, ntel) if proc else None
         if proc and not rejected:
