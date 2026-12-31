@@ -58,7 +58,7 @@ func TestCIFailedArtifactWriteIsNotAdvertisedAsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, text, stderr := run(t, "ci", dir, "--output", out, "--result", badResult, "--no-synthesis")
-	if code != 2 || !strings.Contains(text, "artifact_write_error") || !strings.Contains(text, "result not written") {
+	if code != 2 || !strings.Contains(text, "artifact_write_error") || !strings.Contains(text, "result not written") || strings.Contains(text, "Not the answer") {
 		t.Fatalf("exit=%d\n%s\n%s", code, text, stderr)
 	}
 	if strings.Contains(text, "ci: decision passed") || strings.Contains(text, "ci: result "+badResult) {

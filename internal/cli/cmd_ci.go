@@ -221,7 +221,10 @@ func cmdCI(ns *Namespace) (int, error) {
 		say("ci: result " + resultPath)
 	} else {
 		older, claimed := "", sess.Claimed()
-		there := slices.DeleteFunc([]string{claimed[1], claimed[2], filepath.Join(claimed[0], ci.SummaryFile)}, func(at string) bool { return !isFile(at) })
+		if claimed[0] != "" {
+			claimed[0] = filepath.Join(claimed[0], ci.SummaryFile)
+		}
+		there := slices.DeleteFunc([]string{claimed[1], claimed[2], claimed[0]}, func(at string) bool { return !isFile(at) || at == junitPath || at == sess.SummaryPath() })
 		if len(there) > 0 {
 			older = ". Not the answer of this call: " + strings.Join(there, ", ")
 		}

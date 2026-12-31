@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"errors"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -154,6 +155,27 @@ func TestParityEachLineOfASetupThatWasCutNamesItsFolder(t *testing.T) {
 		_ = endsWithin(t, cmd, 60*time.Second, "run")
 		if text := said.String(); !strings.Contains(text, "commands had started can still be there") || !strings.Contains(text, "`ajx run <trial> --output ") || strings.Contains(text, "ajx run <trial> --runs") {
 			t.Errorf("%s: a line without the folder\n%s", which, text)
+		}
+	}
+}
+
+// TestParityThePrintedSearchFollowsALinkedRunsFolder: grep passes by a link that lies in the folder it is given.
+func TestParityThePrintedSearchFollowsALinkedRunsFolder(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo pumpkin-lantern", "true", "true", "")
+		if err := errors.Join(os.MkdirAll(dir+"own", 0o755), os.Mkdir(dir+"disk", 0o755), os.Symlink(dir+"disk", dir+"own/runs")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		raw := dir + "own/runs/a-r1/execute.raw.jsonl"
+		put(t, raw, strings.ReplaceAll(readFile(raw), "pumpkin-lantern", "gone"))
+		again := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "normalize")
+		found := regexp.MustCompile("`(grep -rlF 'part-of-it' [^`]+)`").FindStringSubmatch(again.stdout + again.stderr)
+		if found == nil {
+			t.Fatalf("%s: no search is printed\n%s%s", which, again.stdout, again.stderr)
+		}
+		if named := typed(t, which, dir, strings.Replace(found[1], "part-of-it", "pumpkin", 1)); !strings.Contains(named, "/a-r1/report.html") {
+			t.Errorf("%s: %s names only\n%s", which, found[1], named)
 		}
 	}
 }

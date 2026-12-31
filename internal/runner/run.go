@@ -2818,8 +2818,12 @@ func (r *Run) canHaveIt(said string, names ...string) string {
 	if len(names) == 0 {
 		return ""
 	}
+	in := util.ShellQuote(r.OutDir)
+	if _, err := os.Readlink(filepath.Join(r.OutDir, "runs")); err == nil { // grep passes by a link in it
+		in += " " + util.ShellQuote(r.OutDir+"/runs/")
+	}
 	return fmt.Sprintf(". "+said+", and so can an export. `grep -rlF 'part-of-it' %s` (a part of it in the place of `part-of-it`) names each file of these reports that has it. Take it out there first, then %s makes the pages anew",
-		strings.Join(names, ", "), util.ShellQuote(r.OutDir), spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
+		strings.Join(names, ", "), in, spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages render --no-synthesis`"))
 }
 
 // writePlain writes a page without a mark. What a person wrote in the one of before is kept beside it.

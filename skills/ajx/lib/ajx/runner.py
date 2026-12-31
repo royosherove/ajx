@@ -4363,7 +4363,8 @@ class Run(held_sign_in.Holder):
         if not (names := [name for name in names if os.path.lexists(self.run_dir / name)]):
             return ""
         render = specmod.name_output(self.spec, f"`ajx run <trial> --runs {self.run_id} --stages render --no-synthesis`")
-        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {shlex.quote(str(self.out_dir))}` (a part of it in the place of `part-of-it`) names each file "
+        places = shlex.quote(str(self.out_dir)) + (" " + shlex.quote(f"{self.out_dir}/runs/") if (self.out_dir / "runs").is_symlink() else "")   # grep passes by a link in it
+        return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file "
                 f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
 
     def _write_plain(self, name, text):
