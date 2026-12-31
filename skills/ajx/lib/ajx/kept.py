@@ -945,7 +945,7 @@ class _Lost:
                 copied.append((f"{roots.index(root)}/{rel}", f"{NO_COPY} {count}"))
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
-            head = [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]
+            head = [1 if os.path.isdir(self.before.folder) else 2, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]   # 2: the folder itself was gone, and is made again
             write_records(f"{tmp}/names", [*head, len(copied)], copied)
             write_json(f"{tmp}/to", head)
             os.rename(tmp, folder)
@@ -1651,6 +1651,11 @@ def put_back(folder):
         units, away = _read(real)
     except _DAMAGED:
         return "", _cannot_read(real)
+    head, of = _head_of(real), ""   # of: no more than this folder is looked at
+    with suppress(*_DAMAGED):
+        of = os.fsdecode(base64.b64decode(head[3]))
+    if of and not os.path.isdir(of) and (head[0] != 2 or not os.path.isdir(os.path.dirname(of))):
+        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `{real}`"
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)
@@ -1662,9 +1667,8 @@ def put_back(folder):
             failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
     failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    all, of = [real], ""   # of: no more than this folder was looked at
-    with suppress(*_DAMAGED):   # what came back can have the damage of an earlier attempt
-        of = os.fsdecode(base64.b64decode(_head_of(real)[3]))
+    all = [real]
+    if of:   # what came back can have the damage of an earlier attempt
         all = list(of_project(of))
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
     now = not_back(all)

@@ -520,6 +520,19 @@ func TestParityOwnFilesComeBackIntoARenamedProject(t *testing.T) {
 			if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" || here(dir) {
 				t.Fatal(way[1], here(dir))
 			}
+			// renamed once more: ajx makes no folder at the path that is not there, and the way that it prints works
+			moved(t, away, dir)
+			if err := errors.Join(os.Remove(dir+"fixture/.env"), os.RemoveAll(dir+"fixture/sub")); err != nil {
+				t.Fatal(err)
+			}
+			if r := runCLI(t, other, dir, strings.Fields(way[1])[1:]...); r.code != 2 || !strings.Contains(r.stderr, "move it back to that path") || here(away) || here(dir+"fixture/.env") {
+				t.Fatal(r.code, here(away), r.stdout, r.stderr)
+			}
+			moved(t, dir, away)
+			typed(t, other, away, way[1])
+			if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" || here(dir) {
+				t.Fatal(way[1], here(dir))
+			}
 		})
 	}
 }

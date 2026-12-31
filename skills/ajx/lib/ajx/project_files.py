@@ -728,8 +728,9 @@ def _asks_elsewhere(out):
         if here == token and (whole or not own or apart) or not owed and here not in ("", token) and not kept_reports.last_time(kept.store(out).at(name)) < kept_reports.last_time(copy):
             continue   # it is here, or was made anew; an older one was put there by git, or by a person
         # no `rm`: the first folder stands and can have it back, or with that look ajx still finds the person's own files
-        waits.setdefault(of, []).append((name, owed, "" if owed or not runner._copy_of(then, of) or os.path.exists(f"{copy}/{FILE}") else copy))
-    listed = lambda found: inputfiles.listing(sorted({name for name, _, _ in found}, key=os.fsencode))  # noqa: E731
+        stands = os.path.isdir(of) and not runner._copy_of(then, of)
+        waits.setdefault(of, []).append((name, owed, "" if owed or not runner._copy_of(then, of) or os.path.exists(f"{copy}/{FILE}") else copy, stands))
+    listed = lambda found: inputfiles.listing(sorted({one[0] for one in found}, key=os.fsencode))  # noqa: E731
     for of, found in sorted(waits.items(), key=lambda one: os.fsencode(one[0])):
         now, trial, has, settle, was, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", of, os.path.realpath(out)
         tops, inputs = [], plan.get("task_inputs")   # the folder of the trial, and that of the starting files around it, when they moved along
@@ -740,15 +741,18 @@ def _asks_elsewhere(out):
         while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder) and (
                 not os.path.isdir(os.path.dirname(was)) or any(folder.startswith(f"{top}/") for top in tops)):
             was, folder = os.path.dirname(was), os.path.dirname(folder)
-        left = left_worker.texts(of, None, trial, False)[0]
+        left, stands = left_worker.texts(of, None, trial, False)[0], any(stands for *_, stands in found)
         if owes := [one for one in found if one[1]]:
             has += f", and the cleanup of {listed(owes)} is not confirmed"
-        drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy in found if copy), key=os.fsencode)
+        drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy, _ in found if copy), key=os.fsencode)
         if drop and not left:
             has, settle = f"{has}. When you do not need them, this deletes them for good, and a run pays for new ones: {' and '.join(drop)}", "Settle the rest there" if owes else "Else settle it there"
         now.lines = [f"made in `{of}`, and this folder does not have all of it, so nothing is started or handed out here. ajx still has {has}. "
                      f"{settle}: if `{was}` was renamed, moved or deleted since, first move `{folder}` to that path (and what stands there now aside). Then type `ajx status {shlex.quote(of)}`, do what it says of {listed(found)}, and move the folder here again. "
                      f"Or set a new output_dir, where all attempts are paid again. {left}".strip()]
+        if stands:
+            now.lines = [f"made in `{of}`, and this folder does not have all of it, so nothing is started or handed out here. That folder still stands, and ajx has the only copy of {has}. "
+                         f"Type `ajx status {shlex.quote(of)}` and do what it says of {listed(found)}: `ajx put-back` brings the reports back there, and then ajx starts here again. Or set a new output_dir, where all attempts are paid again. {left}".strip()]
         said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left})
     return said
 

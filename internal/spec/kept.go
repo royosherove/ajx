@@ -1343,6 +1343,9 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 	}
 	head := []any{1, l.before.At, list, encoded(l.before.Folder)}
+	if !isDir(l.before.Folder) {
+		head[0] = 2 // the folder itself was gone: it is made again
+	}
 	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head)); err != nil {
 		return "", err
 	}
@@ -1890,6 +1893,11 @@ func PutBack(folder string) (said string, err error) {
 	if err != nil {
 		return "", Errorf("%s", cannotRead(real))
 	}
+	head := keptHead(real)
+	project, ok := storedPath(head, 3)
+	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `%s`", project, real)
+	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
@@ -1911,7 +1919,6 @@ func PutBack(folder string) (said string, err error) {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
 	all := []string{real}
-	project, ok := storedPath(keptHead(real), 3)
 	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)

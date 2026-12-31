@@ -380,7 +380,7 @@ func KilledElsewhere(trial, here string) []string {
 // left: what a killed ajx left at work there.
 func askElsewhere(out string) (parts []M) {
 	plan, waits, owed, drop := util.ReadMap(filepath.Join(out, "matrix-plan.json")), map[string][]string{}, map[string][]string{}, map[string][]string{}
-	made := util.Strings(plan["run_tokens"])
+	made, stands := util.Strings(plan["run_tokens"]), map[string]bool{}
 	for copied, of := range spec.Elsewhere(out) {
 		id, token, place := filepath.Base(copied), spec.TokenOf(copied), filepath.Dir(filepath.Dir(copied))
 		apart, owes, then := filepath.Base(place) != "reports", owesIn(copied), util.ReadMap(filepath.Join(place, placeFile))
@@ -394,6 +394,7 @@ func askElsewhere(out string) (parts []M) {
 		} else if here == token && (whole || !own || apart) || !owes && here != token && here != "" && !spec.OlderAttempt(spec.AttemptAt(out, id), copied) {
 			continue // it is here, or was made anew
 		}
+		stands[of] = isDir(of) && !copyOf(then, of)
 		if waits[of] = append(waits[of], id); owes {
 			owed[of] = append(owed[of], id)
 		} else if copyOf(then, of) && !exists(filepath.Join(copied, projectFile)) { // the first folder stands and can have it back, or with that look ajx still finds the person's own files
@@ -423,9 +424,15 @@ func askElsewhere(out string) (parts []M) {
 		if slices.Sort(drop[of]); len(drop[of]) > 0 && left == "" {
 			has, settle = has+". When you do not need them, this deletes them for good, and a run pays for new ones: "+strings.Join(drop[of], " and "), map[bool]string{true: "Settle the rest there", false: "Else settle it there"}[len(owed[of]) > 0]
 		}
-		part := partOf(list(waits[of]), "", spec.Now{Lines: []string{strings.TrimSpace(fmt.Sprintf("made in `%s`, and this folder does not have all of it, so nothing is started or handed out here. ajx still has %s. "+
+		says := fmt.Sprintf("made in `%s`, and this folder does not have all of it, so nothing is started or handed out here. ajx still has %s. "+
 			"%s: if `%s` was renamed, moved or deleted since, first move `%s` to that path (and what stands there now aside). Then type `ajx status %s`, do what it says of %s, and move the folder here again. "+
-			"Or set a new output_dir, where all attempts are paid again. %s", of, has, settle, was, is, util.ShellQuote(of), list(waits[of]), left))}}, nil, false, false)
+			"Or set a new output_dir, where all attempts are paid again. %s", of, has, settle, was, is, util.ShellQuote(of), list(waits[of]), left)
+		if stands[of] {
+			says = fmt.Sprintf("made in `%s`, and this folder does not have all of it, so nothing is started or handed out here. That folder still stands, and ajx has the only copy of %s. "+
+				"Type `ajx status %s` and do what it says of %s: `ajx put-back` brings the reports back there, and then ajx starts here again. Or set a new output_dir, where all attempts are paid again. %s",
+				of, has, util.ShellQuote(of), list(waits[of]), left)
+		}
+		part := partOf(list(waits[of]), "", spec.Now{Lines: []string{strings.TrimSpace(says)}}, nil, false, false)
 		part["reports"], part["left"] = true, left
 		parts = append(parts, part)
 	}
