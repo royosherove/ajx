@@ -387,14 +387,14 @@ class Reports:
                 self.came.add(name)
             self.cuts.hold(_grows)
 
-    def _wiped(self, copy, there):
-        """A command deleted `runs/` with all of it, as `git clean` does. Who takes a secret out deletes single files or one attempt."""
+    def _cleaned(self):
+        """A command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is as good as its act: ajx
+        cannot tell a person's `rm` of one file from it any more, and only the NOTE of this run says it."""
         if self.runs_was is None:
             return False
         with suppress(OSError):
-            if os.path.samestat(os.stat(self.kept.runs()), os.fstat(self.runs_was)):   # it is open, so its number is not given again
-                return False
-        return _wiped(copy, there)
+            return not os.path.samestat(os.stat(self.kept.runs()), os.fstat(self.runs_was))   # it is open, so its number is not given again
+        return True
 
     def goes(self, name, *files):
         """For files that ajx made from what it had read before somebody changed the ones that they are made from."""
@@ -508,7 +508,7 @@ class Reports:
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
-        came, whole = False, folder == self.kept.out or self._wiped(copies, folder)
+        came, whole = False, folder == self.kept.out or self._cleaned()
         for file in names:
             path, at, new = f"{folder}/{file}", f"{copies}/{file}", f"{self.kept.dir}/reports/next"
             there, copy = _info(path), _info(at)
@@ -620,7 +620,7 @@ class Reports:
                     with suppress(OSError):
                         os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
                         self.cuts.swept = self.cuts.swept or name == "matrix-plan.json"
-                        gone_now = missing(copy, there)[:100] if mark and not self.mine and not self._wiped(copy, there) else []   # shortcut: of a whole workspace the first ones tell enough
+                        gone_now = missing(copy, there)[:100] if mark and not self.mine and not self._cleaned() else []   # shortcut: of a whole workspace the first ones tell enough
                         made = self._second(copy, there)
                         if made and gone_now:
                             self.cuts.goes_back(name, there, gone_now)
@@ -823,12 +823,6 @@ def _starts_as(longer, path):
         return True
     except OSError:
         return False
-
-
-def _wiped(copy, there):
-    """Nothing of an attempt is there but what ajx wrote since."""
-    return not any((was := _info(f"{copy}/{file}")) and (now := _info(f"{there}/{file}")) and (os.path.samestat(now, was) or (now.st_size, now.st_mtime_ns) == (was.st_size, was.st_mtime_ns))
-                   for file in OWN_FILES[1:-1])
 
 
 def _printed_note(file):

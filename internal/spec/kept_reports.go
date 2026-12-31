@@ -547,25 +547,20 @@ func give(source, target string, room bool) (linked, copied bool) {
 	return false, err == nil
 }
 
-// wiped: nothing of an attempt is there but what ajx wrote since: a command deleted `runs/` with all of it, as `git clean` does. Who takes a secret out deletes single files or one attempt.
-func (r *Reports) wiped(copied, there string) bool {
+// cleaned: a command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is as good as its act: ajx cannot tell a
+// person's `rm` of one file from it any more, and only the NOTE of this run says it.
+func (r *Reports) cleaned() bool {
 	if r.runsWas == nil {
 		return false
 	}
 	was, _ := r.runsWas.Stat() // it is open, so its number is not given again
-	if is, err := os.Stat(r.kept.runs()); err == nil && was != nil && os.SameFile(is, was) {
-		return false // `runs/` stands: this attempt alone was deleted
-	}
-	return !slices.ContainsFunc(ownFiles[1:len(ownFiles)-1], func(name string) bool {
-		was, none := os.Lstat(copied + "/" + name)
-		is, gone := os.Lstat(there + "/" + name)
-		return none == nil && gone == nil && (os.SameFile(is, was) || is.Size() == was.Size() && is.ModTime().Equal(was.ModTime()))
-	})
+	is, err := os.Stat(r.kept.runs())
+	return err != nil || was == nil || !os.SameFile(is, was)
 }
 
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
-	all := from == r.kept.out || r.wiped(to, from)
+	all := from == r.kept.out || r.cleaned()
 	for _, name := range names {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)
@@ -841,7 +836,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			missing := []string(nil)
-			if r.swept = r.swept || id == "matrix-plan.json"; mark != "" && !r.mine && !r.wiped(copied, there) {
+			if r.swept = r.swept || id == "matrix-plan.json"; mark != "" && !r.mine && !r.cleaned() {
 				missing = Missing(copied, there)
 				missing = missing[:min(len(missing), 100)] // shortcut: of a whole workspace the first ones tell enough
 			}
