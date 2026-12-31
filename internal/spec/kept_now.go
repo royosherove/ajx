@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -54,7 +55,7 @@ func KeptOf(project string) (folders []string, outs map[string]string) {
 	at, outs := map[string]string{}, map[string]string{}
 	eachStore(func(store, out string) {
 		for _, folder := range keptRuns(store) {
-			if head := keptHead(folder); len(head) > 3 && util.S(head[3]) == encoded(Resolve(project)) {
+			if head := keptHead(folder); len(head) > 3 && (util.S(head[3]) == encoded(Resolve(project)) || isOfFolder(folder, Resolve(project))) {
 				folders, at[folder], outs[folder] = append(folders, folder), util.S(head[1]), out
 			}
 		}
@@ -63,13 +64,53 @@ func KeptOf(project string) (folders []string, outs map[string]string) {
 	return folders, outs
 }
 
+// SameFolder: project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so
+// something in it has to be older than what ajx wrote then: a clone or an unpacked folder is newer as a whole. written: these files.
+func SameFolder(place M, project string, written ...string) bool {
+	var last time.Time
+	for _, path := range written {
+		if is, err := os.Stat(path); err == nil && is.ModTime().After(last) {
+			last = is.ModTime()
+		}
+	}
+	dev, ino := util.FileID(project)
+	if ino == "" || ino != util.S(place["ino"]) || dev != util.S(place["dev"]) || last.After(time.Now()) { // the clock went back since
+		return false
+	}
+	entries, _ := os.ReadDir(project)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return util.ChangedBefore(filepath.Join(project, e.Name()), last) })
+}
+
+// ApartAt are the folders of two paths that have another name; what is below them is the same.
+func ApartAt(was, is string) (string, string) {
+	for filepath.Base(was) == filepath.Base(is) && filepath.Dir(was) != was && filepath.Dir(is) != is {
+		was, is = filepath.Dir(was), filepath.Dir(is)
+	}
+	return was, is
+}
+
+// Moved is the path that a folder has since was got the path is.
+func Moved(was, is, path string) string {
+	was, is = ApartAt(was, is)
+	if rest, in := strings.CutPrefix(path+"/", was+"/"); in {
+		return filepath.Clean(is + "/" + rest)
+	}
+	return path
+}
+
+// isOfFolder: these copies of own files are of that folder.
+func isOfFolder(copies, project string) bool {
+	return SameFolder(util.ReadMap(copies+"/"+folderFile), project, copies+"/"+folderFile)
+}
+
 // Asked is what the store and the project answered already, for questions that are asked at once: each card of a page asks for its
 // own attempt, and all look at the same folders. Never keep one for later.
 type Asked struct {
-	units  map[string]keptRead
-	backs  map[[2]string]bool
-	others map[string][]string // by project
-	stands map[string][]string // of a stash that only files can hold now: the places of these
+	Project string // where it stands now: copies of it from an earlier path are compared there
+	units   map[string]keptRead
+	backs   map[[2]string]bool
+	others  map[string][]string // by project
+	stands  map[string][]string // of a stash that only files can hold now: the places of these
 }
 
 type keptRead struct {
@@ -77,6 +118,7 @@ type keptRead struct {
 	away   map[string]string
 	err    error
 	places []string
+	moved  bool // they are from an earlier path of the project
 }
 
 func (a *Asked) read(folder string) (map[string]keptUnit, map[string]string, error) {
@@ -85,7 +127,13 @@ func (a *Asked) read(folder string) (map[string]keptUnit, map[string]string, err
 		if a.units == nil {
 			a.units = map[string]keptRead{}
 		}
-		one.units, one.away, one.err = readKept(folder)
+		at := ""
+		was, _ := projectIn(folder)
+		one.moved = a.Project != "" && was != "" && was != a.Project && isOfFolder(folder, a.Project)
+		if one.moved {
+			at = a.Project
+		}
+		one.units, one.away, one.err = readKept(folder, at)
 		one.places = util.SortedKeys(one.units)
 		a.units[folder] = one
 	}
@@ -154,7 +202,9 @@ func (a *Asked) withOthers(folders []string, missed map[string]bool) (all []stri
 	project := ""
 	for _, folder := range folders {
 		if at, ok := storedPath(keptHead(folder), 3); ok {
-			project = at
+			if project = at; a.units[folder].moved {
+				project = a.Project
+			}
 			break
 		}
 	}
@@ -211,8 +261,19 @@ func LooksOwed(project string) map[string]string {
 	}
 	eachStore(func(_, out string) {
 		for _, path := range KeptFor(out).looks() {
-			if look, err := ReadProjectFiles(path); err == nil && look.Folder == Resolve(project) {
+			look, err := ReadProjectFiles(path)
+			if err != nil {
+				continue
+			}
+			state := util.ReadMap(filepath.Dir(path) + "/state.json")
+			if look.Folder == Resolve(project) {
 				outs[path] = out
+			} else if SameFolder(util.MapOr(state["project_folder"]), Resolve(project), path) {
+				now := Moved(look.Folder, Resolve(project), out)
+				there := now + "/runs/" + filepath.Base(filepath.Dir(path))
+				if token := TokenOf(there); token != "" && token == util.S(state["run_token"]) && lexistsThere(there+"/project-files") {
+					outs[there+"/project-files"] = now // the reports went along. Else Orphans tells: a look at the copy here would make it newer than the reports that a person puts back
+				}
 			}
 		}
 	})
@@ -249,15 +310,22 @@ type Orphan struct {
 // Orphans of this project.
 func Orphans(project string) (found []Orphan) {
 	eachStore(func(store, out string) {
-		one := Orphan{Store: store, Out: out}
+		one, now := Orphan{Store: store, Out: out}, out
 		for _, name := range allsIn(store) {
 			head, _, err := readRecords(store + "/" + name + "/marks")
-			if of, ok := storedPath(head, 1); err == nil && ok && of == Resolve(project) {
+			if of, ok := storedPath(head, 1); err == nil && ok && (of == Resolve(project) || isOfFolder(store+"/"+name, Resolve(project))) {
+				now = Moved(of, Resolve(project), out)
 				one.Places = append(one.Places, "`"+store+"/"+name+"/f`")
-				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, of, "f"))
+				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, Resolve(project), "f"))
 			}
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") && (!isDir(store+"/reports/runs") || len(KeptFor(out).looks()) > 0) { // else it was looked at since
+		looks := KeptFor(out).looks()
+		if now != out { // what went along with the project is looked at there
+			looks = slices.DeleteFunc(looks, func(path string) bool {
+				return TokenOf(filepath.Dir(path)) == TokenOf(now+"/runs/"+filepath.Base(filepath.Dir(path)))
+			})
+		}
+		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (!isDir(store+"/reports/runs") || len(looks) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})

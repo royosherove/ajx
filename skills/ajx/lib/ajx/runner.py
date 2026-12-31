@@ -6477,7 +6477,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
 
         reports.begin()
         if os.path.isdir(store := kept_reports.place(out)):   # not in the plan: `cp` over that one writes into its copy too
-            write_json(Path(store) / project_files.PLACE, _place_of(out))
+            write_json(Path(store) / project_files.PLACE, {**_place_of(out), "trial": project_files.trial_place(spec)})
         project_files.settles(out)
         try:
             if parallel == 1:

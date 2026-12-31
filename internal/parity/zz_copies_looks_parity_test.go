@@ -470,6 +470,16 @@ func TestParityARefusedRunAgainLeavesTheTrial(t *testing.T) {
 // ownFilesLost: the worker deletes files of the person's own in the project, and then it and ajx are killed. twice: the folder was renamed before that.
 func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
 	t.Helper()
+	dir, beside, worker := ownFilesLostAtWork(t, first, twice)
+	if _ = syscall.Kill(worker, syscall.SIGKILL); !ended(worker) {
+		t.Fatal("the worker runs on")
+	}
+	return dir, beside
+}
+
+// ownFilesLostAtWork is the same, and the worker lives on.
+func ownFilesLostAtWork(t *testing.T, first string, twice bool) (dir, beside string, worker int) {
+	t.Helper()
 	dir = copiesTrial(t)
 	beside = filepath.Dir(filepath.Clean(dir))
 	note := notes(dir)
@@ -499,12 +509,96 @@ func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
-	pid, _ := strconv.Atoi(strings.TrimSpace(readFile(note + "worker.pid")))
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	if pid == 0 || !ended(pid) || here(dir+"fixture/.env") || here(dir+"fixture/sub") || os.Remove(note+"slow") != nil {
-		t.Fatal("not killed there, or nothing was deleted", pid)
+	worker, _ = strconv.Atoi(strings.TrimSpace(readFile(note + "worker.pid")))
+	if worker == 0 || here(dir+"fixture/.env") || here(dir+"fixture/sub") || os.Remove(note+"slow") != nil {
+		t.Fatal("not killed there, or nothing was deleted", worker)
 	}
-	return dir, beside
+	t.Cleanup(func() { _ = syscall.Kill(worker, syscall.SIGKILL) })
+	return dir, beside, worker
+}
+
+// TestParityCopiesAreFoundWhileTheWorkerLives: the reports are deleted, and the printed cleanup goes on in ajx's copy of them. It said that ajx has no
+// earlier copy of what the worker deleted, for it asked the store of that copy.
+func TestParityCopiesAreFoundWhileTheWorkerLives(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, _, _ := ownFilesLostAtWork(t, first, false)
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		r := runCLI(t, other, dir, "status", "trial.toml")
+		line := regexp.MustCompile("`(ajx run [^`]*--output [^`]*/reports[^`]*)`").FindStringSubmatch(r.stdout + r.stderr)
+		if line == nil {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		said := typed(t, other, dir, line[1])
+		back := regexp.MustCompile("`(ajx put-back [^`]+/runs/[^`]+)`").FindStringSubmatch(said)
+		if back == nil || strings.Contains(said, "no earlier copy") || strings.Contains(said, "did not look") {
+			t.Fatal(line[1], said)
+		}
+		typed(t, first, dir, back[1])
+		if readFile(dir+"fixture/.env") != "K=1\n" || readFile(dir+"fixture/sub/b") != "b\n" {
+			t.Fatal(back[1])
+		}
+	})
+}
+
+// TestParityARenameWhileARunWorksIsRefusedNext: what the attempt still needs is tied to the old path. The look at the project saved the new one in Go, so
+// the next run went on, paid for reports and had no verdict.
+func TestParityARenameWhileARunWorksIsRefusedNext(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		note, away := notes(dir), filepath.Dir(filepath.Clean(dir))+"/renamed/"
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "echo $$ > "+dir+"worker.pid; exec sleep 300; }", // the file is gone before the rename
+			"rm "+dir+"fixture/.env; echo $$ > "+dir+"worker.pid; while [ ! -e "+note+"moved ]; do sleep 0.1; done; sleep 1; }", 1))
+		put(t, dir+"fixture/.env", "K=1\n")
+		put(t, note+"slow", "")
+		cmd := exec.Command(ajxArgv(first)[0], append(ajxArgv(first)[1:], runTrial...)...)
+		cmd.Dir, cmd.Env = dir, env()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		appears(t, dir+"worker.pid")
+		if here(dir + "fixture/.env") {
+			t.Fatal("the worker did not delete it")
+		}
+		moved(t, dir, away)
+		put(t, note+"moved", "")
+		_ = cmd.Wait()
+		paid := starts(dir)
+		for range 2 {
+			if r := runCLI(t, other, away, runTrial...); r.code != 2 || !strings.Contains(r.stderr, "was renamed or moved before the attempt was finished") || starts(dir) != paid {
+				t.Fatal(r.code, starts(dir), paid, r.stdout, r.stderr)
+			}
+		}
+		// the first ajx put the file aside when it ended, in the folder that it had made again: that is a copy of this attempt too
+		if r := runCLI(t, other, away, "status", "own"); strings.Contains(r.stdout, "no earlier copy") || !strings.Contains(r.stdout, "ajx kept what is gone now: .env.") {
+			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityCopiesInAnotherStoreAreNotDenied: ajx was killed, and goes on with another place for its own files. It cannot look, so it says where the copies went.
+func TestParityCopiesInAnotherStoreAreNotDenied(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		cleans := func() string {
+			r := runCLIEnv(t, other, dir, []string{"XDG_STATE_HOME=" + beside + "/state"}, append(runTrial, "--stages", "teardown,release,archive")...)
+			return r.stdout + r.stderr
+		}
+		if asks := regexp.MustCompile("`(touch [^`]+)`").FindStringSubmatch(cleans()); asks == nil {
+			t.Fatal("it did not ask about the variable")
+		} else {
+			typed(t, other, dir, asks[1])
+		}
+		said := cleans()
+		in := regexp.MustCompile("ajx did not look for its copies of [^`]*\\.env[^`]*`([^`]+)`").FindStringSubmatch(said)
+		if in == nil || strings.Contains(said, "no earlier copy") || strings.HasPrefix(in[1], beside+"/state") {
+			t.Fatal(said)
+		}
+		if found, _ := filepath.Glob(in[1] + "/all-*/f/.env"); len(found) != 1 || readFile(found[0]) != "K=1\n" {
+			t.Fatal(in[1], found)
+		}
+	})
 }
 
 // TestParityOwnFilesComeBackIntoARenamedProject: a worker deleted them in the project itself, and ajx was killed before it looked. twice: the attempt
@@ -546,7 +640,7 @@ func TestParityOwnFilesComeBackIntoARenamedProject(t *testing.T) {
 }
 
 // TestParityOwnFilesGoIntoNoOtherFolder: the project was renamed, and a copy or another trial stands at its old path. What ajx keeps is of the renamed one: nothing
-// goes into the other, nobody is told that there is no copy or to delete it, and the printed line brings the files back. An older ajx did not note which folder it was.
+// goes into the other, nobody is told that there is no copy or to delete it, and the printed place has the files. No command lays them elsewhere: git can take them there. An older ajx did not note which folder it was.
 func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 	for _, how := range []string{"a copy came after the look", "another trial runs first", "of an older ajx"} {
 		t.Run(how, func(t *testing.T) {
@@ -583,30 +677,36 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					by := regexp.MustCompile("`mkdir ([^ ]+) && cp -a ([^ ]+)/0/\\. ([^ `]+)`").FindStringSubmatch(said)
-					if by == nil || back != nil || !strings.Contains(said, "Another folder stands at `"+real+"/fixture`") || strings.Contains(said, "elete ") {
+					by := regexp.MustCompile("lies in `([^`]+)`, closed to other users and left out by git\\. The files of the project are in `([^`]+)`").FindStringSubmatch(said)
+					if by == nil || back != nil || strings.Contains(said, "cp -a") || strings.Contains(said, "mkdir") || !strings.Contains(said, "Another folder stands at `"+real+"/fixture`") || strings.Contains(said, "elete ") {
 						t.Fatal(said)
 					}
-					r := runCLI(t, other, dir, "put-back", by[2])
+					r := runCLI(t, other, dir, "put-back", by[1])
 					if r.code != 2 || !strings.Contains(r.stderr, "puts nothing into it") || here(dir+"fixture/.env") {
 						t.Fatal(r.code, r.stdout, r.stderr)
 					}
 					if how == "of an older ajx" {
-						if err := os.Remove(by[2] + "/place.json"); err != nil {
+						if err := os.Remove(by[1] + "/place.json"); err != nil {
 							t.Fatal(err)
 						}
-						if r = runCLI(t, other, dir, "put-back", by[2]); r.code != 0 || !strings.Contains(r.stderr, "an older ajx made none") || !here(dir+"fixture/.env") {
+						if r = runCLI(t, other, dir, "put-back", by[1]); r.code != 0 || !strings.Contains(r.stderr, "an older ajx made none") || !here(dir+"fixture/.env") {
 							t.Fatal(r.code, r.stdout, r.stderr)
 						}
 						return
 					}
-					if out, err := exec.Command("sh", "-c", strings.Trim(by[0], "`")).CombinedOutput(); err != nil || filepath.Dir(by[1]) != real || exec.Command("sh", "-c", strings.Trim(by[0], "`")).Run() == nil {
-						t.Fatal(string(out), err)
+					for folder := by[2]; ; folder = filepath.Dir(folder) { // nobody else can open it, and a repository around it does not see it
+						if st, err := os.Stat(folder); err != nil {
+							t.Fatal(err)
+						} else if st.Mode().Perm() == 0o700 && readFile(folder+"/.gitignore") == "*\n" {
+							break
+						} else if folder == "/" {
+							t.Fatal("open to others or to git", by[2])
+						}
 					}
 					if err := os.Mkdir(beside+"/new", 0o755); err != nil {
 						t.Fatal(err)
 					}
-					moved(t, by[1], beside+"/new/fixture") // where the person looks at them
+					copyTree(t, by[2], beside+"/new/fixture") // the person takes them from there
 					away = beside + "/new/"
 				}
 				if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" || here(dir+"fixture/.env") {
@@ -723,6 +823,201 @@ func TestParityWhatWasPrintedComesBackWithTheReports(t *testing.T) {
 			if note := readFile(util.StreamNote(raw)); !strings.Contains(strings.Split(note, "\n")[0], util.Sha256Bytes([]byte(readFile(raw)))) {
 				t.Fatal(id, note)
 			}
+		}
+	})
+}
+
+// TestParityWhatWaitsIsFoundByTheFolderAfterARename: the plan with the tokens of the attempts is gone, or an older one stands there, and the project has another
+// path. ajx knows the folder of the trial by its number on the disk: nothing is paid again, and what waits is named each time.
+func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
+	for _, how := range []string{"all reports deleted", "cleanup owed and a run", "an older folder put back"} {
+		t.Run(how, func(t *testing.T) {
+			bothWays(t, func(t *testing.T, first, other string) {
+				dir := copiesTrial(t)
+				away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+				switch how {
+				case "all reports deleted":
+					killedAtTheSecond(t, first, dir, runTrial...)
+				case "cleanup owed and a run":
+					put(t, notes(dir)+"bad", "")
+					runCLI(t, first, dir, runTrial...)
+					if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+						t.Fatal(err)
+					}
+					runCLI(t, other, dir, runTrial...)
+				default:
+					runCLI(t, first, dir, append(runTrial, "--runs", "a-r1")...)
+					copyTree(t, dir+"own", notes(dir)+"backup")
+					killedAtTheSecond(t, first, dir, runTrial...)
+				}
+				if how != "cleanup owed and a run" {
+					if err := os.RemoveAll(dir + "own"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if how == "an older folder put back" {
+					moved(t, notes(dir)+"backup", dir+"own")
+				}
+				moved(t, dir, away)
+				paid := starts(dir)
+				look := []string{"status", "own"}
+				if !here(away + "own") {
+					look[1] = "trial.toml"
+				}
+				for _, args := range [][]string{runTrial, look, runTrial, {"run", "trial.toml", "--dry-run"}, runTrial} {
+					r := runCLI(t, other, away, args...)
+					said := r.stdout + r.stderr
+					if args[len(args)-1] == "--dry-run" {
+						continue
+					}
+					if how == "cleanup owed and a run" { // both attempts are there anew, so nothing would be paid again: it is told, and stops nobody
+						if r.code == 2 || starts(dir) != paid || !strings.Contains(said, "a-r1 was made earlier in `"+dir+"own`, and its cleanup is not confirmed") {
+							t.Fatal(args, r.code, starts(dir), paid, said)
+						}
+						continue
+					}
+					if !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") || !strings.Contains(said, "`ajx status "+dir) || starts(dir) != paid || args[0] == "run" && r.code != 2 {
+						t.Fatal(args, r.code, starts(dir), paid, said)
+					}
+				}
+				if how == "cleanup owed and a run" {
+					moved(t, away, dir)
+					if there := typed(t, other, dir, "ajx status "+dir+"own"); !strings.Contains(there, "its cleanup is not confirmed") {
+						t.Fatal(there)
+					}
+					return
+				}
+				// the way that it prints, word for word
+				said := runCLI(t, first, away, runTrial...).stderr
+				way := regexp.MustCompile("Then type `(ajx status [^`]+)`").FindStringSubmatch(said)
+				moved(t, away, dir)
+				if there := typed(t, other, dir, way[1]); !aCopy.MatchString(there) && !strings.Contains(there, "its cleanup is not confirmed") {
+					t.Fatal(way[1], there)
+				}
+			})
+		})
+	}
+}
+
+// TestParityANewOutputFolderAfterARenameHidesNothing: the worker of a killed ajx lives, its cleanup is owed, its reports are deleted or stand there, and the project is renamed.
+func TestParityANewOutputFolderAfterARenameHidesNothing(t *testing.T) {
+	for _, deleted := range []bool{true, false} {
+		bothWays(t, func(t *testing.T, first, other string) {
+			dir := copiesTrial(t)
+			away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+			put(t, notes(dir)+"slow", "")
+			worker := killedCommand(t, dir, append(ajxArgv(first), runTrial...)...)
+			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+			if err := os.Remove(notes(dir) + "slow"); err != nil {
+				t.Fatal(err)
+			}
+			if deleted {
+				if err := os.RemoveAll(dir + "own/runs/a-r2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moved(t, dir, away)
+			put(t, away+"trial.toml", strings.Replace(readFile(away+"trial.toml"), `"own"`, `"fresh"`, 1))
+			for _, args := range [][]string{runTrial, {"status", "trial.toml"}} {
+				r := runCLI(t, other, away, args...)
+				said := r.stdout + r.stderr
+				if !passed(r) || strings.Contains(said, "Errno") || strings.Contains(said, "the cleanup of a-r2 is not confirmed") != deleted || strings.Contains(said, "--end-left-worker") != deleted ||
+					!deleted && (!strings.Contains(said, "a-r2 in "+away+"own: its cleanup is not confirmed") || !strings.Contains(said, "back to `"+filepath.Clean(dir)+"`, type `ajx ")) || strings.Contains(said, "nothing is started") {
+					t.Fatal(args, r.code, said)
+				}
+			}
+		})
+	}
+}
+
+// TestParityOwnFilesAreNamedAfterARename: they were lost in a run that ended, and then the project got another path and the trial another output folder.
+func TestParityOwnFilesAreNamedAfterARename(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		for i := 0; i < 20 && here(dir+"own/runs/a-r1/project-files"); i++ {
+			runCLI(t, other, dir, runTrial...)
+			time.Sleep(200 * time.Millisecond)
+		}
+		away := beside + "/renamed/"
+		moved(t, dir, away)
+		put(t, away+"trial.toml", strings.Replace(readFile(away+"trial.toml"), `"own"`, `"fresh"`, 1))
+		named := regexp.MustCompile("ajx kept what is gone now: \\.env, sub/b\\. Your project had another path then[^`]*`ajx put-back`[^`]*`[^`]+`[^`]*`([^`]+/0)`")
+		for _, which := range []string{first, other} {
+			r := runCLI(t, which, away, "status", "trial.toml")
+			in := named.FindStringSubmatch(r.stdout + r.stderr)
+			if in == nil || readFile(in[1]+"/.env") != "K=1\n" {
+				t.Fatal(which, r.stdout, r.stderr)
+			}
+			if which == other { // the person takes them from there: then it is silent
+				put(t, away+"fixture/.env", "K=1\n")
+				put(t, away+"fixture/sub/b", readFile(in[1]+"/sub/b"))
+			}
+		}
+		if r := runCLI(t, first, away, "status", "trial.toml"); strings.Contains(r.stdout+r.stderr, "ajx kept") {
+			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityARunInANewFolderLooksAfterARename: killed before ajx looked, all reports there, then a rename and a new output folder. That run looks, as it does
+// without the rename, and the cleanup that is owed is named with a way that works.
+func TestParityARunInANewFolderLooksAfterARename(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		away := beside + "/renamed/"
+		moved(t, dir, away)
+		if r := runCLI(t, other, away, "status", "own"); r.code == 2 || !strings.Contains(r.stdout, "a-r1") || strings.Contains(r.stderr, "error") {
+			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+		put(t, away+"trial.toml", strings.Replace(readFile(away+"trial.toml"), `"own"`, `"fresh"`, 1))
+		if r := runCLI(t, first, away, "status", "trial.toml"); !strings.Contains(r.stdout, "it was stopped before it looked again") || strings.Contains(r.stderr, "error") {
+			t.Fatal(r.code, r.stdout, r.stderr)
+		}
+		r := runCLI(t, other, away, runTrial...)
+		said := r.stdout + r.stderr
+		back := regexp.MustCompile("`(ajx put-back [^`]+/runs/[^`]+)`").FindStringSubmatch(said)
+		way := regexp.MustCompile("back to `([^`]+)`, type `(ajx run [^`]+)`").FindStringSubmatch(said)
+		if back == nil || way == nil || strings.Contains(said, "no earlier copy") || strings.Contains(said, "did not look") {
+			t.Fatal(said)
+		}
+		typed(t, first, away, back[1])
+		if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" {
+			t.Fatal(back[1])
+		}
+		moved(t, away, way[1])
+		there := typed(t, first, dir, way[2])
+		if touch := regexp.MustCompile("`(touch [^`]+)`").FindStringSubmatch(there); touch != nil {
+			typed(t, first, dir, touch[1])
+			there = typed(t, first, dir, way[2])
+		}
+		if s := runCLI(t, other, dir, "status", "trial.toml"); strings.Contains(s.stdout, "its cleanup is not confirmed") {
+			t.Fatal(way[2], there, s.stdout)
+		}
+	})
+}
+
+// TestParityAHealthyRenameOrCopyHearsNothing: a copy has another number and starts; a folder that holds its attempts is not told that they are gone.
+func TestParityAHealthyRenameOrCopyHearsNothing(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		beside := filepath.Dir(filepath.Clean(dir))
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), dir+"ws", notes(dir)+"ws", 1))
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, first, dir, runTrial...)
+		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, first, dir, runTrial...)
+		copyTree(t, dir, beside+"/copy/") // while a cleanup is owed in the first folder
+		if r := runCLI(t, other, beside+"/copy/", runTrial...); r.code == 2 {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		// killed, all reports there, renamed
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"again"`, 1))
+		killedAtTheSecond(t, first, dir, runTrial...)
+		moved(t, dir, beside+"/moved/")
+		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "the reports are gone") || strings.Contains(r.stdout+r.stderr, "first move") {
+			t.Fatal(r.stdout, r.stderr)
 		}
 	})
 }

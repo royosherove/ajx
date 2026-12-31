@@ -91,6 +91,7 @@ type Run struct {
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
 	signInGone      func()             // ends holdsSignIn
+	looks           bool               // looksAgain made it: a renamed attempt keeps the place that it was made in, for placeProblem
 	gitAsked        bool               // whether git leaves the run folder out is settled
 	ignored         []string           // the folders of the reports with a .gitignore of ajx
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
