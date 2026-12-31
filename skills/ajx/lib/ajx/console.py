@@ -1666,7 +1666,8 @@ def _runs(spec, out, feed_limit):
     for rid in list(meta.get("order") or []) + existing + planned:
         if rid not in ids:
             ids.append(rid)
-    return [_run_view(spec, out, rid, rid in planned, feed_limit) for rid in ids]
+    asked = project_files.in_question(out)
+    return [_run_view(spec, out, rid, rid in planned, feed_limit) | ({"verify": None} if rid in asked else {}) for rid in ids]
 
 
 _INPUTS = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last comparison only
@@ -1767,8 +1768,12 @@ def _output(spec, out, runs):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
                        "comparable conditions) or use a fresh output folder.")
+    try:
+        project_files.question(out)
+    except specmod.SpecError as exc:
+        kind, blocker = "question", str(exc)
     left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
-    if left and kind in (None, "complete"):
+    if left and kind in (None, "complete", "question"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
     lock = _foreign_lock(out)
     if lock and kind is None:
@@ -1859,7 +1864,17 @@ def _check_view(c):
     return {"name": c.get("name"), "type": t, "location": c.get("location"), "detail": _clip(detail, 400)}
 
 
-def _trial_view(trial, spec, error, out):
+_OWN_NOTES = {}   # the last answer, for a moment: the page asks every few seconds, and a project can have thousands of files
+
+
+def _runs_as_you(trial, plan, spec):
+    key, said = (str(trial), plan), _OWN_NOTES.get("last")
+    if not said or said[0] != key or time.monotonic() - said[2] > 10:   # the plan does not cover a script outside the project
+        said = _OWN_NOTES["last"] = key, "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])), time.monotonic()
+    return said[1]
+
+
+def _trial_view(trial, spec, error, out, plan):
     data = Path(trial).read_bytes() if Path(trial).is_file() else b""
     text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     raw = _raw(trial)
@@ -1907,7 +1922,7 @@ def _trial_view(trial, spec, error, out):
         "checks": [_check_view(c) for c in spec["verify"]],
         "setup": [c.get("name") for c in spec["setup"]], "teardown": [c.get("name") for c in spec["teardown"]],
         "preflight": [c.get("name") for c in spec["preflight"]],
-        "runs_as_you": "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])),   # before any check, for one press checks and starts
+        "runs_as_you": _runs_as_you(trial, plan, spec),   # before any check, for one press checks and starts
         "report_payer": unrun_setup.report_payer(spec, [(c, 1) for c in spec["cells"]]),
         "cells": cells, "reporter": {"harness": rep.get("harness"), "model": rep.get("model"), "auth": rep.get("auth"),
                                      "model_suggestions": KNOWN_MODELS.get(rep.get("harness"), []) + seen.get(rep.get("harness"), []),
@@ -2180,7 +2195,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _foreign_lock(out))
     return {
         "schema": SCHEMA, "generated_at": now(),
-        "trial": _trial_view(trial, spec, error, out),
+        "trial": _trial_view(trial, spec, error, out, plan["sha"]),
         "plan": {"sha": plan["sha"], "short": plan["sha"][:12], "complete": plan["complete"], "covers": plan["covers"],
                  "parts": plan["parts"],
                  "approval": _approval(entries, plan["sha"]), "ready_to_start": ready_to_start, "not_ready": not_ready},
@@ -2286,6 +2301,8 @@ def since(trial, cursor=0, touch=True):
                       + (f". Tell them this of `--same-folder` too: {more}" if more else ""))
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+    elif kind == "question":
+        do_not.append("start in this output folder, or answer for the user: which reports stay is theirs to say. Show them the blocker")
     elif kind in ("worker", "left_worker"):
         do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":
@@ -2559,7 +2576,7 @@ def _again_preflight(trial, mode, plan):
     if mode == "same-folder":
         out = output_dir(trial, spec)
         view = _output(spec, out, _runs(spec, out, 0))
-        if view["blocker_kind"] == "changed":
+        if view["blocker_kind"] in ("changed", "question"):
             raise ConsoleError(view["blocker"])
         # with the attempt that is asked for
         reps = _again_runs(spec, out, mode, [])[0]

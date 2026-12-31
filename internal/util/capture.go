@@ -21,9 +21,10 @@ type recording struct {
 	mu      sync.Mutex
 	size    int64 // whole lines only once a write failed: half a record is cut off again
 	waiting []byte
-	tried   time.Time // the last write that failed; zero when none did since
-	lines   int       // lost
-	err     error     // why
+	tried   time.Time  // the last write that failed; zero when none did since
+	lines   int        // lost
+	err     error      // why
+	note    streamNote // of the worker's own words
 }
 
 // waitingBytes is how much may wait for the disk. Tests lower it.
@@ -32,6 +33,7 @@ var waitingBytes = 16 << 20
 func (r *recording) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.note.said.add(p)
 	r.waiting = append(r.waiting, p...)
 	if r.tried.IsZero() || time.Since(r.tried) > 200*time.Millisecond || len(r.waiting) > waitingBytes {
 		r.flush()
@@ -53,11 +55,13 @@ func (r *recording) flush() {
 	if err != nil {
 		n = bytes.LastIndexByte(r.waiting[:n], '\n') + 1
 		_ = r.file.Truncate(r.size + int64(n))
+		r.note.add(r.waiting[:n])
 		r.size, r.waiting = r.size+int64(n), r.waiting[n:]
 		r.tried, r.err = time.Now(), err
 		return
 	}
 	r.size += int64(n)
+	r.note.add(r.waiting)
 	r.waiting, r.tried = r.waiting[:0], time.Time{}
 }
 
@@ -79,6 +83,8 @@ func (r *recording) end() (int, error) {
 	if len(r.waiting) > 0 {
 		r.drop()
 	}
+	r.note.said.add(textOver) // and what a full disk did not take
+	r.note.add(nil)           // a full disk can have refused this line
 	printedAll(r.file)
 	err := r.file.Close()
 	if r.lines > 0 {
@@ -94,6 +100,8 @@ func outputLost(stdout, stderr *recording) any {
 	if stderr != nil {
 		errLines, errErr = stderr.end()
 	}
+	printedAll(stdout.note.file) // both write into it
+	_ = stdout.note.file.Close()
 	if err == nil {
 		err = errErr
 	}

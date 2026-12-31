@@ -69,8 +69,8 @@ func OwnInputs(data []byte) bool {
 // readInputs is the record in out; empty when there is none that ajx wrote.
 func readInputs(out string) M {
 	path := filepath.Join(out, InputsFile)
-	if k := KeptFor(out); isFile(k.Reports()+"/"+InputsFile) && otherThan(InputsFile, path, k.Reports()+"/"+InputsFile) && !k.over() {
-		path = k.Reports() + "/" + InputsFile // an older one came in its place, and ajx puts that one back
+	if k := KeptFor(out); isFile(k.Reports()+"/"+InputsFile) && otherThan(InputsFile, path, k.Reports()+"/"+InputsFile) {
+		path = k.Reports() + "/" + InputsFile // an older one came in its place
 	}
 	if data, err := os.ReadFile(path); err == nil && OwnInputs(data) {
 		return util.ReadMap(path)
@@ -89,6 +89,7 @@ type InputCheck struct {
 	Unknown  string       // why (some of) the files cannot be compared; "" when all were
 	Record   M            // the record the attempts were made with, nil when there is none
 	Started  bool         // the output folder holds attempts
+	earlier  []string     // those that began before Record was made
 	now      M
 	back     bool     // a file that was noted as changed is as recorded again
 	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
@@ -834,6 +835,12 @@ func (c *InputCheck) Unrecorded(sp M) bool {
 	return false
 }
 
+// PreparedAt is when this attempt was begun.
+func PreparedAt(state M) string {
+	prepare := util.Get(state, "stages", "prepare")
+	return util.OrStr(util.S(util.Get(prepare, "started_at")), util.S(util.Get(prepare, "at")))
+}
+
 // CheckInputs compares today's files with the record in the trial's output
 // folder. It writes nothing there.
 func CheckInputs(sp M) *InputCheck {
@@ -931,6 +938,13 @@ func CheckInputs(sp M) *InputCheck {
 	if c.Record != nil {
 		c.compareSettings(sp)
 		c.adopted()
+		recorded, _ := util.ParseTS(util.S(c.Record["recorded_at"]))
+		for _, path := range states {
+			began, err := util.ParseTS(PreparedAt(util.ReadMap(path)))
+			if err == nil && began.Before(recorded) && !c.Older {
+				c.earlier = append(c.earlier, filepath.Base(filepath.Dir(path)))
+			}
+		}
 	} else if c.Started {
 		c.Older, c.Unknown = true, olderAttempts
 	}
@@ -1871,6 +1885,9 @@ func (c *InputCheck) UnsureLines() (lines []string) {
 	}
 	if c.Unknown != "" {
 		lines = append(lines, "ajx cannot tell whether everything that a check can read is unchanged: "+c.Unknown+".")
+	}
+	if len(c.earlier) > 0 {
+		lines = append(lines, "ajx cannot tell from which files these attempts were made: "+InputList(c.earlier)+". They are older than its record of the files here, so something put them there.")
 	}
 	return lines
 }

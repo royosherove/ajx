@@ -232,7 +232,7 @@
     if (!box || box.dataset.sig === sig) return;  // the same as before: a selection in it stays
     box.dataset.sig = sig;
     box.hidden = !folders.length && !own.length && !gone.length;
-    box.replaceChildren(...gone.map((part) => h("div", { class: "errbox left-cleanup" }, h("b", { text: `Reports of ${part.who} are gone` }), part.things.map((text) => spokenWords(text[0].toUpperCase() + text.slice(1))))), ...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
+    box.replaceChildren(...gone.map((part) => h("div", { class: "errbox left-cleanup" }, h("b", { text: part.owed ? part.who.replaceAll("`", "") : `Reports of ${part.who} are gone` }), part.things.map((text) => spokenWords(text[0].toUpperCase() + text.slice(1))))), ...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
       h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
       h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
       h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map(cleanupLeft)))));
@@ -712,7 +712,7 @@
     if (planHeld(s)) return { disabled: true, label: "Check and start", reason: "The plan changed since you looked at it. Read what changed above, then press \u201cI have seen the changes\u201d." };
     if (out.blocker) {
       return { disabled: true, label: out.blocker_kind === "complete" ? "Finished" : "Check and start",
-               reason: out.blocker_kind === "complete" ? "Every planned attempt has finished. Use Run again to start another." : out.blocker };
+               reason: out.blocker_kind === "complete" ? "Every planned attempt has finished. Use Run again to start another." : out.blocker_kind === "question" ? "Answer the question at the top of this page first." : out.blocker };
     }
     if (!s.plan.complete) return { disabled: true, label: "Check and start", reason: "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run." };
     const ready = r.current && r.status === "ready";
@@ -1071,7 +1071,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const worker = ["worker", "left_worker"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
+    const worker = ["worker", "left_worker", "question"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
     const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;

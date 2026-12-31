@@ -38,6 +38,7 @@ func newKiroCli() plugin.Harness {
 	h.BinaryName = "kiro-cli"
 	h.VersionArgv = []string{"kiro-cli", "--version"}
 	h.CanResume = true
+	h.SaysInPieces = true
 	h.CanReport = true
 	h.VerifiedLive = true
 	h.DefaultAuth = "kiro-login"
@@ -186,11 +187,13 @@ func (h *KiroCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs []s
 		fullTexts = append(fullTexts, text)
 		buf, bufAt = nil, nil
 	}
+	saidNow := util.SaidNow(rawPath(ctx.RunDir, stage), ctx.State)
 	for _, r := range s.records(rawPath(ctx.RunDir, stage)) {
 		ev := r.evMap()
 		if !util.Truthy(ev) {
 			continue
 		}
+		saidNow(r.at, ev)
 		data := util.MapOr(util.Or(ev["data"], M{}))
 		out["session_id"] = util.Or(out["session_id"], data["sessionId"])
 		if ev["type"] == "metadata" {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
@@ -13,21 +12,9 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-type notFreshError struct {
-	out  string
-	back []string // these attempts came back just now
-	owed []string // what they have to clean up
-}
+type notFreshError struct{ out string }
 
 func (e *notFreshError) Error() string {
-	if len(e.back) > 0 {
-		first := "Pass"
-		if len(e.owed) > 0 {
-			first = "First: " + strings.Join(e.owed, " ") + " Then pass"
-		}
-		return fmt.Sprintf("an ajx was killed in %s, and the reports of %s were deleted since. ajx put them back; nothing was started. %s a fresh --output or empty the folder again for a new evaluation, "+
-			"or pass --allow-reuse to resume them", e.out, spec.InputList(e.back), first)
-	}
 	return fmt.Sprintf("%s already holds attempts; pass a fresh --output for a new evaluation, or --allow-reuse to resume them", e.out)
 }
 
@@ -71,13 +58,16 @@ func (s *Session) claimOutput(out string) error {
 	s.lock = lock
 	s.paths.out = out
 	s.mu.Unlock()
-	back, owed := runner.ReportsAreBack(spec.Resolve(s.o.Trial), out, !s.o.AllowReuse, func(line string) { s.o.Say("ci: " + line) }) // before anybody asks whether the folder is fresh, and what changed
 	attempts, err := hasAttempts(out, s.sp)
 	if err != nil {
 		return err
 	}
 	if attempts && !s.o.AllowReuse {
-		return &notFreshError{out, back, owed}
+		return &notFreshError{out}
+	} else if s.o.AllowReuse { // else new attempts are ordered
+		if err := runner.Question(out, true); err != nil {
+			return err
+		}
 	}
 	if found := s.foreignFiles(out); len(found) > 0 {
 		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})

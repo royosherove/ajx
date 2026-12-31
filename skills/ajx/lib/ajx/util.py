@@ -305,15 +305,19 @@ def edited_page(path):
 def page_marked(path):
     """The page has a mark of ajx, right or not."""
     try:
-        return bool(_PAGE_MARK.search(Path(path).read_bytes().decode("utf-8", "replace")))
+        return marked(Path(path).read_bytes())
     except OSError:
         return False
+
+
+def marked(data):
+    return bool(_PAGE_MARK.search(data.decode("utf-8", "replace")))
 
 
 _DATA = "asks.json, telemetry.execute.json, run.json, verify.json, digest.md and journey.md"
 _MADE_FROM = {**dict.fromkeys(("digest.md", "digest.narrator.md"), "execute.raw.jsonl and verify.json"),
               **dict.fromkeys(("journey.md", "narrate.prompt.md", "extract.prompt.md"), "digest.md, digest.narrator.md and journey.md"),
-              **dict.fromkeys(("matrix.md", "index.html"), "the files in runs/")}
+              **dict.fromkeys(("matrix.md", "index.html"), "the files in runs/"), **dict.fromkeys(("README.md", "task-prompt.md"), "")}   # the last two: of the example
 
 
 def keep_page(path, why):
@@ -328,8 +332,9 @@ def keep_page(path, why):
     except OSError as exc:
         raise OSError(f"{path} {why}. It was not replaced, because that version could not be kept: {exc}") from exc
     try:
-        print(f"{path} {why}. That version is kept as {kept.name}. The new page is made from {_MADE_FROM.get(path.name, _DATA)}: what you took "
-              "out of the old one can be in it again. Clean those first, then type this again", file=sys.stderr or io.StringIO())
+        source = _MADE_FROM.get(path.name, _DATA)
+        print(f"{path} {why}. That version is kept as {kept.name}" + (f". The new page is made from {source}: what you took out of the old one can "
+              "be in it again. Clean those first, then type this again" if source else ""), file=sys.stderr or io.StringIO())
     except OSError:
         pass  # nobody reads the notes; the kept file is there all the same
 
@@ -488,7 +493,7 @@ def stop_waits():
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
-                  reap_after_exit=True, record=None, container=None, stray=None):
+                  reap_after_exit=True, record=None, container=None, stray=None, pieces=False):
     """Run a process in its own process group, stamping each stdout line with its arrival time.
 
     Writes {"at": ts, "line": raw} records to out_path. Kills the whole group on timeout, and
@@ -510,16 +515,16 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     With `record` (every agent) the process runs under an owner that keeps all its descendants
     together, also those in a session of their own (worker_owner.py); `record` is the owner's launch
     record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner. `container`: where the
-    agent itself runs, when the process is only its docker client. `stray`: see end_session.
+    agent itself runs, when the process is only its docker client. `stray`: see end_session. `pieces`: see stream_note.
     """
     result = None
     try:
         with noted_stops() as raise_noted:
             check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
             if record:
-                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray)
+                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray, pieces)
             else:
-                result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
+                result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check, pieces)
     except BaseException as stopped:
         if result and record:  # a stop just as the worker ended: what it left ends here too
             _stop_owned(record, stopped)
@@ -542,8 +547,8 @@ def _stop_owned(record, stopped):
         stopped.add_note(str(exc))
 
 
-def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray):
-    cap = _capture(out_path, err_path, stdin_data, owned=True)
+def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray, pieces):
+    cap = _capture(out_path, err_path, stdin_data, owned=True, pieces=pieces)
     try:
         return _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check, stray)
     except BaseException as stopped:  # what the recording lacks is told also then
@@ -589,9 +594,9 @@ def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check,
             "stopped_at": now() if timed_out else done["stopped_at"], **_output_lost(cap)}
 
 
-def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check):
+def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check, pieces):
     started = now()
-    with _capture(out_path, err_path, stdin_data) as cap:
+    with _capture(out_path, err_path, stdin_data, pieces=pieces) as cap:
         try:
             proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=cap.stdout, stderr=cap.stderr, stdin=cap.stdin,
                                     start_new_session=True)
@@ -653,12 +658,143 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
 WAITING_BYTES = 16 << 20  # how much of a worker's output may wait for a full disk
 
 
+STREAMS = {}   # of each such file that this process printed: the digest of what it wrote, also when the note is gone with its folder
+
+
+def stream_note(path):
+    """Beside a *.raw.jsonl. Its first lines tell of that file, of the *.stderr.txt and of the words below them how much ajx wrote so far, and
+    the digest of that (taken_out). The words: what an agent sends in small pieces, joined, as no search finds it in the raw file."""
+    return Path(path).with_name(f"runner.printed.{Path(path).name.partition('.')[0]}.json")
+
+
+_NOTE_LINE, _WORDS_AT, _NOTE_LOCK = b'{"bytes": %20d, "sha256": "%s"}\n', 330, threading.Lock()   # the words come after three lines; the errors have one of these
+
+
+class _StreamNote:
+    """Writes one of these lines: a person can change the file while the worker works, and a kill leaves no end. Only of the worker's own words."""
+
+    def __init__(self, path, line=0, first=None):
+        self.path, self.line, self.size, self.sum, self.file = str(path), line, 0, hashlib.sha256(), first and first.file
+        self.last = first.last if first else [0, 0, 0]   # its size and time as ajx left it, and how often it was another one. Not seen: as long as before, in the same tick of the clock
+        if not line:
+            with suppress(OSError):
+                self.file = stream_note(path).open("w+b", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
+                wrote(stream_note(path), grows=True)
+        self.add(b"")
+
+    def add(self, data):
+        if self.file:
+            self.size += len(data)
+            self.sum.update(data)
+            line = _NOTE_LINE % (self.size, self.sum.hexdigest().encode())
+            STREAMS[self.path, self.line] = self.sum.hexdigest()
+            with suppress(OSError, ValueError):   # it can be behind on a full disk, never before
+                self.write_at(line, self.line * len(line))
+
+    def write_at(self, data, at):
+        with _NOTE_LOCK:
+            was, done = os.fstat(self.file.fileno()), 0
+            try:
+                done = os.pwrite(self.file.fileno(), data, at)
+            finally:
+                now = os.fstat(self.file.fileno())
+                changed = [was.st_size, was.st_mtime_ns] != self.last[:2] or now.st_size != max(was.st_size, at + done)
+                self.last[:] = now.st_size, now.st_mtime_ns, self.last[2] + changed
+            return done
+
+
+class _SaidWords:
+    """Writes the words, each before its piece is in the raw file."""
+
+    def __init__(self, note):   # shown: each text that is not over, also a tool's when another one speaks. None: a person changed the words before
+        self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, note.last[2], b"", "", {}   # waits: for a full disk. of: whose text grows at the end
+
+    def over(self, of):   # only a text with its end counts in the report, and all of it stands before that. A tool is not over when another one speaks
+        if text := self.shown.get(of):
+            self.waits += (self.mark(of) + text if self.of != of or self.far else b"") + b"\n[ajx: end]\n"
+            del self.shown[of]
+        self.of = ""
+
+    def mark(self, of):
+        return f"\n[ajx: {of}]\n".encode("utf-8", "surrogatepass")
+
+    def look(self):
+        self.note.add(b"")   # an older copy of the file has an older digest
+        before, self.edits = self.edits, self.note.last[2]
+        if before != self.edits and words_cut(self.note.file.name):   # not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
+            self.at = max(self.note.last[0], _WORDS_AT)
+            self.waits, self.shown = b"".join(map(self.mark, self.shown)), dict.fromkeys(self.shown)
+
+    def add(self, records):
+        for record in records.splitlines():
+            self.look()
+            with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
+                of, parts = pieces(ev := json.loads((row := json.loads(record))["line"]))
+                if of and of != self.of:
+                    self.over("said")
+                    self.shown.pop("said", None)   # each text of its own
+                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str) and self.shown.get(of, b"") is not None):
+                    was = self.shown.setdefault(of, bytearray())
+                    if not self.of:
+                        self.of, self.far = of, len(was) > 6000   # only the end of it stands here again: enough to find a word after a kill
+                        self.waits += self.mark(row["at"] if of == "said" else of) + was[-6000:]
+                    self.waits += (text := text.encode("utf-8", "surrogatepass"))
+                    was += text
+                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed"):
+                    self.over(of)
+            self.flush()   # each: the next one can need what stands there
+
+    def flush(self):
+        with suppress(OSError, ValueError):
+            done = self.note.write_at(self.waits, self.at)
+            self.at += done
+            self.note.add(self.waits[:done])
+            self.waits = self.waits[done:]
+
+
+def note_lines(note):
+    with suppress(OSError):
+        return Path(note).read_bytes().split(b"\n", 3)
+    return []
+
+
+def line_changed(line, data):
+    with suppress(ValueError, KeyError, TypeError):
+        note = json.loads(line)
+        return sha256_bytes(data[:note["bytes"]]) != note["sha256"]
+    return True
+
+
+def words_cut(note):
+    lines = note_lines(note)
+    return len(lines) < 4 or line_changed(lines[2], lines[3])
+
+
+def pieces(ev):
+    """Whose text ("said": the agent's) an event of Kiro CLI or Gemini CLI has, and where. Another name ends the text before it, "" does not."""
+    def table(value):
+        return value if isinstance(value, dict) else {}
+    ev, update = table(ev), table(table(table(ev).get("data")).get("update"))
+    kind = update.get("sessionUpdate")
+    if kind == "agent_message_chunk":
+        return "said", [(table(update.get("content")), "text")]
+    if kind in ("tool_call", "tool_call_update"):
+        parts = update.get("content") if kind == "tool_call_update" and isinstance(update.get("content"), list) else ()
+        return " ".join(f"shown by {update.get('toolCallId')}".split()), [(table(table(one).get("content")), "text") for one in parts]
+    if ev.get("type") == "message":
+        return ("said", [(ev, "content")]) if ev.get("role") == "assistant" else ("", [])
+    return "other" if ev.get("type") in ("tool_use", "tool_result") else "", []
+
+
 class _Recording:
     """The file for what a worker prints. What a full disk does not take waits in memory and is tried again. What is
     lost in the end is counted: a recording with a hole must never pass for a whole one."""
 
-    def __init__(self, path, room=None):
-        """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here."""
+    def __init__(self, path, room=None, note=None, pieces=False):
+        """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here. `note`: of the output, for that of the errors."""
+        self.note = _StreamNote(path, int(bool(note)), note)   # before the other is emptied
+        lines = () if note else [_StreamNote(path, line, self.note) for line in (1, 2)]
+        self.said = _SaidWords(lines[1]) if pieces and lines and self.note.file else None
         self.file, self.room = path.open("wb", buffering=0), room
         self.size = 0  # whole lines only once a write failed: half a record is cut off again
         self.waiting = bytearray()
@@ -666,6 +802,8 @@ class _Recording:
         self.lines, self.error = 0, None  # lost, and why
 
     def write(self, data):
+        if self.said:
+            self.said.add(data)
         self.waiting += data
         if self.tried is None or time.monotonic() - self.tried > 0.2 or len(self.waiting) > WAITING_BYTES:
             self._flush()
@@ -683,6 +821,7 @@ class _Recording:
         except OSError as exc:
             self.tried, self.error = time.monotonic(), exc
             done = self.waiting.rfind(b"\n", 0, done) + 1
+            self.note.add(self.waiting[:done])
             del self.waiting[:done]
             self.size += done
             try:
@@ -691,6 +830,7 @@ class _Recording:
                 pass
             return
         self.size += done
+        self.note.add(self.waiting)
         self.waiting.clear()
         self.tried = None
 
@@ -705,9 +845,17 @@ class _Recording:
             self._drop()
         if not self.lines:
             self.error = None
+        if self.said:
+            self.said.look()
+            self.said.over("said")
+            self.said.flush()
+        self.note.add(b"")   # a full disk can have refused this line
         try:
             _printed_all(self.file)
             self.file.close()
+            if self.note.file and not self.note.line:   # both write into it, and this one ends last
+                _printed_all(self.note.file)
+                self.note.file.close()
         except OSError as exc:
             self.error = self.error or exc
 
@@ -727,14 +875,14 @@ class _Output:
     under `recording`, so when finish() finds the pipe empty, all that was written is recorded. The Go CLI
     has the same (internal/util/capture.go)."""
 
-    def __init__(self, path, lines, room=None):
+    def __init__(self, path, lines, room=None, **note):
         """`lines`: one {"at", "line"} record per line; else the bytes as they are."""
         self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
         self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
         # Any newline form, as a text-mode pipe has it; what is no UTF-8 is replaced in _next, as decode() does.
         self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("surrogateescape"), translate=True)
-        self.file = _Recording(path, room)
+        self.file = _Recording(path, room, **note)
         try:
             self.fd, self.worker_end = os.pipe()
         except OSError:
@@ -814,17 +962,17 @@ class _capture:
     of the block nothing more is recorded or fed; the threads close their pipe ends themselves.
     `owned`: the error output comes through a pipe too, for what a server says after the stage."""
 
-    def __init__(self, out_path, err_path, stdin_data, owned=False):
+    def __init__(self, out_path, err_path, stdin_data, owned=False, pieces=False):
         self.out_path, self.err_path, self.stdin_data, self.owned = Path(out_path), Path(err_path), stdin_data, owned
-        self.over = threading.Event()   # the stage ended: feed nothing more
+        self.over, self.pieces = threading.Event(), pieces   # over: the stage ended: feed nothing more
         self.outputs, self.err_file, self.stdin, self.feed_fd = [], None, subprocess.DEVNULL, None
 
     def __enter__(self):
         try:
             room = self.out_path.parent if self.owned else None
-            self.outputs.append(_Output(self.out_path, lines=True, room=room))
+            self.outputs.append(_Output(self.out_path, lines=True, room=room, pieces=self.pieces))
             if self.owned:
-                self.outputs.append(_Output(self.err_path, lines=False, room=room))
+                self.outputs.append(_Output(self.err_path, lines=False, room=room, note=self.outputs[0].file.note))
             else:
                 self.err_file = self.err_path.open("wb")
             if self.stdin_data is not None:
@@ -871,7 +1019,7 @@ class _capture:
     def __exit__(self, *_):
         self._close_worker_ends()
         self.over.set()
-        for output in self.outputs:
+        for output in reversed(self.outputs):
             output.finish()
         if self.feed_fd is not None:  # the launch failed
             os.close(self.feed_fd)

@@ -75,7 +75,9 @@ func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
 					tell("doctor", 1, "doctor", "trial.toml", "--offline")
 					if which == "go" {
 						tell("ci", 3, "ci", "trial.toml", "--output", "own")
-						tell("results", 1, "results", "trial.toml")
+						if r := runCLI(t, "go", dir, "results", "trial.toml"); r.code != 2 || !strings.Contains(r.stdout+r.stderr, "its worker still runs") {
+							t.Error(r.stdout, r.stderr)
+						}
 					}
 					var doc util.M
 					r := runCLI(t, which, dir, "console", "since", "trial.toml", "--cursor", "0")
@@ -123,16 +125,13 @@ func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
 				}
 				put(t, dir+"quick", "")
 				{ // moved or deleted, a look in between or not: nobody knows who deleted them, and the worker was paid: what it printed is back, and a new start is for the person to ask
-					r := runCLI(t, other, dir, "status", "trial.toml")
-					kept := regexp.MustCompile("a-r1: reports of it are gone from .* ajx still has them in `([^`]+)`.*delete that folder too").FindStringSubmatch(r.stdout)
+					asked(t, other, dir, "run", "trial.toml", "--no-synthesis")
+					asked(t, "go", dir, "ci", "trial.toml", "--output", "own", "--allow-reuse", "--no-synthesis", "--skip-doctor")
+					chosen(t, other, dir, true)
 					again := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis")
 					checked := runCLI(t, "go", dir, "ci", "trial.toml", "--output", "own", "--allow-reuse", "--no-synthesis", "--skip-doctor")
-					says := "a-r1: no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. " +
-						"For a fresh attempt, which is paid again, use a new output_dir, or delete `" + dir + "own/runs/a-r1` and run again."
-					lines := strings.Split(strings.TrimSpace(again.stdout), "\n")
-					if last := strings.Join(lines[max(0, len(lines)-4):], "\n"); kept == nil || r.code != 1 || again.code != 1 || checked.code == 0 || starts() != 1 ||
-						!here(dir+"own/runs/a-r1/execute.raw.jsonl") || !strings.Contains(last, says) || !strings.Contains(checked.stdout+checked.stderr, says) {
-						t.Fatalf("%d workers, exit %d, %d and %d\n%s%s%s%s%s", starts(), r.code, again.code, checked.code, r.stdout, again.stdout, again.stderr, checked.stdout, checked.stderr)
+					if again.code != 1 || checked.code == 0 || starts() != 1 || !here(dir+"own/runs/a-r1/execute.raw.jsonl") {
+						t.Fatalf("%d workers, exit %d and %d\n%s%s%s%s", starts(), again.code, checked.code, again.stdout, again.stderr, checked.stdout, checked.stderr)
 					}
 					if err := os.RemoveAll(dir + "own/runs/a-r1"); err != nil {
 						t.Fatal(err)

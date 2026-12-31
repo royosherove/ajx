@@ -389,6 +389,7 @@ func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 				}
 				all, state := []string{"run", "trial.toml", "--no-synthesis"}, dir+"own/runs/a-r1/state.json"
 				run(order[0], shell, all...)
+				begun := readJSON(state)["run_token"]
 				if c.older { // as an older ajx leaves it
 					made := readJSON(state)
 					delete(made, "shell_led")
@@ -421,7 +422,13 @@ func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 				}
 				run(order[1], shell, append(slices.Clone(printedCleanup), "--cleaned-by-hand")...)
 				run(order[0], "STACK_DIR="+dir+"fixture", printedCleanup...)
-				if status = run(order[1], shell, "status", "own"); teardownStatus(dir) != "ok" || strings.Contains(status, "older ajx began") {
+				status = run(order[1], shell, "status", "own")
+				if way := regexp.MustCompile("`(ajx run [^`]*/ajx/kept/[^`]*--stages [^`]+)`").FindStringSubmatch(status); way != nil && readJSON(state)["run_token"] != begun {
+					// Its preflight had failed, so it was prepared anew: what the first one made has a token of its own, and is asked about too.
+					typed(t, order[0], dir, way[1]+" --cleaned-by-hand")
+					status = run(order[1], shell, "status", "own")
+				}
+				if teardownStatus(dir) != "ok" || strings.Contains(status, "older ajx began") {
 					t.Errorf("by hand: %v\n%s", readJSON(state)["teardown"], status)
 				}
 			})

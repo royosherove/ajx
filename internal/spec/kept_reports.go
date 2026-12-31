@@ -13,12 +13,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/royosherove/ajx/internal/util"
 )
 
 // The reports of an attempt are paid for and cannot be made again, and a command of a later attempt can delete them: `git clean
 // -fdx` does, when the trial lies in the project. So while ajx runs attempts, each file of the finished ones has a second name
-// in the store, and at the end what is gone comes back. Then these names go: a person who deletes a report means all of it.
+// in the store, and at the end what is gone comes back. Then these names go: from then on the output folder is the person's. After a
+// kill they stay, and what is not as they say is a question (runner.Question): nothing comes back by itself.
 // A second name has the same bytes, so it helps against a deletion only. The Python CLI does the same (kept_reports.py).
 
 // Reports are those of one output folder, for one ajx run.
@@ -29,12 +32,11 @@ type Reports struct {
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 
-	Again  bool              // something came back at the last look
-	Killed bool              // an ajx before this one was killed, and what it owes is not done: a cleanup that fails since then is not forgotten with the folder
-	begun  bool              // this run has kept what was there before its first command
-	first  []string          // the folders in runs/ that held something then
-	known  map[string]bool   // attempts of which this process knows each file that is their own
-	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
+	Again bool              // something came back at the last look
+	begun bool              // this run has kept what was there before its first command
+	first []string          // the folders in runs/ that held something then
+	known map[string]bool   // attempts of which this process knows each file that is their own
+	Owed  func(string) bool // this attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
@@ -46,93 +48,201 @@ var holdsSignIns = regexp.MustCompile(`/(?:[a-z]+\.reporter|host-environment)$`)
 // outFiles stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json"}
 
-// ReportsOf is how a run begins: what an ajx that was killed still had comes back first. back: these attempts.
-func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
-	r = &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ids: ReportsLeft(out)}
-	if isDir(r.kept.Reports()) { // an ajx before this one was killed, or left them for what is owed
-		r.Killed = !r.kept.ended() || r.kept.afterKill()
-		runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
-		for _, e := range runs { // what a person wrote in a page can be in the copy alone
-			if !r.kept.settled(e.Name()) {
-				r.ids = util.Uniq(append(r.ids, e.Name()))
-			} else if !lexistsThere(r.kept.at(e.Name()) + "/state.json") {
-				dropKept(r.kept.Reports() + "/runs/" + e.Name()) // it is made anew
-			}
-		}
-		if !r.kept.over() {
-			back, _, _ = r.bring() // the second names stay: this run can be refused
-		}
-		if data, err := os.ReadFile(r.kept.Reports() + "/first"); err == nil && !r.kept.ended() {
-			r.first = strings.Split(string(data), "\n")
-			if came := r.strange(); len(came) > 0 { // they can be paid for, as when another machine went on
-				say(fmt.Sprintf("NOTE %s came into the output folder after an ajx began there that was killed, and that one did not make them. Those with a `state.json` count as they are, but ajx cannot tell whether they were made from today's files. To make one anew, or when only a few of its files came, delete its folder in `%s`.", InputList(came), r.kept.runs()))
-			}
-		}
-	}
-	for _, id := range back {
-		path := r.kept.runs() + "/" + id + "/state.json"
-		state := util.ReadMap(path)
-		if st := util.Get(state, "stages", "execute", "status"); st == "running" || st == "interrupted" {
-			state["came_back"] = true // no worker starts for it; what tells it is runner.GoneReports
-			_ = util.WriteJSON(path, state)
-		}
-	}
-	return r, back
+// ReportsOf is how a run begins.
+func ReportsOf(out string, say func(string)) *Reports {
+	return &Reports{kept: KeptFor(out), say: say, room: reportsRoom}
 }
 
-// ReportsLeft names the attempts whose reports are gone, when an ajx before this one was killed, or could not bring them back.
+// ReportsLeft names the attempts whose reports are gone, or have others in their place, since an ajx was killed or could not bring them back.
 func ReportsLeft(out string) (ids []string) {
 	k := KeptFor(out)
 	entries, _ := os.ReadDir(k.Reports() + "/runs")
 	for _, e := range entries {
-		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.at(e.Name())) && !k.settled(e.Name()) {
+		if ReportsMiss(k.Reports()+"/runs/"+e.Name(), k.at(e.Name())) {
 			ids = append(ids, e.Name())
 		}
+	}
+	if len(ids) > 0 && AnotherTrials(out) {
+		return nil
 	}
 	return ids
 }
 
-// ended: the last ajx was not killed. What it left here is for a cleanup that is owed.
-func (k *Kept) ended() bool { return lexistsThere(k.Reports() + "/ended") }
-
-// afterKill: and one before it was.
-func (k *Kept) afterKill() bool {
-	data, _ := os.ReadFile(k.Reports() + "/ended")
-	return len(data) > 0
-}
-
-// over: that one ended, and nothing of what it left has to come back. Then the plan and the record in the output folder are as the person left them, too.
-func (k *Kept) over() bool { return k.ended() && len(ReportsLeft(k.out)) == 0 }
-
-// settled: since that end the folder of this attempt is the person's own affair. Either it still tells of the owed cleanup itself, and what is
-// deleted or changed there is meant so. Or the attempt is gone, and its cleanup had run to its end: that it failed was told, and who works on a
-// [[teardown]] deletes the reports to begin anew. Not after a kill: there `ajx status` goes on naming the cleanup.
-func (k *Kept) settled(id string) bool {
-	copied, there := k.Reports()+"/runs/"+id, k.at(id)
-	if !k.ended() {
-		return false
-	} else if lexistsThere(there + "/state.json") {
-		return !OtherReports(there, copied)
+// OlderBeside are the files beside the attempts in whose place an older one stands since then, or none.
+// Asked when no attempt is in question any more: what a cleanup needs of them stays until then.
+func OlderBeside(out string) (names []string) {
+	k := KeptFor(out)
+	if len(ReportsLeft(out)) > 0 {
+		return nil
 	}
-	in, _ := os.ReadDir(there)
-	how := util.MapOr(util.ReadMap(copied + "/state.json")["teardown"])
-	return NothingBegan(in) && !k.afterKill() && how["held_back"] == nil && (how["status"] == "failed" || how["status"] == "auth_errors")
+	for _, name := range outFiles[1:] {
+		path, copied := k.out+"/"+name, k.Reports()+"/"+name
+		if lexistsThere(copied) && len(util.GlobIn(k.Reports(), "runs/*")) > 0 && (!lexistsThere(path) || otherThan(name, path, copied)) && !AnotherTrials(out) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
-// reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
-func reportsMiss(copied, there string) bool {
+// AnotherTrials: these copies are of another trial than the one that its file holds now.
+func AnotherTrials(out string) bool {
+	plan := util.ReadMap(KeptFor(out).Reports() + "/matrix-plan.json")
+	var doc struct{ Trial M }
+	data, err := os.ReadFile(util.S(plan["trial_file"]))
+	return err == nil && toml.Unmarshal(data, &doc) == nil && doc.Trial != nil && (doc.Trial["id"] != plan["trial_id"] || doc.Trial["product"] != plan["product"])
+}
+
+// Leaves is how the copies end: those of the attempts that aside names go apart, the others go for good. The copy apart is this very folder
+// under another name and has the shape of an output folder, so the same commands work there. Nothing in it counts or comes back.
+func (r *Reports) Leaves(aside func(id string) bool) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	kept, _ := os.ReadDir(r.kept.Reports() + "/runs")
+	left := 0
+	for _, e := range kept {
+		copied := r.kept.Reports() + "/runs/" + e.Name()
+		if archived(copied) { // what a person wrote in a page can be there alone
+			r.edited(e.Name(), r.kept.at(e.Name()), copied)
+		}
+		if token := TokenOf(copied); aside == nil || token == "" || !aside(e.Name()) {
+			dropKept(copied)
+		} else {
+			DropApart(token) // an earlier one of the same attempt
+			left++
+		}
+	}
+	if left > 0 && os.MkdirAll(r.kept.dir+"/apart", 0o700) == nil {
+		_ = os.Rename(r.kept.Reports(), r.kept.dir+"/apart/"+randomName())
+	} else if KeptHome() != "" {
+		dropKept(r.kept.Reports())
+		if !r.kept.begun { // else Finish does it
+			dropEmptyKept(r.kept.dir)
+		}
+	}
+}
+
+// TokenOf is what tells the attempt in this folder from any other one of its name.
+func TokenOf(folder string) string {
+	return util.S(util.ReadMap(folder + "/state.json")["run_token"])
+}
+
+// ApartOf are the attempts in copies apart that the output folder does not hold, and that no question names. After a kill the copies of another
+// trial are as good as apart: nobody asks about them.
+func ApartOf(out string) []string {
+	k, asked, last := KeptFor(out), ReportsLeft(out), []string(nil)
+	if AnotherTrials(out) {
+		last = util.GlobIn(k.Reports(), "runs/*")
+	}
+	copies := append(util.GlobIn(k.dir, "apart/*/runs/*"), last...)
+	return slices.DeleteFunc(copies, func(copied string) bool {
+		id, token := filepath.Base(copied), TokenOf(copied)
+		there := k.at(id)
+		return token == "" || lexistsThere(there+"/state.json") && !OtherReports(there, copied) ||
+			!slices.Contains(last, copied) && (last != nil || slices.Contains(asked, id)) && TokenOf(k.Reports()+"/runs/"+id) == token // named there
+	})
+}
+
+// DropApart: the cleanup of the attempt with this token is confirmed.
+func DropApart(token string) {
+	for _, copied := range AllApart() {
+		if TokenOf(copied) == token {
+			DropCopy(copied)
+		}
+	}
+}
+
+// Settle drops one that its folder has under a new name. When its first look at the project is owed, that stays: with it the copies of the person's own files are found.
+func Settle(copied string) {
+	_ = os.Remove(copied + "/state.json") // first: a stop half way leaves nothing that counts
+	entries, _ := os.ReadDir(copied)
+	for _, e := range entries {
+		if dropKept(copied + "/" + e.Name()); e.Name() != "project-files" {
+			_ = os.Remove(copied + "/" + e.Name())
+		}
+	}
+	if !lexistsThere(copied + "/project-files") {
+		DropCopy(copied)
+	}
+}
+
+// DropCopy drops one, and what lies beside the last one.
+func DropCopy(copied string) {
+	dropKept(copied)
+	if runs := filepath.Dir(copied); os.Remove(runs) == nil {
+		place := filepath.Dir(runs)
+		dropKept(place)
+		if place = filepath.Dir(place); filepath.Base(place) == "apart" {
+			place = filepath.Dir(place)
+		}
+		dropEmptyKept(place)
+	}
+}
+
+// AllApart are the attempts in the copies apart of all output folders.
+func AllApart() (copies []string) {
+	eachStore(func(store, _ string) { copies = append(copies, util.GlobIn(store, "apart/*/runs/*")...) })
+	return copies
+}
+
+// Elsewhere are the copies of attempts that ajx has for other output folders than out, apart or not, and the folder of each. None for a copy of ajx's.
+func Elsewhere(out string) map[string]string {
+	copies, out := map[string]string{}, Resolve(out)
+	if ApartFrom(out) != "" {
+		return copies
+	}
+	eachStore(func(store, of string) {
+		if of != out {
+			for _, copied := range append(util.GlobIn(store, "reports/runs/*"), util.GlobIn(store, "apart/*/runs/*")...) {
+				copies[copied] = of
+			}
+		}
+	})
+	return copies
+}
+
+// OlderAttempt: what stands there was made before the copied one, so git or a person put it there.
+func OlderAttempt(there, copied string) bool { return lastTime(there) < lastTime(copied) }
+
+// AttemptAt is the folder of an attempt in out.
+func AttemptAt(out, id string) string { return KeptFor(out).at(id) }
+
+// ApartFrom is the output folder of a copy that has the shape of one, "" for any other folder.
+func ApartFrom(place string) (of string) {
+	for _, store := range []string{filepath.Dir(place), filepath.Dir(filepath.Dir(place))} {
+		if filepath.Dir(store) == KeptHome() {
+			of, _ = storedPath(readList(store+"/of"), 1)
+		}
+	}
+	return of
+}
+
+// PutBack brings back what ReportsLeft and OlderBeside name, and moves aside what stands in the place.
+func (r *Reports) PutBack() (back []string, gone map[string]string) {
+	r.ids = ReportsLeft(r.kept.out)
+	back, gone, _ = r.bring()
+	return back, gone
+}
+
+// ReportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
+func ReportsMiss(copied, there string) bool {
 	if OtherReports(there, copied) {
 		return true
 	}
 	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
 		return false
 	}
-	return filepath.WalkDir(copied, func(path string, _ fs.DirEntry, _ error) error {
-		if !lexistsThere(there + path[len(copied):]) {
-			return fs.ErrNotExist
+	return len(Missing(copied, there)) > 0
+}
+
+// Missing are the names in the copy that are not there.
+func Missing(copied, there string) (names []string) {
+	_ = filepath.WalkDir(copied, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && path != copied && !lexistsThere(there+path[len(copied):]) {
+			names = append(names, path[len(copied)+1:])
 		}
 		return nil
-	}) != nil
+	})
+	return names
 }
 
 var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
@@ -148,9 +258,6 @@ func OtherReports(there, copied string) bool {
 	if now != was {
 		mine := util.S(util.ReadMap(copied + "/state.json")["run_token"])
 		return now < was || mine != "" && util.S(util.ReadMap(there + "/state.json")["run_token"]) != mine
-	}
-	if lexistsThere(filepath.Dir(filepath.Dir(copied)) + "/ended") {
-		return false
 	}
 	done := archived(copied)
 	return done && len(util.ReadMap(there+"/state.json")) == 0 || slices.ContainsFunc(verdictFiles, func(name string) bool {
@@ -254,7 +361,7 @@ func archived(folder string) bool {
 var ownFiles = strings.Fields(`.gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
 	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
 	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
-	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+	runner.printed.execute.json runner.printed.narrate.json execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
 	state.json`)
 
 // KeepOutput is for an attempt that is not finished, at each stage and each time that its state is saved: what is gone of its ownFiles
@@ -265,7 +372,7 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	defer r.kept.mu.Unlock()
 	from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id)
 	r.ids = util.Uniq(append(r.ids, id))
-	if KeptHome() == "" || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
+	if !r.keeps() || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
 		return
 	}
 	r.kept.noteRuns(filepath.Dir(from))
@@ -294,9 +401,9 @@ func (r *Reports) Starts(id string, began bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	from := r.kept.at(id)
-	if entries, _ := os.ReadDir(from); began || r.known[id] || Resolve(from) != from {
+	if began || r.known[id] || Resolve(from) != from {
 		return
-	} else if !NothingBegan(entries) { // a .gitignore can come back alone
+	} else if !NothingBegan(from) { // a .gitignore can come back alone
 		aside := r.aside(id)
 		if r.moves(from, aside) != nil || os.Mkdir(from, 0o755) != nil {
 			return // its launch is refused then
@@ -384,7 +491,7 @@ func (r *Reports) own(id string) {
 		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
 			util.Wrote(path, false)
 			continue
-		case none == nil && is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size()): // or what had been printed until then
+		case none == nil && (isPrintedNote(name) && !util.WordsCut(path) || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
 			err = os.Remove(path)
 		default:
 			err = r.moves(path, aside+"/"+name)
@@ -400,9 +507,14 @@ func (r *Reports) own(id string) {
 	}
 }
 
-// grows: a command prints into it.
+// isPrintedNote: util.StreamNote. The agent's words are in it, and a person can have taken a secret out of them: util.WordsCut.
+func isPrintedNote(name string) bool {
+	return strings.HasPrefix(filepath.Base(name), "runner.printed.")
+}
+
+// grows: a command prints into it, or ajx notes there how much it printed.
 func grows(name string) bool {
-	return strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
+	return isPrintedNote(name) || strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
 }
 
 // give: a second name, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
@@ -440,7 +552,7 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 			if from != r.kept.out && name != ".gitignore" && !util.WroteIt(is) {
 				continue // it came just now: the next look sees to it
 			}
-			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
+			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(strings.TrimPrefix(name, "runner.printed."), "execute.")))
 			if copied {
 				r.room -= is.Size()
 			}
@@ -498,42 +610,13 @@ func (k *Kept) at(id string) string {
 // Reports is where the second names lie.
 func (k *Kept) Reports() string { return k.dir + "/reports" }
 
-// DropReports: the reports are all there and finished, so what an ajx that was killed still has of them goes. The caller holds the
-// lock of out.
-func DropReports(out string) {
-	k := KeptFor(out)
-	ids := util.Strings(util.ReadMap(k.out + "/matrix-plan.json")["order"])
-	runs, _ := os.ReadDir(k.Reports() + "/runs")
-	for _, e := range runs {
-		ids = append(ids, e.Name())
-	}
-	needed := slices.ContainsFunc(ids, func(id string) bool { // by the next run
-		at := k.runs() + "/" + id
-		return !archived(at) || lexistsThere(at+"/project-files") || k.holdsWords(id)
-	})
-	needed = needed || slices.ContainsFunc(outFiles[2:], func(name string) bool {
-		path, copied := k.out+"/"+name, k.Reports()+"/"+name
-		return lexistsThere(path) && lexistsThere(copied) && otherThan(name, path, copied)
-	})
-	if KeptHome() != "" && !needed && len(ReportsLeft(out)) == 0 && isDir(k.Reports()) {
-		dropKept(k.Reports())
-		dropEmptyKept(k.dir)
-	}
-}
-
-// Begin keeps what is there before the first command.
+// Begin keeps what is there before the first command. What a killed ajx left has done its work: all of it is there.
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
 	at := r.kept.runs()
 	r.first = r.filled()
-	kept, _ := os.ReadDir(r.kept.Reports() + "/runs")
-	for _, e := range kept {
-		if r.kept.settled(e.Name()) {
-			dropKept(r.kept.Reports() + "/runs/" + e.Name())
-		}
-	}
-	_ = os.Remove(r.kept.Reports() + "/ended")
-	if at != r.kept.out+"/runs" && KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
+	r.Leaves(nil)
+	if at != r.kept.out+"/runs" && r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.kept.noteRuns(at)
 	}
 	runs, _ := os.ReadDir(at)
@@ -544,23 +627,28 @@ func (r *Reports) Begin() {
 			r.KeepOutput(id, false)
 		} else {
 			// shortcut: five seconds for those of earlier runs, some 200,000 files; what comes after has no copy, and its loss is told
-			r.keep(id, time.Since(began) < 5*time.Second, true)
+			r.keep(id, time.Since(began) < 5*time.Second)
 			r.know(id)
 		}
 	}
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
-	if KeptHome() != "" && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
+	if r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
 		r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
-		_ = os.WriteFile(r.kept.Reports()+"/first", []byte(strings.Join(r.first, "\n")), 0o600)
 	}
+}
+
+// keeps: there is a place for copies, and out is no copy itself.
+func (r *Reports) keeps() bool {
+	home := KeptHome()
+	return home != "" && !strings.HasPrefix(r.kept.out, home+"/")
 }
 
 // filled are the folders in runs/ that hold something now.
 func (r *Reports) filled() (ids []string) {
 	entries, _ := os.ReadDir(r.kept.runs())
 	for _, e := range entries {
-		if in, _ := os.ReadDir(r.kept.runs() + "/" + e.Name()); e.IsDir() && !NothingBegan(in) {
+		if e.IsDir() && !NothingBegan(r.kept.runs()+"/"+e.Name()) {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -589,7 +677,7 @@ func (r *Reports) strangers() {
 }
 
 // Keep is for an attempt that this run is done with.
-func (r *Reports) Keep(id string) { r.keep(id, true, false) }
+func (r *Reports) Keep(id string) { r.keep(id, true) }
 
 func reportsAt(id string) string {
 	if slices.Contains(outFiles, id) {
@@ -598,36 +686,28 @@ func reportsAt(id string) string {
 	return "/runs/" + id
 }
 
-// keep. begins: no command ran yet, so what the person changed there since the copy was made is meant so.
-func (r *Reports) keep(id string, copies, begins bool) {
+func (r *Reports) keep(id string, copies bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.at(id)
-	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || !begins && sameBytes(at, from+"/state.json")) {
+	if copies && r.keeps() && r.kept.begin(r.say) == nil {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || OtherReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
 		// What ajx had stays until all is there: a command of another attempt can delete the reports right now, and so can a kill.
-		whole, before := r.kept.Reports()+"/whole", r.kept.Reports()+"/before"
-		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
-		room := r.room
-		_, err := r.second(from, whole)
-		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) { // no room for both, and the reports are there
-			_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(place)
-			r.room = room
-			_, err = r.second(from, whole)
-		}
-		if err == nil {
+		whole := r.kept.Reports() + "/whole"
+		dropKept(whole)
+		if _, err := r.second(from, whole); err == nil {
 			for _, name := range ownFiles {
 				if !lexistsThere(whole + "/" + name) {
 					_ = os.Link(place+"/"+name, whole+"/"+name)
 				}
 			}
 			_ = os.MkdirAll(filepath.Dir(place), 0o700)
-			_, _ = os.Rename(place, before), os.Rename(whole, place)
+			dropKept(place)
+			_ = os.Rename(whole, place)
 		}
-		_, _ = util.RemoveOwnTree(whole), util.RemoveOwnTree(before)
 	}
 }
 
@@ -651,31 +731,10 @@ func (r *Reports) Look() (back []string, gone map[string]string) {
 // something stands in their place; "": no copy.
 func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
-	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
-	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.runs() + "/" + e.Name()) }) {
-		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.Owed != nil && r.Owed(e.Name()) })
-		if len(done) == len(runs) {
-			r.Drop()
-		} else {
-			_ = os.WriteFile(r.kept.Reports()+"/ended", []byte(map[bool]string{true: "after a kill"}[r.Killed]), 0o600)
-			for _, e := range done { // a person who deletes one of these means it
-				dropKept(r.kept.Reports() + "/runs/" + e.Name())
-			}
-		}
+	if !stays {
+		r.Leaves(r.Owed)
 	}
 	return util.Uniq(append(back, r.back...)), gone
-}
-
-// Drop lets the second names go.
-func (r *Reports) Drop() {
-	r.kept.mu.Lock()
-	defer r.kept.mu.Unlock()
-	if KeptHome() != "" {
-		dropKept(r.kept.Reports())
-		if !r.kept.begun { // else Finish does it
-			dropEmptyKept(r.kept.dir)
-		}
-	}
 }
 
 // cutOff: an ajx was killed in this attempt, and no other one has gone on with it: --runs can name others only.
@@ -735,7 +794,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if has && mark != "" && archived(copied) && Resolve(there) == there {
 			r.edited(id, there, copied)
 		}
-		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			made, err = r.second(copied, there)
 		}
@@ -746,7 +805,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			if missed {
 				madeHere()
 			}
-		case has && reportsMiss(copied, there):
+		case has && ReportsMiss(copied, there):
 			stays, gone[id] = true, copied
 		case missed:
 			gone[id] = ""
@@ -878,43 +937,6 @@ func editedIn(there, copied string) (theirs, unknown []string) {
 	return theirs, unknown
 }
 
-// holdsWords: the copy of an attempt has something that the person wrote, and that is not there any more.
-func (k *Kept) holdsWords(id string) bool {
-	theirs, _ := editedIn(k.runs()+"/"+id, k.Reports()+"/runs/"+id)
-	return len(theirs) > 0
-}
-
-// madeAgain: `ajx report` wrote this page anew.
-func madeAgain(path string) bool {
-	is, _ := util.EditedPage(path)
-	return !is && util.PageMarked(path)
-}
-
-// OtherCopies names the attempts of which ajx still has a file that is not as it is there now, with where: a person can have
-// taken a secret out of it.
-func OtherCopies(out string) map[string]string {
-	k, found := KeptFor(out), map[string]string{}
-	runs, _ := os.ReadDir(k.Reports() + "/runs")
-	for _, run := range runs {
-		copied, there := k.Reports()+"/runs/"+run.Name(), k.runs()+"/"+run.Name()
-		if !reportsMiss(copied, there) && filepath.WalkDir(copied, func(path string, e fs.DirEntry, err error) error { // else that is told
-			if err != nil || !e.Type().IsRegular() || path == copied+"/state.json" || path == copied+"/run.json" {
-				return nil
-			}
-			now := there + path[len(copied):]
-			was, err := e.Info()
-			is, gone := os.Lstat(now)
-			if err == nil && gone == nil && is.Mode().IsRegular() && !os.SameFile(is, was) && !(is.Size() == was.Size() && is.ModTime().Equal(was.ModTime())) && !sameBytes(path, now) && !madeAgain(now) {
-				return fs.ErrExist
-			}
-			return nil
-		}) != nil {
-			found[run.Name()] = copied
-		}
-	}
-	return found
-}
-
 // editedSince: the copy is a page that the person changed after ajx wrote it, and something else is there now.
 func editedSince(copied, there string) bool {
 	if ext := filepath.Ext(copied); ext != ".md" && ext != ".html" && filepath.Base(copied) != finalMessage || sameBytes(copied, there) {
@@ -946,7 +968,7 @@ func (r *Reports) second(from, to string) (int, error) {
 			return nil
 		}
 		made = append(made, path)
-		if filepath.Dir(path) == from && st.Mode().IsRegular() && st.Size() <= 10<<20 && !grows(path) { // bytes of its own: `cp` writes into each name of a file
+		if filepath.Dir(path) == from && st.Mode().IsRegular() && st.Size() <= 10<<20 && (!grows(path) || isPrintedNote(path)) { // bytes of its own: `cp` writes into each name of a file
 			if copyKept(path, at) == nil {
 				return nil // it costs no room
 			}
@@ -1000,12 +1022,9 @@ func (r *Reports) second(from, to string) (int, error) {
 // WayBack is what a person is told of a file or folder that is gone, when a command of a trial took it: where ajx has it. "" for nothing.
 func WayBack(path string) string {
 	path = Resolve(path)
-	var folders, places, reports []string
+	var folders, places []string
 	at := map[string]string{}
-	eachStore(func(store, out string) {
-		if left := ReportsLeft(out); len(left) > 0 && strings.HasPrefix(out, filepath.Dir(path)+"/") {
-			reports = append(reports, "The reports of "+InputList(left)+" are gone from `"+out+"` too. ajx still has them: once the trial is back, the next `ajx run` of it puts them back.")
-		}
+	eachStore(func(store, _ string) {
 		for _, folder := range keptRuns(store) {
 			units, _, err := readKept(folder)
 			if err == nil && slices.ContainsFunc(util.SortedKeys(units), func(place string) bool { return place == path || strings.HasPrefix(place, path+"/") }) {
@@ -1024,7 +1043,7 @@ func WayBack(path string) string {
 	if len(said) == 0 && len(places) > 0 {
 		said = []string{"ajx was stopped before it looked again. Your files as they were before lie in " + strings.Join(places, ", ") + "."}
 	}
-	if said = append(said, reports...); len(said) == 0 {
+	if len(said) == 0 {
 		return ""
 	}
 	return ". " + strings.TrimSuffix(strings.Join(said, " "), ".")

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/reporter"
@@ -102,8 +103,91 @@ func TestTheWorkerTellsNothingWhenItsOutputWasChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := util.MapOr(r.State["narration_failure"])
-	if failure["category"] != "session_unavailable" || !strings.Contains(util.S(failure["message"]), util.StreamWasChanged) || !strings.Contains(sent, "Synthetic evidence.") {
+	if failure["category"] != "session_unavailable" || !strings.Contains(util.S(failure["message"]), "execute.raw.jsonl"+util.WasChanged) || !strings.Contains(sent, "Synthetic evidence.") {
 		t.Fatal(failure, sent)
+	}
+}
+
+type toldHarness struct {
+	narrationFailureHarness
+	tell func()
+}
+
+func (h *toldHarness) Narrate(*plugin.Ctx, string) (M, error) {
+	h.tell()
+	return M{"exit_code": 0}, nil
+}
+
+func TestAChangeWhileTheJourneyIsToldIsSaid(t *testing.T) {
+	saved := reporter.Call
+	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
+		return M{"text": "# Journey: synthetic", "proc": M{"exit_code": 0}}, nil
+	}
+	defer func() { reporter.Call = saved }()
+	for _, change := range []bool{false, true} {
+		r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+		said := ""
+		r.Log = func(line string) { said += line + "\n" }
+		write := func(name, text string) {
+			if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, text := range map[string]string{"telemetry.execute.json": "{}", "digest.md": "Synthetic evidence.", "execute.raw.jsonl": "all of it", "events.jsonl": ""} {
+			write(name, text)
+		}
+		at := time.Now().Add(-time.Minute) // the events were made from it
+		if err := errors.Join(os.Chtimes(filepath.Join(r.RunDir, "execute.raw.jsonl"), at, at), os.Chtimes(filepath.Join(r.RunDir, "events.jsonl"), at.Add(time.Second), at.Add(time.Second))); err != nil {
+			t.Fatal(err)
+		}
+		r.Harness = &toldHarness{narrationFailureHarness{fakeHarness: fakeHarness{BaseHarness: plugin.BaseHarness{CanResume: true}}, tel: M{"final_text": "# Journey: synthetic"}}, func() {
+			if change {
+				write("execute.raw.jsonl", "a part")
+			}
+			write("narrate.raw.jsonl", "")
+		}}
+		r.State["execute"], r.State["pages"] = M{"session_id": "synthetic-session"}, M{"execute.raw.jsonl": spec.PageSums(filepath.Join(r.RunDir, "execute.raw.jsonl"))}
+		if err := errors.Join(r.mark("execute", "done", nil), r.stageNarrate()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(said, "changed while the agent told its journey") != change || strings.Contains(said, "narrate.raw.jsonl, telemetry.narrate.json can have") != change {
+			t.Error(change, said)
+		}
+		said = ""
+		if err := r.stageRender(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(said, "after the events were made from it. report.html and pretty-journey.html, which are made now, and events.jsonl, digest.md, journey.md can have what was taken out") != change || !change && said != "" {
+			t.Error("before the pages", change, said)
+		}
+	}
+}
+
+type leftOutHarness struct{ fakeHarness }
+
+func (*leftOutHarness) Normalize(*plugin.Ctx, string, []string) (M, error) {
+	return plugin.EmptyTelemetry(M{"left_out": int64(2), "transcript_path": "/log"}), nil
+}
+
+// Hunt 18: only execute.raw.jsonl was cleaned, and the pages of before still had the secret, unsaid.
+func TestWhatNormalizeDidNotMakeAnewIsNamed(t *testing.T) {
+	for _, there := range [][]string{nil, {"journey.md", "report.html"}} {
+		r := newRun(t, loadSpec(t, writeTrial(t, t.TempDir(), "", "")), nil)
+		var said []string
+		r.Harness, r.Log = &leftOutHarness{}, func(line string) { said = append(said, line) }
+		for _, name := range there {
+			if err := os.WriteFile(filepath.Join(r.RunDir, name), []byte("of before"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.stageNormalize(); err != nil || len(said) != 1 {
+			t.Fatal(err, said)
+		}
+		for _, want := range []string{"This stage did not make journey.md, report.html anew: they can still have what was taken out", "--runs " + r.RunID + " --stages render"} {
+			if strings.Contains(said[0], want) != (there != nil) {
+				t.Error(there, said)
+			}
+		}
 	}
 }
 

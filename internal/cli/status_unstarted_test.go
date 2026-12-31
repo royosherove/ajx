@@ -92,8 +92,7 @@ func TestStatusStillRefusesAStartedRunWithoutUsableState(t *testing.T) {
 		"state deleted, other files left": func(dir string) error {
 			return os.WriteFile(filepath.Join(dir, "verify.json"), []byte(`{"outcome":"succeeded"}`), 0o644)
 		},
-		"state deleted, only a folder left": func(dir string) error { return os.Mkdir(filepath.Join(dir, "workspace"), 0o755) },
-		"empty state file":                  func(dir string) error { return os.WriteFile(filepath.Join(dir, "state.json"), nil, 0o644) },
+		"empty state file": func(dir string) error { return os.WriteFile(filepath.Join(dir, "state.json"), nil, 0o644) },
 		"half-written state file": func(dir string) error {
 			return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"stages": {"prepare": {"sta`), 0o644)
 		},

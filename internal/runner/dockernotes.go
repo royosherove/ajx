@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,25 @@ func dockerHome(makes bool) string {
 	return home
 }
 
+// notesFail says that this attempt cannot keep its note where the others look, or cannot read theirs; "". Then nobody can tell it that a thing is the person's.
+func (r *Run) notesFail() string {
+	home := dockerHome(true)
+	if home == "" || r.noteLost || syscall.Access(home, 7) != nil {
+		if home = spec.KeptHome(); home == "" {
+			return "HOME is no full path, so there is no folder for ajx's notes on docker (set it)"
+		}
+		home = filepath.Join(filepath.Dir(home), "docker")
+		return "the notes folder " + home + " cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld " + util.ShellQuote(home) + "`)"
+	}
+	entries, _ := os.ReadDir(home)
+	for _, e := range entries {
+		if path := filepath.Join(home, e.Name()); attemptFolder.MatchString("/"+e.Name()) && len(util.ReadMap(path)) == 0 && lexists(path) {
+			return "the note " + path + " cannot be read (make it readable, or delete it)"
+		}
+	}
+	return ""
+}
+
 func ownOrRoots(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && (st.Uid == 0 || int(st.Uid) == os.Geteuid())
@@ -53,6 +73,7 @@ func ownOrRoots(info os.FileInfo) bool {
 func (r *Run) noteDocker(over bool) {
 	name, home := util.S(r.State["compose_project"]), dockerHome(!over)
 	if home == "" || !attemptFolder.MatchString("/"+name) {
+		r.noteLost = r.noteLost || home == "" && !over
 		return
 	}
 	path, seen := filepath.Join(home, name), util.Map(r.State["docker_seen"])
@@ -74,14 +95,15 @@ func (r *Run) noteDocker(over bool) {
 		}
 	}
 	started, _ := util.ProcessStart(os.Getpid())
-	_ = util.WriteJSON(path, M{"theirs": seen["theirs"], "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
+	theirs := slices.DeleteFunc(util.Strings(seen["theirs"]), func(key string) bool { return slices.Contains(util.Strings(seen["met"]), key) }) // see lookAtDocker
+	r.noteLost = r.noteLost || nil != util.WriteJSON(path, M{"theirs": anyList(theirs), "ours": seen["ours"], "late": seen["late"] == true, "over": over, "pid": os.Getpid(), "started": started, "at": util.Now()})
 }
 
 // dockerNotes are those of all attempts, by the name of the workspace. The reports beside this one's count where no note is. "same": they are of this very
 // trial. The plan does not tell: a second trial file and a copy of the project write their own into it.
-func (r *Run) dockerNotes(first bool) map[string]M {
+func (r *Run) dockerNotes(reports bool) map[string]M {
 	notes, home := map[string]M{}, dockerHome(false)
-	if first || home == "" {
+	if reports || home == "" {
 		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
 			for _, a := range spec.AllAttempts(folder) {
 				if seen := util.Map(a.State["docker_seen"]); seen != nil {

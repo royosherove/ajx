@@ -6,13 +6,15 @@ kept by kept.py. The Go CLI does the same (internal/spec/project.go, internal/ru
 
 import base64
 import hashlib
+import glob
 import json
 import os
 import re
 import shlex
 import stat
+import time
 import unicodedata
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +33,7 @@ QUIET = re.compile(
     r"\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)\Z", re.A)
 # Holds the first look until the second one. It outlives a stop, and the next ajx goes on with it.
 FILE = "project-files"
+PLACE = "place.json"   # beside the copies of the reports of an output folder: which folder that was
 COMMAND_STAGES = ("prepare", "execute", "verify", "teardown")   # their commands can change the project
 STOPPED = "it was stopped before it looked again"
 MAX_NAMES = 100
@@ -510,7 +513,11 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked()
     said, places = _parts_of(attempts, asked)
-    said += gone_reports(spec["trial"]["output_dir"]) + _other_copies(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    for text in later_there(spec["trial"]["output_dir"]) if spec else ():
+        now = kept.Now()
+        now.lines = [text]
+        said.append(_part("NOTE", "", now, [], False, False))
     project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
@@ -529,32 +536,16 @@ def not_back(spec, attempts, asked=None):
     for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            left = kept_reports.left(out)
-            now.left = [] if left else [store]   # nobody may delete these reports, and that run names what is gone
-            reports = f" The reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
-            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.{reports}", now, [], True, True))
+            now.left = [] if kept_reports.left(out) or kept_reports.apart_of(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
     return said
 
 
-def _reports_gone(out):
-    """The record of them in the plan, without those that have reports again: true, false or where ajx has them."""
-    gone = None
-    with suppress(OSError, ValueError, AttributeError, RecursionError):
-        gone = read_json(Path(out) / "matrix-plan.json", {}).get("reports_gone")
-    return {name: how for name, how in sorted(gone.items()) if isinstance(how, str) or not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
-
-
-def kept_reports_of(out, all=True):
-    """The attempts without reports of which ajx still has them, and where. all: also what no run wrote down at its end."""
-    found = {name: f"{kept_reports.place(out)}/runs/{name}" for name in kept_reports.left(out) if all}
-    return found | {name: place for name, place in _reports_gone(out).items() if isinstance(place, str) and os.path.isdir(place)}
-
-
 def state_folder(out, name):
-    """The folder of an attempt, or the one that ajx still has when its reports are gone, or older ones came in their place: what ajx
-    wrote last holds, and it puts that back."""
+    """The folder of an attempt, or the one that ajx still has while others stand in the place of what it wrote last: at work it puts that back, and
+    after a kill it asks. Of an attempt that is not there nothing counts."""
     folder, copy = Path(out) / "runs" / name, Path(kept_reports.place(out)) / "runs" / name
-    return copy if (copy / "state.json").is_file() and (not os.path.lexists(folder / "state.json") or kept_reports.other_reports(folder, copy)) else folder
+    return copy if (copy / "state.json").is_file() and os.path.lexists(folder / "state.json") and kept_reports.other_reports(folder, copy) else folder
 
 
 def gone_reports(out):
@@ -566,10 +557,6 @@ def gone_reports(out):
         now = kept.Now()
         now.lines = [text]
         said.append(_part(who, "", now, [], False, False) | {"reports": True})
-    for name, owed in _reports_gone(out).items():
-        if isinstance(owed, bool):
-            tell(name, f"its reports are gone from `{out}`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
-                 + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
     order = (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("order")
     for path in sorted(Path(out).glob("runs/*/state.json")):
         if order and path.parent.name not in order:   # the trial does not plan it any more
@@ -578,58 +565,112 @@ def gone_reports(out):
             state, folder = read_json(path), path.parent
             cleaned = state["stages"].get("archive", {}).get("status") == "done" and (state.get("teardown") or {}).get("status") == "ok"   # else a cleanup needs the folder
             way = f"For a fresh attempt, which is paid again, use a new output_dir{f', or delete `{folder}` and run again' * cleaned}."
-            if state.get("came_back") is True:
-                tell(folder.name, f"no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. {way}")
             if state.get("output_gone") is True:
                 tell(folder.name, f"what its worker printed is gone from `{folder}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. {way}")
-    found = kept_reports_of(out, not runner.at_work(out))
-    for name in sorted(found, key=os.fsencode):
-        plan = {}
-        with suppress(OSError, ValueError, RecursionError):
-            plan = read_json(Path(f"{kept_reports.place(out)}/matrix-plan.json"), {})
-        owed = cleanup_owed(str(plan.get("trial_file") or "") if isinstance(plan, dict) else "", out, name, state_folder(out, name))
-        how, end = f"reports of it are gone from `{out}`", " you deleted them yourself, delete that folder too."
-        if kept_reports.other_reports(f"{out}/runs/{name}", found[name]):
-            how, end = f"other reports stand in the place of its own in `{out}/runs/{name}`", " the others are right, delete that folder."
-        tell(name, f"{how}. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
-             + (f"I{owed[1:]} After that: if" if owed else "If") + end)
-    return said
+    return said if runner.at_work(out) else said + _asks(out)   # an ajx at work looks itself
 
 
-def _other_copies(out):
-    """Parts of not_back for copies that a killed ajx left, or that wait for an owed cleanup, and that are not as the reports are now."""
+def _asks(out):
+    """The questions after a kill, or when ajx could not put back: something of what it wrote last is gone, or something else stands there. Nobody knows
+    who did that, so nothing starts, counts or is handed out until a person chose."""
+    said, store = [], kept_reports.place(out)
+
+    def ask(who, how, owed):
+        now, copy = kept.Now(), shlex.quote(f"{store}/{who}")
+        now.lines = [f"{how} An ajx was killed, or could not put it back, and still has its own. If you do not need that: {owed or f'`rm -r {copy}`.'} This puts back all that you did not "
+                     f"remove, and moves what stands in the place to `replaced/`: `ajx put-back {shlex.quote(store)}`. Until then nothing is started, counted or handed out."]
+        said.append(_part(os.path.basename(who), "", now, [], False, False) | {"reports": True})
+    for name in kept_reports.left(out):
+        there, copy = f"{out}/runs/{name}", f"{store}/runs/{name}"
+        how, here = f"reports of it are gone from `{out}`: {inputfiles.listing(kept_reports.missing(copy, there))}.", os.path.lexists(f"{there}/state.json")
+        if kept_reports.other_reports(there, copy):
+            here = False
+            how = f"another attempt stands in its place in `{there}`, of {_made_at(there)}; the one of ajx is of {_made_at(copy)}."
+        # The folder names the cleanup of an attempt that it holds itself. Else who deletes the copy now would lose that.
+        if owed := "" if here else cleanup_owed(_trial_file(store), store, name, Path(copy)):
+            owed += " Until then the cleanup waits, and after it this question says how to delete the copy."
+        ask(f"runs/{name}", how, owed)
+    for file in kept_reports.older_beside(out):
+        ask(file, f"it is gone from `{out}`, or an older one stands there.", "")
+    return said + _asks_elsewhere(out)
+
+
+def _made_at(folder):
+    """When the attempt in this folder was begun."""
+    return inputfiles.prepared_at(kept_reports._record(f"{folder}/state.json")) or "an unknown time"
+
+
+def _trial_file(folder):
+    return str(kept_reports._record(f"{folder}/matrix-plan.json").get("trial_file") or "")
+
+
+def question(out, mine=False):
+    """That for a command that would start, count or hand out something. mine: this process has the lock."""
     from . import runner   # it imports this module
-    copies, said = kept_reports.other_copies(out), []
-    for name in copies if not runner.at_work(out) else ():
-        now = kept.Now()
-        now.lines = [f"ajx still has a copy of these reports in `{copies[name]}`, not as they are now. "
-                     "It goes when an `ajx run` of this trial has ended and no cleanup is owed. If you took a secret out of a report, delete that folder too."]
-        said.append(_part(name, "", now, [], False, False))
+    if (mine or not runner.at_work(out)) and (said := _asks(out)):
+        raise specmod.SpecError("\n".join(map(line, said)))
+
+
+def in_question(out):
+    """The attempts that question asks about. They have no verdict until a person chose."""
+    from . import runner   # it imports this module
+    return [] if runner.at_work(out) else kept_reports.left(out)
+
+
+def apart_parts(out):
+    """Parts of not_back for the attempts of out that have a copy apart. owed: their cleanup is."""
+    said = []
+    for copy in kept_reports.apart_of(out):
+        name, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
+        owed = cleanup_owed(_trial_file(folder), folder, name, Path(copy))
+        said.append(_part(f"The attempt {name} of {_made_at(copy)}, which is not in `{out}` any more", f"ajx keeps its reports in `{folder}` for 90 days. They count nowhere.",
+                          kept.Now(), [], False, False) | {"owed": bool(owed)} | (_in_console(f"{owed} When that is confirmed, this copy goes, and its reports with it.") if owed else {}))
     return said
 
 
-def sees_reports(out):
-    """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
-    from . import left_worker, runner
-    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True) and not owes(out):   # else it can still delete them
-        with suppress(OSError, ValueError, runner.LockedError):
-            lock = runner.acquire_lock(Path(out))
-            try:
-                kept_reports.drop(out)
-            finally:
-                runner.release_lock(lock)
+def unsettled(out):
+    """Something of that waits for a person."""
+    return bool(gone_reports(out)) or any(part["owed"] for part in apart_parts(out))
 
 
-def note_gone(meta, spec, out, runs, lost):
-    """Writes down which attempts have no reports any more, for gone_reports: where ajx has them, or true when no finished
-    cleanup is known."""
-    meta.pop("reports_gone", None)
-    gone = {name: how for name, how in _reports_gone(out).items() if isinstance(how, bool) and name in (meta.get("order") or [])}   # else the trial does not plan it any more
-    states = {run.run_id: run.state for run in runs}
-    for name, place in lost.items():
-        gone[name] = place or name not in states or bool(spec["task"].get("teardown")) and (states[name].get("teardown") or {}).get("status") != "ok"
+def put_back_reports(folder):
+    """`ajx put-back` for what _asks names: (what is said, "" when folder is not that; what went wrong)."""
+    from . import left_worker, runner   # they import this module
+    folder, said = os.path.realpath(folder), []
+    out = kept_reports.apart_from(folder)
+    if not out or folder != kept_reports.place(out):
+        return "", ""
+    if kept_reports.another_trials(out):
+        return "", f"the reports in `{folder}` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command"
+    os.makedirs(out, exist_ok=True)
+    lock = runner.acquire_lock(Path(out))
+    try:
+        back, gone = kept_reports.Reports(out, said.append).put_back()
+        for one in left_worker.look(out):   # its launch record came after the last second name: with it the worker can be ended
+            path = Path(out) / "runs" / one["run"] / f"{one['stage']}.process.json"
+            if one["run"] in back and not os.path.lexists(path):
+                with suppress(OSError, ValueError):
+                    runner.write_record(path, read_json(one["path"]))
+    finally:
+        runner.release_lock(lock)
     if gone:
-        meta["reports_gone"] = gone
+        return "\n".join([*said, "Not all is back."]), (f"{inputfiles.listing(sorted(gone, key=os.fsencode))} cannot be put back: something else stands in the place, the disk is full, "
+                                                        f"or the trial was moved. ajx still has it in `{folder}`")
+    return "\n".join([*said, f"All that ajx had is back in `{out}`, as it was then. If you took a secret out of it since, do it again."]), ""
+
+
+@contextmanager
+def cleans_up(out):
+    """Around a command that can clean up in out. When all is said: a copy apart that owed a cleanup is not needed when that is confirmed in out now.
+    No other command deletes a copy apart, whatever it looks at, and one that owes nothing stays."""
+    from . import runner   # it imports this module
+    owed = {kept_reports.token_of(copy) for _, copy in kept_reports.all_apart() if owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))}
+    try:
+        yield
+    finally:
+        for name, folder in attempts_of(out):
+            if (token := kept_reports.token_of(folder)) in owed and not owes_in(out, name, folder) and not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json")):   # a copy that a person made says nothing of that
+                kept_reports.drop_apart(token)
 
 
 def trial_on_record(out):
@@ -650,7 +691,7 @@ def _record(state):
 def _looks_owed(project):
     """The first looks at this project of attempts that an ajx was killed in: [(the file, the output folder)]."""
     found = []
-    for _, out in kept._outputs():
+    for _, out in kept._outputs() if project else ():   # no starting files is not the current folder
         for path in kept.store(out).looks():
             with suppress(OSError, ValueError, RecursionError):
                 if read(path).folder == os.path.realpath(project):
@@ -664,34 +705,133 @@ def killed_elsewhere(trial, here):
     found = []
     for store, out in kept._outputs() if trial else ():
         with suppress(OSError, ValueError, AttributeError, RecursionError):
-            if out != os.path.realpath(here) and os.path.isdir(f"{store}/reports/runs") and read_json(Path(f"{store}/reports/matrix-plan.json"), {}).get("trial_file") == str(trial) and not runner.at_work(out):
+            if out != os.path.realpath(here) and str(trial) in [_trial_file(folder) for folder in (f"{store}/reports", *glob.glob(f"{glob.escape(store)}/apart/*"))] and not runner.at_work(out):
                 found.append(out)
     return found
 
 
+def _asks_elsewhere(out):
+    """Questions about attempts that were made in this folder under another path, or in the one that it is a copy of: ajx knows its copies by the path, and
+    has one, or an owed cleanup, of an attempt that neither folder holds. It cannot take it over, for a copy (`cp -r`) whose original is away looks the same.
+    left: what a killed ajx left at work there."""
+    from . import left_worker, runner   # they import this module
+    plan, waits, said = kept_reports._record(f"{out}/matrix-plan.json"), {}, []
+    made = kept_reports.run_tokens(plan)
+    for copy, of in kept_reports.elsewhere(out):
+        place, name, token = os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), kept_reports.token_of(copy)
+        apart, owed, then = os.path.basename(place) != "reports", owes_in(place, name, Path(copy)), kept_reports._record(f"{place}/{PLACE}")
+        if not token or token not in made and (apart and not owed or not _stood_then(out, place, then)):
+            continue
+        (here, whole, own), (there, every, theirs) = _holds(out, copy), _holds(of, copy)
+        if there == token and runner.at_work(of) or every and theirs and not runner._copy_of(then, of):
+            continue   # an ajx works on it, or the first folder has it: that very folder, and none that `ajx put-back` or a clone made there since
+        if here == token and (whole or not own or apart) or not owed and here not in ("", token) and not kept_reports.last_time(kept.store(out).at(name)) < kept_reports.last_time(copy):
+            continue   # it is here, or was made anew; an older one was put there by git, or by a person
+        # no `rm`: the first folder stands and can have it back, or with that look ajx still finds the person's own files
+        stands = os.path.isdir(of) and not runner._copy_of(then, of)
+        waits.setdefault(of, []).append((name, owed, "" if owed or not runner._copy_of(then, of) or os.path.exists(f"{copy}/{FILE}") else copy, stands))
+    listed = lambda found: inputfiles.listing(sorted({one[0] for one in found}, key=os.fsencode))  # noqa: E731
+    for of, found in sorted(waits.items(), key=lambda one: os.fsencode(one[0])):
+        now, trial, has, settle, was, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", of, os.path.realpath(out)
+        tops, inputs = [], plan.get("task_inputs")   # the folder of the trial, and that of the starting files around it, when they moved along
+        if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))) and at != trial:
+            files, first, trial = str(inputs.get("fixture_dir") or "") if isinstance(inputs, dict) else "", os.path.dirname(trial), at
+            around, tops = os.path.normpath(os.path.join(os.path.dirname(trial), files)), [os.path.dirname(trial)]
+            tops += [around] if around != os.path.normpath(os.path.join(first, files)) and trial.startswith(f"{around}/") else []
+        while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder) and (
+                not os.path.isdir(os.path.dirname(was)) or any(folder.startswith(f"{top}/") for top in tops)):
+            was, folder = os.path.dirname(was), os.path.dirname(folder)
+        left, stands = left_worker.texts(of, None, trial, False)[0], any(stands for *_, stands in found)
+        if owes := [one for one in found if one[1]]:
+            has += f", and the cleanup of {listed(owes)} is not confirmed"
+        drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy, _ in found if copy), key=os.fsencode)
+        if drop and not left:
+            has, settle = f"{has}. When you do not need them, this deletes them for good, and a run pays for new ones: {' and '.join(drop)}", "Settle the rest there" if owes else "Else settle it there"
+        now.lines = [f"made in `{of}`, and this folder does not have all of it, so nothing is started or handed out here. ajx still has {has}. "
+                     f"{settle}: if `{was}` was renamed, moved or deleted since, first move `{folder}` to that path (and what stands there now aside). Then type `ajx status {shlex.quote(of)}`, do what it says of {listed(found)}, and move the folder here again. "
+                     f"Or set a new output_dir, where all attempts are paid again. {left}".strip()]
+        if stands:
+            now.lines = [f"made in `{of}`, and this folder does not have all of it, so nothing is started or handed out here. That folder still stands, and ajx has the only copy of {has}. "
+                         f"Type `ajx status {shlex.quote(of)}` and do what it says of {listed(found)}: `ajx put-back` brings the reports back there, and then ajx starts here again. Or set a new output_dir, where all attempts are paid again. {left}".strip()]
+        said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left})
+    return said
+
+
+def later_there(out):
+    """Tells of attempts whose cleanup is owed and that were made at the path where this folder was before, after its own: a backup can have been copied over
+    them since, or this is a copy from before them. Nobody can tell, so it is no question."""
+    plan = kept_reports._record(f"{out}/matrix-plan.json")
+    was = str(plan.get("output_dir") or "")
+    if not was or os.path.lexists(was) or _asks_elsewhere(out):
+        return []
+    return [f"{os.path.basename(copy)} was made later in `{was}`, and its cleanup is not confirmed. What ajx has of it lies in `{copy}`. If this folder is the one that stood there, move it back and type `ajx status {shlex.quote(was)}`. "
+            "Else there is nothing to do here." for copy, of in sorted(kept_reports.elsewhere(out)) if of == was and owes_in(os.path.dirname(os.path.dirname(copy)), os.path.basename(copy), Path(copy))
+            and kept_reports.token_of(copy) not in kept_reports.run_tokens(plan)]
+
+
+def left_elsewhere(out):
+    """What a killed ajx left at work for this folder under another path, "" for nothing."""
+    return "\n".join(part["left"] for part in _asks_elsewhere(out)).strip()
+
+
+def _apart_at(was, folder):
+    """The folders of two paths that have another name; what is below them is the same."""
+    while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder):
+        was, folder = os.path.dirname(was), os.path.dirname(folder)
+    return was, folder
+
+
+def _stood_then(out, place, then):
+    """out is the folder that then names, by its number on the disk, and was there when ajx last wrote to the copies in place: a number is given again.
+    git can bring back a plan without the token of a later attempt."""
+    from . import runner   # it imports this module
+    with suppress(OSError):
+        if then.get("ino") and not runner._copy_of(then, out):
+            last = max((os.stat(path).st_mtime_ns for path in glob.glob(f"{glob.escape(place)}/runs/*/state.json")), default=0)
+            return last <= time.time_ns() and any(entry.stat(follow_symlinks=False).st_ctime_ns < last for entry in os.scandir(out))
+    return False
+
+
+def _holds(out, copy):
+    """(The token of the attempt in out that has the name of this copy, whether that is the copied one with all its files, whether it was made there.)"""
+    from . import runner   # it imports this module
+    folder = kept.store(out).at(os.path.basename(copy))
+    token = kept_reports.token_of(folder)
+    return token, bool(token) and token == kept_reports.token_of(copy) and not kept_reports.miss(copy, folder), not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json"))
+
+
+def settles(out):
+    """Drops the copies for other paths of attempts that this folder holds: it was renamed, and goes on with them."""
+    for copy, _ in kept_reports.elsewhere(out):
+        if os.path.basename(os.path.dirname(os.path.dirname(copy))) == "reports" and all(_holds(out, copy)[1:]):
+            kept_reports.settle(copy)
+
+
 def attempts_of(out):
-    """The attempts in out, also those whose reports are gone and that ajx still has: [(name, folder)]."""
-    names = {*kept_reports.left(out), *(path.name for path in Path(out).glob("runs/*") if path.is_dir())}
-    return [(name, state_folder(out, name)) for name in sorted(names)]
+    """The attempts in out: [(name, folder)]."""
+    return [(path.name, state_folder(out, path.name)) for path in sorted(Path(out).glob("runs/*")) if path.is_dir()]
 
 
 def cleanup_left_in(out, folder, state):
     """leftover.left_cleanup for one of them."""
     from . import leftover   # it imports this module
-    return leftover.left_cleanup(state if folder.is_relative_to(out) else {key: value for key, value in state.items() if key != "place"}, folder)   # it is no copy that a person made
+    return leftover.left_cleanup(state, folder)
 
 
-def owes(out, only=None):
-    """The cleanup of an attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then it is no
+def owes(out, name):
+    """The cleanup of this attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then it is no
     longer to come."""
-    from . import leftover, runner   # they import this module
+    return owes_in(out, name, state_folder(out, name))
 
-    def on_record(folder):
-        with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
-            state = read_json(folder / "state.json", {})
-            return not (folder.is_relative_to(out) and runner.copied_attempt(folder, state)) and leftover.not_cleaned(folder, state)
-        return ""
-    return any(cleanup_owed("", out, name, folder) or on_record(folder) for name, folder in attempts_of(out) if only in (None, name))
+
+def owes_in(out, name, folder):
+    from . import leftover, runner   # they import this module
+    if cleanup_owed("", out, name, folder):
+        return True
+    with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        state = read_json(folder / "state.json", {})
+        return not runner.copied_attempt(folder, state) and bool(leftover.not_cleaned(folder, state))
+    return False
 
 
 def cleanup_owed(trial, out, name, folder):
@@ -705,11 +845,20 @@ def cleanup_owed(trial, out, name, folder):
     return ""
 
 
+def _in_console(owed):
+    """For a part that names this owed cleanup, when nothing else in the console does."""
+    return {"note": "", "kept": owed, "things": [owed], "owed": True, "reports": True}
+
+
 def _owed_elsewhere(spec):
     """Parts of not_back for the cleanups that they owe."""
-    trial = str(spec.get("path") or "")
-    return [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for out in killed_elsewhere(trial, spec["trial"]["output_dir"])
-            for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
+    trial, said = str(spec.get("path") or ""), []
+    for out in killed_elsewhere(trial, spec["trial"]["output_dir"]):
+        said += [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
+        store = kept_reports.place(out)   # those in question there
+        said += [_part(_earlier([f"{name} in {out}"]), "", kept.Now(), [], False, True) | _in_console(owed) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]
+        said += [part for part in apart_parts(out) if part["owed"]]
+    return said
 
 
 def _earlier(names):
@@ -758,26 +907,33 @@ def looks_again(spec, out, log):
     would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds the
     lock of out."""
     from . import abandoned, runner   # it imports this module
-    for path, of in _looks_owed(spec["task"].get("fixture_dir") or ""):
+    owed, made_in = dict(_looks_owed(spec["task"].get("fixture_dir") or "")), {}
+    for path in Path(out).glob(f"runs/*/{FILE}"):   # of a folder that was renamed since
+        state = kept_reports._record(path.parent / "state.json")
+        made, copied = runner._locate(path.parent, state, spec)
+        if (made := runner.was_in(path.parent, state, made)) and not copied:   # once for each attempt
+            owed = {one: of for one, of in owed.items() if not state.get("run_token") or kept_reports.token_of(one.parent) != state["run_token"]}
+            owed[path], made_in[path] = os.path.realpath(out), made
+    for path, of in sorted(owed.items()):
         folder, of, lock = path.parent, Path(of), None
         stored = not path.is_relative_to(of)   # the reports are gone, and the look is made with what ajx has of them
         try:
             if stored and not of.is_dir():
                 if runner.at_work(of):   # the lock itself would make the folder again
                     continue
-            elif str(of) != os.path.realpath(out):
+            elif str(of) not in (os.path.realpath(out), kept_reports.apart_from(out)):   # of a copy: run_matrix has both
                 lock = runner.acquire_lock(of)
             state = json.loads((folder / "state.json").read_text())
             place = {"place": state.pop("place")} if stored and "place" in state else {}   # it is no copy that a person made
             record = state["project_folder"]
-            if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state):
-                continue   # its worker may be at work
+            if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state) or not stored and folder.name in kept_reports.left(of):
+                continue   # its worker may be at work, or a person is still to say whose reports these are
             state.update(place)
             if record.get("not_looked") == STOPPED:
                 record["paused"] = True
-            run = SimpleNamespace(spec={**spec, "trial": {**spec["trial"], "output_dir": str(of)}}, run_id=folder.name, out_dir=of, run_dir=folder, state=state,
+            run = SimpleNamespace(spec={**spec, "trial": {**spec["trial"], "output_dir": str(of)}}, run_id=folder.name, out_dir=of, run_dir=folder, state=state, made_in=made_in.get(path, ""), copied=stored,
                                   log=log, save=lambda path=folder / "state.json", state=state: runner.write_record(path, state))
-            held = kept_reports.Reports(of, lambda text: None, bring=False)
+            held = kept_reports.Reports(of, lambda text: None)
             if not stored and held.still_has(folder.name, "state.json"):   # else the state from before this look could come back
                 run.save = lambda path=folder / "state.json", state=state, held=held, name=folder.name: (runner.write_record(path, state), held.keep_output(name, True))
             watch = Watch(run)
@@ -819,9 +975,11 @@ def project_gone(trial):
 
 def stopped_says(spec, runs, log):
     """The summary that would tell what changed does not come."""
+    from . import runner   # it imports this module
     said = lines(spec, ((run.run_id, run.state, False) for run in runs))
-    for line in said:
-        log(line)
+    said += [line(one) for one in _asks(spec["trial"]["output_dir"])] if runner.at_work(spec["trial"]["output_dir"]) else []
+    for text in said:
+        log(text)
     if said:
         gone = "" if os.path.exists(spec["path"]) else f" {spec['path']} is gone too: `ajx run` goes on only when it is back."
         log(f"`ajx status {shlex.quote(str(spec['trial']['output_dir']))}` says this again.{gone}")
@@ -884,6 +1042,18 @@ class Watch:
         state["project_folder"] = record
         self.run.save()
 
+    def _was(self):
+        """(Where the project of an attempt lay when it was made, the store of its output folder then): since then a folder was renamed. None when none was."""
+        from . import runner   # it imports this module
+        made = runner.was_in(self.run.run_dir, self.run.state, getattr(self.run, "made_in", ""))
+        if not made or self.run.copied:
+            return "", None
+        project = os.path.realpath(self.run.spec["task"]["fixture_dir"])
+        was, folder = _apart_at(os.path.realpath(made), os.path.realpath(self.run.run_dir))
+        if project == folder or project.startswith(f"{folder}/"):
+            project = was + project[len(folder):]
+        return project, kept.store(os.path.dirname(os.path.dirname(made)))
+
     def closes(self, left):
         """The second look. left: something that the worker started still runs."""
         record, before = self.run.state.get("project_folder"), self.before
@@ -892,9 +1062,13 @@ class Watch:
         if not before and not self.path.exists():   # the first look failed, and the record says why
             self.open = False
             return
-        files, quiet, why, copies, no_copy, stays = [], 0, "", "", [], ""
+        files, quiet, why, copies, no_copy, stays, former, own = [], 0, "", "", [], "", None, self.kept
         try:
-            before = before or read(self.path)
+            fresh, before = before, before or read(self.path)
+            was, there = self._was()
+            today = os.path.realpath(self.run.spec["task"]["fixture_dir"])
+            if there and before.folder in (was, today) and not fresh:   # the copies lie in the store of the old path
+                before.folder, self.kept, former = today, there, there
             if os.path.realpath(before.folder) != before.folder or not os.path.isdir(before.folder):   # a link is in its place, or nothing
                 why, found = f"{before.folder} is not there", Look(before.folder, now(), {})
             elif before.folder != os.path.realpath(self.run.spec["task"]["fixture_dir"]):
@@ -945,8 +1119,14 @@ class Watch:
             if not left:
                 self.kept.closes(self.run.run_id)
                 self.path.unlink(missing_ok=True)
+                if former:
+                    own.closes(self.run.run_id)
+                    if not os.path.exists((copy := f"{former.dir}/reports/runs/{self.run.run_id}") + "/state.json"):   # kept_reports.settle left it for this look
+                        kept_reports.drop_copy(copy)
+                    former.finish()
             elif before and not self.path.exists():
                 save(before, self.path)   # a command of the trial removed it
         except OSError:
             pass   # a run saves its state once more at its end
+        self.kept = own
         self.open = False   # not before: a stop that came meanwhile looks again

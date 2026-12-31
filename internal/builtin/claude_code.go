@@ -755,7 +755,7 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 	}
 	if printed != nil && printed.leftOut > 0 {
 		out["left_out"] = printed.leftOut
-		limitations = append(limitations, fmt.Sprintf("%s: %s; %d texts that only the agent's own log has were left out", stage, util.StreamWasChanged, printed.leftOut))
+		limitations = append(limitations, fmt.Sprintf("%s: execute.raw.jsonl%s; %d texts that only the agent's own log has were left out", stage, util.WasChanged, printed.leftOut))
 	}
 	out["events"] = events
 	out["message_ids"] = anyList(order)
