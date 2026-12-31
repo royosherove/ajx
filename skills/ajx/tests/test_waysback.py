@@ -82,8 +82,8 @@ class WaysBackTests(unittest.TestCase):
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
                 with mock.patch.dict(os.environ, env):
                     found = waysback.starting_files(spec)
-                self.assertEqual([(f.file, f.stops, f.cured, f.early) for f in found],
-                                 [(self.fill(w["file"]), w["stops"], w.get("cured", False), w.get("early", False)) for w in case["expect"]], found)
+                self.assertEqual([(f.file, f.stops, f.cured, f.early, f.calm) for f in found],
+                                 [(self.fill(w["file"]), w["stops"], w.get("cured", False), w.get("early", False), w.get("calm", False)) for w in case["expect"]], found)
                 ws = self.root / "ws"
                 owncopy.own_copy(spec, ws, links=False)
                 back = waysback.leads_back(spec, ws, "worker")
