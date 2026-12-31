@@ -101,9 +101,10 @@ func (w *saidWords) add(record []byte) {
 	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 	of, key, parts := piecesIn(MapOr(ev))
 	if _, last := w.note.writeAt(nil, 0); last[2] != w.edits {
-		w.edits, w.at = last[2], max(last[0], 3*noteLineSize)
+		w.edits = last[2]
 		w.note.add(nil)                   // an older copy of the file has an older digest
 		if WordsCut(w.note.file.Name()) { // not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
+			w.at = max(last[0], 3*noteLineSize)
 			for text := range w.shown {
 				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
 				w.shown[text] = [2]int64{0, -1}
@@ -142,9 +143,8 @@ func (w *saidWords) end() int64 { return w.at + int64(len(w.waits)) }
 
 func (w *saidWords) flush() {
 	n, _ := w.note.writeAt(w.waits, w.at)
-	w.at += int64(n)
 	w.note.add(w.waits[:n])
-	w.waits = w.waits[n:]
+	w.at, w.waits = w.at+int64(n), w.waits[n:]
 }
 
 // piecesIn: whose text ("said": the agent's) an event of Kiro CLI or Gemini CLI has, and where. Another name ends the text before it, "" does not.

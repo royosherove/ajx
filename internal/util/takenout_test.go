@@ -97,10 +97,11 @@ func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 		if tc.now == "" {
 			now = nil
 		}
-		if tc.now != "q7blueotter" {
-			if err := os.WriteFile(StreamNote(raw), now, 0o644); err != nil { // in place, as nano and vim do it
-				t.Fatal(err)
-			}
+		if tc.now == "q7blueotter" {
+			now = append(now, '\n') // saved with nothing changed, as vim ends a file
+		}
+		if err := os.WriteFile(StreamNote(raw), now, 0o644); err != nil { // in place, as nano and vim do it
+			t.Fatal(err)
 		}
 		if err := os.WriteFile(again, nil, 0o644); err != nil {
 			t.Fatal(err)

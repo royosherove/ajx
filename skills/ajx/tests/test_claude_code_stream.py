@@ -315,7 +315,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
         def shows(tool, text, **more):
             return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}], **more}}})
         calls = "; ".join("echo '" + json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": f"t{n}", "title": "x"}}}) + "'" for n in (1, 2, 3, 4))
-        for new in (b"gone", b"q7brownbear", b"taken out by the owner of it", None):   # shorter, as long, longer, emptied
+        for new in (b"gone", b"q7brownbear", b"taken out by the owner of it", None, b"q7blueotter"):   # shorter, as long, longer, emptied
             with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
                 script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x', status="completed")}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y')}'"
@@ -327,11 +327,11 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 data = stream_note(raw).read_bytes()
                 with stream_note(raw).open("r+b") as handle:   # in place, as nano and vim do it
                     handle.truncate(0)
-                    handle.write(data.replace(b"q7blueotter", new) if new else b"")
+                    handle.write(data.replace(b"q7blueotter", new) + b"\n" if new else b"")   # vim ends a file so
                 go.touch()
                 worker.join(30)
                 tel = plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")
-                self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in tel["events"]}, {"t1": "", "t2": "x" if new else "", "t3": "", "t4": "y"})
+                self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in tel["events"]}, {"t1": "q7blueotteragain q7blueotter" if new == b"q7blueotter" else "", "t2": "x" if new else "", "t3": "q7blueotter" if new == b"q7blueotter" else "", "t4": "y"})
 
     def test_an_editor_that_was_opened_in_the_middle_of_a_word_saves_later(self):
         """What it saves has the half of a text that was over long ago. And a change just between ajx's own looks at the file is seen."""
