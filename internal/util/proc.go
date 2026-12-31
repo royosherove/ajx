@@ -98,6 +98,7 @@ type StreamOpts struct {
 	// Container is where the agent itself runs, when argv is only its docker client.
 	Container *LeftContainer
 	Stray     func(Stray) // given the container that may outlive a docker client in there: see cutDocker
+	Pieces    bool        // the agent sends its words in small pieces: StreamNote has them joined
 }
 
 // RunStreaming runs argv in its own process group (session), stamping each
@@ -170,7 +171,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
-	record := &recording{file: out, note: newStreamNote(outPath)}
+	record := &recording{file: out, note: newStreamNote(outPath, o.Pieces)}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -1695,7 +1696,8 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	copyLaunch(path, rec, o.Container)
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path), note: newStreamNote(outPath)}, &recording{file: errFile, room: filepath.Dir(path)}
+	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path), note: newStreamNote(outPath, o.Pieces)}, &recording{file: errFile, room: filepath.Dir(path)}
+	errRecord.note = newNoteLine("", 1, outRecord.note.file)
 	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err

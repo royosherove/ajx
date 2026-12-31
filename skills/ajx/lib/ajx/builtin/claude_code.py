@@ -13,7 +13,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
-from ..taken_out import STREAM_WAS_CHANGED, InStream, stream_changed
+from ..taken_out import WAS_CHANGED, InStream, stream_changed
 from .own_address import key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
@@ -385,7 +385,7 @@ class ClaudeCode(Harness):
                                         output=excerpt(content, 1500))
         if printed and printed.left_out:
             out["left_out"] = printed.left_out
-            out["limitations"].append(f"{stage}: {STREAM_WAS_CHANGED}; {printed.left_out} texts that only the agent's own log has were left out")
+            out["limitations"].append(f"{stage}: execute.raw.jsonl{WAS_CHANGED}; {printed.left_out} texts that only the agent's own log has were left out")
         out["events"], out["message_ids"] = events, order
         out["usage"] = [{"id": m, "at": messages[m]["at"], "output_tokens": messages[m]["output_tokens"]}
                         for m in order]

@@ -25,6 +25,7 @@ func newGeminiCli() plugin.Harness {
 	h.BinaryName = "gemini"
 	h.VersionArgv = []string{"gemini", "--version"}
 	h.CanResume = true
+	h.SaysInPieces = true
 	h.Takes = []string{"model", "permission_args"}
 	h.DefaultAuth = "gemini-login" // ~/.gemini settings/GEMINI.md/extensions are always read
 	h.Telemetry = "session output tokens + tool-call count from result.stats; event timestamps"
@@ -101,12 +102,14 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 	var result M
 	toolIDs := map[string]bool{}
 	var lastAt any
+	saidNow := util.SaidNow(rawPath(ctx.RunDir, stage), ctx.State)
 	for _, r := range s.records(rawPath(ctx.RunDir, stage)) {
 		lastAt = r.at
 		ev := r.evMap()
 		if !util.Truthy(ev) {
 			continue
 		}
+		saidNow(r.at, ev)
 		var ts any = r.at
 		if t, ok := ev["timestamp"].(string); ok {
 			ts = t

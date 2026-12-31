@@ -338,7 +338,7 @@ func TestParityWhatWasPrintedComesBackWithTheReports(t *testing.T) {
 		chosen(t, other, dir, true)
 		for _, id := range []string{"a-r1", "a-r2"} {
 			raw := dir + "own/runs/" + id + "/execute.raw.jsonl"
-			if note := util.ReadMap(util.StreamNote(raw)); util.S(note["sha256"]) != util.Sha256Bytes([]byte(readFile(raw))) {
+			if note := readFile(util.StreamNote(raw)); !strings.Contains(strings.Split(note, "\n")[0], util.Sha256Bytes([]byte(readFile(raw)))) {
 				t.Fatal(id, note)
 			}
 		}
