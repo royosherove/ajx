@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 80
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,16 +19,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The Python files that this touches
-        run: for t in kept project_files place attempts_apart left_worker waysback; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
-      - name: The whole Go suite
-        if: ${{ !cancelled() }}
-        env:
-          GOFLAGS: -mod=vendor
-        run: go test -count=1 -timeout 40m ./...
-      - name: The parity tests that this touches
-        if: ${{ !cancelled() }}
+      - name: One test, three times
         env:
           GOFLAGS: -mod=vendor
           AJX_PARITY: '1'
-        run: go test -count=1 -timeout 25m ./internal/parity/ -run 'OwnFiles|CopiesAreFound|CopiesInAnother|ARenameWhile|WhatWaits|ANewOutputFolderAfter|ARunInANewFolder|AHealthyRename|UnderABackup'
+        run: go test -count=3 -v -timeout 15m ./internal/parity/ -run 'TestParityARenameWhileARunWorksIsRefusedNext$'
