@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,9 +220,10 @@ func cmdCI(ns *Namespace) (int, error) {
 	if resultPath != "" {
 		say("ci: result " + resultPath)
 	} else {
-		older := ""
-		if at := sess.Claimed()[1]; isFile(at) {
-			older = ". " + at + " and the files beside it are of another call, not the answer of this one"
+		older, claimed := "", sess.Claimed()
+		there := slices.DeleteFunc([]string{claimed[1], claimed[2], filepath.Join(claimed[0], ci.SummaryFile)}, func(at string) bool { return !isFile(at) })
+		if len(there) > 0 {
+			older = ". Not the answer of this call: " + strings.Join(there, ", ")
 		}
 		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)" + older)
 	}

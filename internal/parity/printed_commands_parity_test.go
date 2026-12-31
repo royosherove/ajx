@@ -128,6 +128,36 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 	}
 }
 
+// TestParityEachLineOfASetupThatWasCutNamesItsFolder: the attempts are in another folder than the trial file names. Without
+// --output the printed cleanup would work on an attempt of the same name in that one.
+func TestParityEachLineOfASetupThatWasCutNamesItsFolder(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "sh down.sh", "[[setup]]\nrun = \"test ! -e HERE/slow || { touch HERE/began; sleep 30; }\"\n[[setup]]\nrun = \"true\"\n")
+		put(t, dir+"fixture/down.sh", "true\n")
+		twice := strings.Replace(readFile(dir+"trial.toml"), "[trial]", "[trial]\nrepetitions = 2", 1)
+		put(t, dir+"trial.toml", twice)
+		runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1")
+		put(t, dir+"trial.toml", strings.Replace(twice, `output_dir = "own"`, `output_dir = "other"`, 1))
+		put(t, dir+"slow", "")
+		args := []string{goBin}
+		if which == "py" {
+			args = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+		}
+		var said strings.Builder
+		cmd := exec.Command(args[0], append(args[1:], "run", "trial.toml", "--output", "own", "--runs", "a-r2")...)
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env(), &said, &said
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		appears(t, dir+"began")
+		_ = cmd.Process.Signal(syscall.SIGINT)
+		_ = endsWithin(t, cmd, 60*time.Second, "run")
+		if text := said.String(); !strings.Contains(text, "commands had started can still be there") || !strings.Contains(text, "`ajx run <trial> --output ") || strings.Contains(text, "ajx run <trial> --runs") {
+			t.Errorf("%s: a line without the folder\n%s", which, text)
+		}
+	}
+}
+
 func TestParityRunOutput(t *testing.T) {
 	dir := printedTrial(t, "true", "true", "true", "")
 	runCLI(t, "go", dir, "run", "trial.toml", "--dry-run") // a plan and no attempt: nothing is started there

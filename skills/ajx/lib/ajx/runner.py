@@ -6489,10 +6489,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 setups = run.state.get("setups") or {}
                 if isinstance(stop, KeyboardInterrupt) and run.held_back and setups and setups["ended"] < setups["of"]:
-                    log(f"[{run.run_id}] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. "
+                    run.log(f"[{run.run_id}] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. "
                         f"{render.cleanup_way(run.state, leftover.cleanup_command(run.state, run.run_id))}")
                 if left := left_running(run.state, run.run_dir):
-                    log(f"[{run.run_id}] {left}")
+                    run.log(f"[{run.run_id}] {left}")
             project_files.stopped_says(spec, runs, log)
             raise
         finally:

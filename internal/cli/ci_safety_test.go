@@ -79,7 +79,7 @@ func TestCIPreservesCompletedResultWhenFreshnessCheckRefuses(t *testing.T) {
 	}
 	path := filepath.Join(out, "ci-result.json")
 	before, _ := os.ReadFile(path)
-	if code, text, _ := run(t, "ci", dir, "--output", out, "--no-synthesis"); code != 2 || !strings.Contains(text, "output_not_fresh") || !strings.Contains(text, path+" and the files beside it are of another call") {
+	if code, text, _ := run(t, "ci", dir, "--output", out, "--no-synthesis"); code != 2 || !strings.Contains(text, "output_not_fresh") || !strings.Contains(text, "Not the answer of this call: "+path+", ") {
 		t.Fatalf("second exit=%d\n%s", code, text)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) || util.ReadMap(path)["decision"] != "passed" {
