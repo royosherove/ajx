@@ -186,16 +186,24 @@ func PlaceProblem(sp M) string {
 // its recorded path leads nowhere, or into a copy that took the old name.
 func (r *Run) workspaceMoved() bool {
 	workspace := util.S(r.paths()["workspace"])
-	was, is := r.madeIn, resolvePath(r.RunDir)
-	for filepath.Base(was) == filepath.Base(is) && filepath.Dir(was) != was && filepath.Dir(is) != is {
-		was, is = filepath.Dir(was), filepath.Dir(is)
-	}
+	was, is := apartAt(r.madeIn, resolvePath(r.RunDir))
 	if rel, err := filepath.Rel(was, workspace); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") &&
 		lexists(filepath.Join(is, rel)) {
 		return true
 	}
 	return !exists(workspace)
 }
+
+// wasIn is the run folder in which the first look at the project was taken, when it is not this one: since then a folder was renamed. madeIn: as locate says.
+func wasIn(runDir string, state M, madeIn string) string {
+	if was := util.OrStr(util.S(util.Get(state, "place", "was")), madeIn); was != "" && resolvePath(was) != resolvePath(runDir) {
+		return was
+	}
+	return ""
+}
+
+// placeFile lies beside the copies of the reports of an output folder, and says which folder that was.
+const placeFile = "place.json"
 
 // ownFolder makes sure the run folder is there, so that its place can be told.
 func (r *Run) ownFolder() error {
@@ -204,7 +212,11 @@ func (r *Run) ownFolder() error {
 			return err
 		}
 		if !ajxsCopy(r.RunDir) { // it can go back to its place
-			r.State["place"] = placeOf(r.RunDir)
+			place := placeOf(r.RunDir)
+			if was := wasIn(r.RunDir, r.State, r.madeIn); was != "" && r.projectBefore == nil && exists(filepath.Join(r.RunDir, projectFile)) { // the second look at the project is still to come, and the first was not taken here
+				place["was"] = was
+			}
+			r.State["place"] = place
 		}
 	}
 	return nil

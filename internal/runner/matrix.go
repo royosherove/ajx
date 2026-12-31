@@ -759,12 +759,16 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
-		if err := renamed(sp, out); err != nil {
-			return nil, err
+		for _, line := range laterThere(out) {
+			log("NOTE " + line)
 		}
 		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
-		if another = o.Anew || spec.AnotherTrials(out); !another {
+		if another = o.Anew || spec.AnotherTrials(out); o.Anew {
+			if err := questionOf(askElsewhere(out)); err != nil {
+				return nil, err
+			}
+		} else {
 			if err := Question(out, true); err != nil {
 				endLeft(slices.DeleteFunc(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), func(l LeftWorker) bool { // it has no time limit, whatever the answer is
 					return l.comparison() || l.OnRecord == "" || o.OnlyRuns != nil && !slices.Contains(o.OnlyRuns, l.Run) ||
@@ -772,6 +776,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				}), log)
 				return nil, err
 			}
+		}
+		if !another {
 			looksAgain(sp, out, log)
 		}
 	}
@@ -986,11 +992,36 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if o.DryRun { // it says nothing of marks that it would drop
 			util.Map(update["met"])["given"] = util.List(util.Get(meta, "met", "given"))
 		}
+		if !o.DryRun { // of all attempts made here, for askElsewhere: a rename or a copy takes them along
+			var made []string
+			for _, copied := range spec.AllApart() { // what no folder and no owed cleanup holds is settled
+				if token := spec.TokenOf(copied); slices.Contains(util.Strings(meta["run_tokens"]), token) && owesIn(copied) {
+					made = append(made, token)
+				}
+			}
+			for _, id := range AttemptsOf(out) {
+				made = append(made, spec.TokenOf(spec.AttemptAt(out, id)))
+			}
+			for _, run := range runs {
+				if run.canStart(o.Stages) && !run.done("prepare") {
+					run.token = randHex()
+					made = append(made, run.token)
+				}
+			}
+			update["run_tokens"] = anyList(slices.DeleteFunc(util.Uniq(made), func(token string) bool { return token == "" }))
+		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
+		before = util.Copy(meta)
 		for k, v := range update {
 			meta[k] = v
 		}
-		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta); err != nil {
+		record := util.Copy(meta)
+		for _, k := range []string{"trial_file", "output_dir"} { // a look does not say that a renamed folder was made here
+			if o.DryRun && before[k] != nil {
+				record[k] = before[k]
+			}
+		}
+		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), record); err != nil {
 			return nil, err
 		}
 		if !o.DryRun {
@@ -1036,6 +1067,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
 	reports.Begin()
+	if store := spec.KeptFor(out).Reports(); isDir(store) { // not in the plan: `cp` over that one writes into its copy too
+		_ = util.WriteJSON(filepath.Join(store, placeFile), placeOf(out))
+	}
+	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some
 		reports.Starts(run.RunID, len(run.stages()) > 0)
@@ -1052,7 +1087,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			back, lost = reports.Look()
 		}
 		if len(back) > 0 {
-			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
+			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes. If you took a secret out of them meanwhile, do it again.", spec.InputList(back)))
 		}
 		for _, run := range runs {
 			run.outputThere()

@@ -205,6 +205,9 @@ func (k *Kept) looks() []string {
 // LooksOwed are the first looks at this project of attempts that an ajx was killed in: the output folder of each file.
 func LooksOwed(project string) map[string]string {
 	outs := map[string]string{}
+	if project == "" { // no starting files; that is not the current folder
+		return outs
+	}
 	eachStore(func(_, out string) {
 		for _, path := range KeptFor(out).looks() {
 			if look, err := ReadProjectFiles(path); err == nil && look.Folder == Resolve(project) {
