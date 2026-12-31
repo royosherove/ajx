@@ -446,11 +446,13 @@ var dumpRowRe = func() *regexp.Regexp {
 }()
 
 var (
-	hexWordRe     = regexp.MustCompile(hexWord)
-	placeDigitsRe = regexp.MustCompile(`[0-9A-Fa-f]{4,}`)
-	hexRunRe      = regexp.MustCompile(`[0-9A-Fa-f]+`)
-	pairRe        = regexp.MustCompile(`[0-9A-Fa-f]{2}`)
-	onlyBytesRe   = regexp.MustCompile(`^[^0-9A-Za-z]*(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4}(?:[^0-9A-Za-z:.\n-]{1,6}(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4})*[^0-9A-Za-z]*$`)
+	// four bytes or more, beside or below something hidden: only named
+	besideHiddenRe = regexp.MustCompile(`(?:^|[^0-9A-Za-z]|\\t)((?:[0-9A-Fa-f]{2}){1,4}(?:[ ]{1,2}(?:[0-9A-Fa-f]{2}){1,4})+)(?:[^0-9A-Za-z_]|$)`)
+	hexWordRe      = regexp.MustCompile(hexWord)
+	placeDigitsRe  = regexp.MustCompile(`[0-9A-Fa-f]{4,}`)
+	hexRunRe       = regexp.MustCompile(`[0-9A-Fa-f]+`)
+	pairRe         = regexp.MustCompile(`[0-9A-Fa-f]{2}`)
+	onlyBytesRe    = regexp.MustCompile(`^[^0-9A-Za-z]*(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4}(?:[^0-9A-Za-z:.\n-]{1,6}(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4})*[^0-9A-Za-z]*$`)
 )
 
 // dumpRow is a row of a dump.
@@ -471,7 +473,7 @@ func dumpRowOf(line string) *dumpRow {
 	head := line[m[2]:m[3]]
 	row := &dumpRow{end: m[3], place: placeDigitsRe.FindString(head)}
 	colon := strings.HasSuffix(head, ":") || strings.HasSuffix(head, "-")
-	steady, zero := colon || strings.HasSuffix(row.place, "0") || strings.HasSuffix(row.place, "8"), strings.Trim(row.place, "0") == ""
+	steady := colon || strings.HasSuffix(row.place, "0") || strings.HasSuffix(row.place, "8")
 	if m[4] >= 0 {
 		cells := line[m[4]:m[5]]
 		signs := utf8.RuneCountInString(cells)
@@ -485,7 +487,7 @@ func dumpRowOf(line string) *dumpRow {
 		return row
 	}
 	// A number and a word do not make a dump of a table: the words are of one
-	// size and eight bytes or more, or the place is 0.
+	// size and eight bytes or more.
 	var words [][]int
 	for _, word := range hexWordRe.FindAllStringSubmatchIndex(line[m[6]:m[7]], -1) {
 		words = append(words, []int{m[6] + word[2], m[6] + word[3]})
@@ -509,7 +511,7 @@ func dumpRowOf(line string) *dumpRow {
 	}
 	small := slices.Contains([]int{2, 3, 4, 6, 8}, size(0))
 	row.run, row.size = []int{words[0][0], words[same-1][1]}, count/2
-	row.sure = count >= 16 && steady && (small || size(0) == 11 || colon && (size(0) == 16 || size(0) == 22)) || small && (zero || colon && len(row.place) == 8 && size(0) == 4)
+	row.sure = count >= 16 && steady && (small || size(0) == 11 || colon && (size(0) == 16 || size(0) == 22)) || colon && len(row.place) == 8 && size(0) == 4
 	return row
 }
 
@@ -574,9 +576,19 @@ func rowsLeft(text string) []any {
 		place, word string
 	}
 	items := []any{}
+	near := false
 	last, above, size := 0, []short{}, 0 // above: rows that are too short to be named, or hold digits alone, till they are eight bytes or one follows
 	for i, line := range strings.Split(text, "\n") {
 		number, runs, hidden, below := i+1, byteRuns(line), strings.Contains(line, secretMarker), last == i && i > 0
+		if len(runs) == 0 && (hidden || near) {
+			if m := besideHiddenRe.FindStringSubmatchIndex(line); m != nil && len(strings.ReplaceAll(line[m[2]:m[3]], " ", "")) >= 8 {
+				place, row := dumpRowOf(line), line[m[2]:m[3]]
+				if place != nil && place.size >= 4 || strings.ContainsAny(row, "ABCDEFabcdef") && strings.ContainsAny(row, "0123456789") {
+					runs = [][]int{m[2:4]}
+				}
+			}
+		}
+		near = hidden || len(runs) > 0
 		word, row, only := "", (*dumpRow)(nil), false
 		if !hidden && len(runs) == 0 {
 			if row = dumpRowOf(line); row != nil && row.run == nil {

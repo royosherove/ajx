@@ -221,17 +221,18 @@ _PLACE = "(?:^|[^0-9A-Za-z.,:_/-]|\\\\t)(?:0[xX][0-9A-Fa-f]{4,16}:?|0[0-9A-Fa-f]
 _BLANK, _WORD_OF_HEX = "[ \t|\u2502\u250a]", "(?:0[xX])?([0-9A-Fa-f]{2,22})"
 _DUMP_ROW = re.compile("(" + _PLACE + ")(?:((?: {3}[^\n]| {2}[^ \n]{2}| [^ \n]{3}){2,})|" + _BLANK + "+(?:(" + _WORD_OF_HEX + "(?:" + _BLANK + "{1,4}" + _WORD_OF_HEX + ")*)|" + _MARKER.pattern + "))")
 _HEX_WORD, _PLACE_DIGITS = re.compile(_WORD_OF_HEX), re.compile("[0-9A-Fa-f]{4,}")
+_BESIDE = re.compile(_FROM + "((?:" + _PAIR + "){1,4}(?:[ ]{1,2}(?:" + _PAIR + "){1,4})+)" + "(?:[^0-9A-Za-z_]|$)")   # four bytes or more, beside or below something hidden: only named
 _ONLY_BYTES = re.compile("[^0-9A-Za-z]*" + _X + "(?:" + _PAIR + "){1,4}(?:[^0-9A-Za-z:.\n-]{1,6}" + _X + "(?:" + _PAIR + "){1,4})*[^0-9A-Za-z]*")
 
 
 def dump_row(line):
     """(where the place ends, the digits of the place, the span of its bytes or None, how many bytes, is it surely one), or None.
-    A number and a word do not make a dump of a table: the words are of one size and eight bytes or more, or the place is 0."""
+    A number and a word do not make a dump of a table: the words are of one size and eight bytes or more."""
     row = _DUMP_ROW.search(line)
     if not row:
         return None
     place, colon = _PLACE_DIGITS.search(row.group(1)).group(), row.group(1)[-1] in ":-"
-    steady, zero = colon or place[-1] in "08", not place.strip("0")
+    steady = colon or place[-1] in "08"
     if cells := row.group(2):
         size = len(cells) // 4
         return (row.end(1), place, row.span(2), size, steady and size >= 8) if len(cells) - cells.count(" ") >= size // 2 else None
@@ -247,7 +248,7 @@ def dump_row(line):
     if not same:
         return None
     count = sum(sizes[:same])
-    sure = count >= 16 and steady and (sizes[0] in (2, 3, 4, 6, 8, 11) or colon and sizes[0] in (16, 22)) or sizes[0] in (2, 3, 4, 6, 8) and (zero or colon and len(place) == 8 and sizes[0] == 4)
+    sure = count >= 16 and steady and (sizes[0] in (2, 3, 4, 6, 8, 11) or colon and sizes[0] in (16, 22)) or colon and len(place) == 8 and sizes[0] == 4
     return row.end(1), place, (words[0][0], words[same - 1][1]), count // 2, sure
 
 
@@ -282,9 +283,14 @@ def byte_runs(line):
 def rows_left(text):
     """[{"lines": [N, ...], "word": the first signs, "key": True}]: the rows of bytes, as of a key or a dump that a tool
     printed. Rows below each other are one."""
-    out, last, above, sizes = [], -1, [], 0   # above: rows that are too short to be named, or hold digits alone, till they are eight bytes or one follows
+    out, last, above, sizes, near = [], -1, [], 0, False   # above: rows that are too short to be named, or hold digits alone, till they are eight bytes or one follows
     for number, line in enumerate(text.split("\n"), 1):
         runs, hidden = byte_runs(line), "<secret removed>" in line
+        if not runs and (hidden or near) and (beside := _BESIDE.search(line)) and len(beside.group(1).replace(" ", "")) >= 8:
+            place = dump_row(line)
+            if place and place[3] >= 4 or _LETTER_OF_HEX.search(beside.group(1)) and _DIGIT_OF_HEX.search(beside.group(1)):
+                runs = [beside.span(1)]
+        near = hidden or bool(runs)
         row = None if hidden or runs else dump_row(line)
         only = None if hidden or runs or row and row[2] else _ONLY_BYTES.fullmatch(line)
         dumped, below = bool(row and row[2] or only), last == number - 1
