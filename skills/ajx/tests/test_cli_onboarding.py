@@ -90,6 +90,23 @@ class OnboardingTest(unittest.TestCase):
             self.assertEqual(told(), f"Next: describe the task in {own}.")
             self.assertEqual(told("5"), "Next:")   # no name: the file that init wrote
 
+    def test_init_next_line_of_a_kept_trial_that_cannot_be_read_or_printed(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "trial.toml"
+            check = b'[[verify]]\nrun = "test -f done"\n'
+            for text, said in ((check + b"broken", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               (check + b"# \xff", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               (b"", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               ('[task]\nprompt_file = "\u00e9.md"\n'.encode() + check,
+                                f"Next: describe the task in {trial.parent / chr(92)}xe9.md. ")):
+                with self.subTest(text=text):
+                    trial.write_bytes(text)
+                    ran = subprocess.run([sys.executable, str(SKILL / "bin" / "ajx"), "init", tmp, "--product", "demo"],
+                                         env={**os.environ, "PYTHONIOENCODING": "ascii"}, capture_output=True, text=True)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertIn(said, ran.stdout)
+
     def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
         import shlex
         import tempfile

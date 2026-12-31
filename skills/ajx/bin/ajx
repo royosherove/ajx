@@ -211,16 +211,19 @@ CHECK_BLANK = ("# <Make this check stricter: it must pass only when the outcome 
 def _missing(raw, trial, prompt):
     """What the person still has to write before the trial can run, in the words of the native CLI. The files
     can be older ones that were kept."""
+    if not raw:   # broken, unreadable or empty: what it lacks is not known
+        return [f"fix {trial}: ajx can read no settings in it"]
     missing = []
     named = raw.get("task", {}).get("prompt_file")
     if isinstance(named, str) and named:
         prompt = trial.resolve().parent / named
     try:
         text = prompt.read_bytes().decode("utf-8") if prompt.is_file() else ""   # reading a pipe never ends
-    except (OSError, ValueError):
+    except (OSError, ValueError, MemoryError):
         text = ""
     if not text.strip() or _holds_placeholder(text):
-        missing.append(f"describe the task in {prompt}")
+        encoding = sys.stdout.encoding or "utf-8"   # the name comes from the file: the output may lack its letters
+        missing.append(f"describe the task in {prompt}".encode(encoding, "backslashreplace").decode(encoding))
     if not raw.get("verify"):
         missing.append(f"add a [[verify]] check of the requested outcome to {trial}")
     elif CHECK_BLANK in (line.strip() for line in trial.read_text(encoding="utf-8").split("\n")):
