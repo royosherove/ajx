@@ -1890,20 +1890,21 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 	}
 	for _, check := range util.Maps(sp["verify"]) {
 		seen := map[string]bool{}
-		var leads func(text, dir string) bool // dir is the folder of the script that text is; "" for a command: it starts in the workspace
-		reads := func(at string) bool {
+		var leads func(text, dir string, here bool) bool // dir is the folder of the script that text is, "" for a command; here: it starts there, not in the workspace
+		reads := func(at string, here bool) bool {
 			st, err := os.Stat(at)
-			if err != nil || seen[at] || st.Size() > 1<<18 { // no script is that big
+			if err != nil || !st.Mode().IsRegular() || seen[at] || st.Size() > 1<<18 { // no script is that big
 				return false
 			}
 			seen[at] = true
-			return leads(smallText(at), filepath.Dir(at))
+			script := smallText(at)
+			return !strings.Contains(script, "\x00") && leads(script, filepath.Dir(at), here)
 		}
-		leads = func(text, dir string) bool {
+		leads = func(text, dir string, here bool) bool {
 			text = plain.Replace(bare.Replace(aRemark.ReplaceAllString(text, "")))
 			text = written.ReplaceAllString(gitTop.ReplaceAllString(text, "$1 .. "), "$1")
 			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
-				if at := filepath.Join(base, named[1]); outside(at) || reads(at) {
+				if at := filepath.Join(base, named[1]); outside(at) || reads(at, false) {
 					return true
 				}
 			}
@@ -1913,44 +1914,53 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 			to, rest := intoTrial.FindStringSubmatch(text), trialPath.ReplaceAllString(text, "")
 			switch {
 			case dir == "" && to != nil:
-				dir = filepath.Join(base, to[1])
-				for _, word := range aWord.FindAllString(rest, -1) {
-					if reads(filepath.Join(dir, word)) {
+				dir, here = filepath.Join(base, to[1]), true
+				for _, word := range append(aWord.FindAllString(rest, -1), "Makefile", "makefile") {
+					if strings.EqualFold(word, "makefile") && !strings.Contains(rest, "make") {
+						continue
+					}
+					if reads(filepath.Join(dir, word), true) {
 						return true
 					}
 				}
 			case dir == "" && strings.Contains(rest, "AJX_TRIAL_DIR"):
-				dir = base
-			case !knowsPlace.MatchString(text):
-				dir = ""
+				dir, here = base, true
 			}
-			if dir != "" {
-				var its []string // HERE = Path(__file__).parent, then HERE.parent
-				for _, m := range itsFolder.FindAllStringSubmatch(rest, 20) {
-					its = append(its, m[1])
+			if dir != "" && (here || knowsPlace.MatchString(text)) {
+				ups, below := []int{len(aStepUp.FindAllString(rest, -1)) - len(itself.FindAllString(rest, -1))}, 0
+				for _, m := range parentsOf.FindAllStringSubmatch(rest, -1) {
+					n, _ := strconv.Atoi(m[1])
+					ups[0] += n + 1
 				}
-				if len(its) > 0 {
-					any := strings.Join(its, "|")
-					rest = regexp.MustCompile(`\b(?:`+any+`)\.parent\b|\bdirname[\s($]{1,3}(?:`+any+`)\b`).ReplaceAllString(rest, " .. ")
-				}
-				if goesDown.MatchString(rest) { // `cd app && npm test; cd ..`
-					rest = comesBack.ReplaceAllString(rest, "")
-				}
-				for _, up := range goesUp.FindAllStringSubmatch(rest, -1) {
-					n, _ := strconv.Atoi(up[1])
-					at := dir
-					for range max(n, strings.Count(up[0], ".."), strings.Count(up[0], "parent")-1, strings.Count(up[0], "dirname")-1) {
-						at = filepath.Dir(at)
+				rest := aFolder.ReplaceAllStringFunc(rest, func(cd string) string { // `cd app && npm test; cd ..` comes back only
+					to := strings.Fields(cd + " /")[1]
+					n := strings.Count("/"+to, "/..")
+					switch {
+					case to[0] == '/' || to[0] == '$' || to[0] == '-':
+						below = 0
+					case n == 0:
+						below += strings.Count(strings.Trim(to, "/"), "/") + 1
+					case n <= below:
+						below -= n
+						return ""
 					}
-					if outside(at) {
-						return true
-					}
+					return cd
+				})
+				for _, up := range goesUp.FindAllString(rest, -1) {
+					ups = append(ups, strings.Count(up, ".."))
+				}
+				at := dir
+				for range slices.Max(ups) {
+					at = filepath.Dir(at)
+				}
+				if outside(at) {
+					return true
 				}
 			}
 			for _, env := range values {
 				for name, value := range env {
 					if key := "$" + name + PyStr(value); !seen[key] && regexp.MustCompile(`(?:^|\W)`+regexp.QuoteMeta(name)+`(?:\W|$)`).MatchString(text) {
-						if seen[key] = true; leads(PyStr(value), "") {
+						if seen[key] = true; leads(PyStr(value), "", false) {
 							return true
 						}
 					}
@@ -1968,7 +1978,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 			})
 		}
 		for key, value := range check {
-			if key != "name" && leads(PyStr(value), "") {
+			if key != "name" && leads(PyStr(value), "", false) {
 				names = append(names, util.Str(check["name"]))
 				break
 			}
@@ -1979,18 +1989,19 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
-	aRemark       = regexp.MustCompile(`(?m)(?:^|[ \t])(?:#|//)[ \t].*$`)
+	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
 	gitTop        = regexp.MustCompile(`(\s-C\s[^\n;|&]{0,300})--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
 	aboveTrial    = regexp.MustCompile(`dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent`)
 	goesHome      = regexp.MustCompile(`\bcd\s+(?:~|\$HOME|\$\{HOME\})(?:$|[\s;&|)])`)
-	intoTrial     = regexp.MustCompile(`\b(?:cd|pushd)\s+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)`)
+	intoTrial     = regexp.MustCompile(`(?:\bcd|\bpushd|\s-C|\s--directory|\s--chdir)[\s=]+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)`)
 	aWord         = regexp.MustCompile(`[\w.@%+-][\w.@%+/-]*`)
-	knowsPlace    = regexp.MustCompile(`AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require)[\s(]+\.\./`)
-	itsFolder     = regexp.MustCompile(`\b(\w{1,80})\s*=[^\n;]{0,200}(?:dirname|__file__[^\n;]{0,200}parent)`)
-	goesDown      = regexp.MustCompile(`\b(?:cd|pushd)\s+\w`)
-	comesBack     = regexp.MustCompile(`\bcd\s+\.\.(?:/\.\.)*(?:$|[\s;&|)])`)
-	goesUp        = regexp.MustCompile(`(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])|\.parent(?:\.parent)+|\.parents\[(\d)\]|dirname(?:\W+(?:\w+\.)*_*dirname)+`)
+	knowsPlace    = regexp.MustCompile(`AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require)[\s(]+\.{1,2}/`)
+	aStepUp       = regexp.MustCompile(`\bdirname\b|\.parent\b|%/\*`)
+	itself        = regexp.MustCompile(`(?:^|[^-])\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta`) // the first step up leads to its own folder
+	parentsOf     = regexp.MustCompile(`\.parents\[(\d)\]`)
+	aFolder       = regexp.MustCompile(`\b(?:cd|pushd)[ \t]+[^\s;&|)]+|\)`)
+	goesUp        = regexp.MustCompile(`(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])`)
 )
 
 // Since is the text for the pages and for `ajx report` and `ajx export`: what

@@ -23,7 +23,7 @@ class ChecksOutsideTest(unittest.TestCase):
         for case in CASES:
             with self.subTest(case["run"], script=case.get("script")), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
-                trial, script = root / "shop" / "ajx", case.get("script", "")
+                trial, script = root / "shop" / "ajx", case.get("script", "").replace("ROOT", str(root))
                 for path, text in {"shop/scripts/check.sh": "true\n", "shop/Makefile": "check:\n", "shop/starter/a.txt": "a\n", "home/checks/check.sh": "true\n",
                                    "ws/a.txt": "a\n", "shop/ajx/starter/a.txt": "a\n", "shop/ajx/expected.csv": "a\n", "shop/ajx/check.sh": script,
                                    "shop/ajx/checks/deep.sh": script, "shop/ajx/out/runs/a-r1/state.json": "{}"}.items():

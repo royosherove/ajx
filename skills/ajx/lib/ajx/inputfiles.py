@@ -18,7 +18,6 @@ internal/spec/inputfiles.go is the same code; the record is shared."""
 
 import hashlib
 import hmac
-import itertools
 import json
 import os
 import re
@@ -1150,18 +1149,19 @@ _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
            "/Library", "/Applications")
-_REMARK = re.compile(r"(?m)(?:^|[ \t])(?:#|//)[ \t].*$")
+_REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
 _GIT_TOP = re.compile(r"(\s-C\s[^\n;|&]{0,300})--show-toplevel", re.ASCII)
 _WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
 _ABOVE_TRIAL = re.compile(r"dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent", re.ASCII)
 _GOES_HOME = re.compile(r"\bcd\s+(?:~|\$HOME|\$\{HOME\})(?:$|[\s;&|)])", re.ASCII)
-_INTO_TRIAL = re.compile(r"\b(?:cd|pushd)\s+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)", re.ASCII)
+_INTO_TRIAL = re.compile(r"(?:\bcd|\bpushd|\s-C|\s--directory|\s--chdir)[\s=]+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)", re.ASCII)
 _WORD = re.compile(r"[\w.@%+-][\w.@%+/-]*", re.ASCII)
-_KNOWS_PLACE = re.compile(r"AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require)[\s(]+\.\./", re.ASCII)
-_ITS_FOLDER = re.compile(r"\b(\w{1,80})\s*=[^\n;]{0,200}(?:dirname|__file__[^\n;]{0,200}parent)", re.ASCII)
-_GOES_DOWN = re.compile(r"\b(?:cd|pushd)\s+\w", re.ASCII)
-_COMES_BACK = re.compile(r"\bcd\s+\.\.(?:/\.\.)*(?:$|[\s;&|)])", re.ASCII)
-_GOES_UP = re.compile(r"(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])|\.parent(?:\.parent)+|\.parents\[(\d)\]|dirname(?:\W+(?:\w+\.)*_*dirname)+", re.ASCII)
+_KNOWS_PLACE = re.compile(r"AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require)[\s(]+\.{1,2}/", re.ASCII)
+_STEP_UP = re.compile(r"\bdirname\b|\.parent\b|%/\*", re.ASCII)
+_ITSELF = re.compile(r"(?:^|[^-])\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta")   # the first step up leads to its own folder
+_PARENTS = re.compile(r"\.parents\[(\d)\]", re.ASCII)
+_FOLDER = re.compile(r"\b(?:cd|pushd)[ \t]+[^\s;&|)]+|\)", re.ASCII)
+_GOES_UP = re.compile(r"(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])", re.ASCII)
 
 
 def checks_outside(spec, base, fixture):
@@ -1178,46 +1178,56 @@ def checks_outside(spec, base, fixture):
     def outside(path):
         return not any(inside(path, folder) for folder in ours)
 
-    def reads(at):
-        if at in seen or not os.path.exists(at) or os.path.getsize(at) > 1 << 18:   # no script is that big
+    def reads(at, here):
+        if at in seen or not os.path.isfile(at) or os.path.getsize(at) > 1 << 18:   # no script is that big
             return False
         seen.add(at)
-        return leads(small_text(at), os.path.dirname(at))
+        script = small_text(at)
+        return "\0" not in script and leads(script, os.path.dirname(at), here)
 
-    def leads(text, folder):
-        """folder is that of the script that text is; "" for a command: it starts in the workspace."""
+    def leads(text, folder, here):
+        """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
         text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(r"\1 .. ", re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text)))
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)
-            if outside(at) or reads(at):
+            if outside(at) or reads(at, False):
                 return True
         if outside(os.path.dirname(base)) and _ABOVE_TRIAL.search(text) or _GOES_HOME.search(text) and outside(os.path.realpath(home)):
             return True
         to, rest = _INTO_TRIAL.search(text), _TRIAL_PATH.sub("", text)
         if not folder and to:
-            folder = os.path.normpath(base + to[1])
-            if any(reads(os.path.normpath(f"{folder}/{word}")) for word in _WORD.findall(rest)):
+            folder, here = os.path.normpath(base + to[1]), True
+            if any(reads(os.path.normpath(f"{folder}/{word}"), True) for word in [*_WORD.findall(rest), "Makefile", "makefile"]
+                   if word.lower() != "makefile" or "make" in rest):
                 return True
         elif not folder and "AJX_TRIAL_DIR" in rest:
-            folder = base
-        elif not _KNOWS_PLACE.search(text):
-            folder = ""
-        if folder:
-            if its := "|".join(m[1] for m in itertools.islice(_ITS_FOLDER.finditer(rest), 20)):   # HERE = Path(__file__).parent, then HERE.parent
-                rest = re.sub(rf"\b(?:{its})\.parent\b|\bdirname[\s($]{{1,3}}(?:{its})\b", " .. ", rest, flags=re.ASCII)
-            if _GOES_DOWN.search(rest):   # `cd app && npm test; cd ..`
-                rest = _COMES_BACK.sub("", rest)
-            for up in _GOES_UP.finditer(rest):
-                at = folder
-                for _ in range(max(int(up[1] or 0), up[0].count(".."), up[0].count("parent") - 1, up[0].count("dirname") - 1)):
-                    at = os.path.dirname(at)
-                if outside(at):
-                    return True
+            folder, here = base, True
+        if folder and (here or _KNOWS_PLACE.search(text)):
+            ups, below = [len(_STEP_UP.findall(rest)) - len(_ITSELF.findall(rest)) + sum(int(n) + 1 for n in _PARENTS.findall(rest))], 0
+
+            def comes_back(cd):   # `cd app && npm test; cd ..`
+                nonlocal below
+                to = (cd[0] + " /").split()[1]
+                n = ("/" + to).count("/..")
+                if to[0] in "/$-":
+                    below = 0
+                elif not n:
+                    below += to.strip("/").count("/") + 1
+                elif n <= below:
+                    below -= n
+                    return ""
+                return cd[0]
+            back = _FOLDER.sub(comes_back, rest)
+            at = folder
+            for _ in range(max([*ups, *(up.count("..") for up in _GOES_UP.findall(back))])):
+                at = os.path.dirname(at)
+            if outside(at):
+                return True
         for name, value in values:
             if (name, str(value)) not in seen and re.search(rf"(?:^|\W){re.escape(name)}(?:\W|$)", text, re.ASCII):
                 seen.add((name, str(value)))
-                if leads(str(value), ""):
+                if leads(str(value), "", False):
                     return True
         for path in _FULL_PATH.findall(rest):
             if len(path) > 4096:   # a picture in base64
@@ -1232,7 +1242,7 @@ def checks_outside(spec, base, fixture):
     names = []
     for check in spec.get("verify") or []:
         seen.clear()
-        if any(leads(str(value), "") for key, value in check.items() if key != "name"):
+        if any(leads(str(value), "", False) for key, value in check.items() if key != "name"):
             names.append(str(check["name"]))
     return names
 
