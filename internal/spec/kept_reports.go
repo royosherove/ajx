@@ -1033,7 +1033,7 @@ func WayBack(path string) string {
 		}
 		for _, name := range allsIn(store) { // an ajx was killed before it looked again
 			head, _, err := readRecords(store + "/" + name + "/marks")
-			if project, ok := storedPath(head, 1); err == nil && ok && strings.HasPrefix(path, project+"/") && lexistsThere(store+"/"+name+"/f"+path[len(project):]) {
+			if project, ok := storedPath(head, 1); err == nil && ok && strings.HasPrefix(path, project+"/") && lexistsThere(store+"/"+name+"/f"+path[len(project):]) && inAnother(store+"/"+name, project, "f") == "" {
 				places = append(places, "`"+store+"/"+name+"/f`")
 			}
 		}

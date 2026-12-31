@@ -27,6 +27,7 @@ import (
 // are kept by kept.go.
 type ProjectFiles struct {
 	Folder    string
+	Ino       string // its number on the disk: another folder can come to that path
 	At        string
 	marks     map[string]string
 	real      map[string]string             // where each link that leads out leads to
@@ -60,6 +61,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	if !isDir(p.Folder) {
 		return nil, Errorf("%s is not there", p.Folder)
 	}
+	_, p.Ino = util.FileID(p.Folder)
 	leaveOut, seen := FixtureLeavesOut(sp), map[string]bool{p.Folder: true}
 	gitdirs := map[string]string{} // of files here, for repositories that lie elsewhere
 	var visit func(path, name string, all bool)

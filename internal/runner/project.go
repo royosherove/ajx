@@ -67,6 +67,8 @@ func (r *Run) projectOpens(mark func() error) error {
 	record := M{"since": util.Now(), "count": int64(0), "files": []any{}, "not_looked": stoppedBefore}
 	if err != nil {
 		record["not_looked"] = pyMessage(err)
+	} else {
+		record["ino"] = r.projectBefore.Ino
 	}
 	if was != nil { // an earlier command of the person ran a part of this attempt
 		record["earlier"] = M{"count": was["count"], "files": was["files"], "not_looked": was["not_looked"], "paused": was["paused"]}
@@ -113,7 +115,9 @@ func (r *Run) projectCloses() {
 	var err error
 	copies, why, stays, quiet := "", "", "", 0
 	if before == nil {
-		before, err = spec.ReadProjectFiles(path)
+		if before, err = spec.ReadProjectFiles(path); err == nil {
+			before.Ino = util.S(record["ino"])
+		}
 	}
 	place, former := r.projectWas()
 	today := spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir")))
@@ -333,9 +337,9 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		told = append(told, util.Strings(util.Get(state, "project_folder", "kept"))...)
 	}
 	folders, outs := spec.KeptOf(project)
-	if now := spec.NotBack(slices.DeleteFunc(folders, func(folder string) bool { return slices.Contains(told, folder) }), places, asked); len(now.Left) > 0 {
+	if now := spec.NotBack(slices.DeleteFunc(folders, func(folder string) bool { return slices.Contains(told, folder) }), places, asked); len(now.Left)+len(now.Away) > 0 {
 		var names []string
-		for _, folder := range now.Left {
+		for _, folder := range slices.Concat(now.Left, now.Away) {
 			name := filepath.Base(folder)
 			names = append(names, name[:len(name)-9]+" in "+outs[folder]) // the name ends with a random part
 		}
@@ -343,22 +347,29 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	owed := spec.LooksOwed(project)
 	for _, path := range util.SortedKeys(owed) {
-		out := owed[path]
+		out, record := owed[path], util.ReadMap(filepath.Join(filepath.Dir(path), "state.json"))["project_folder"]
+		id, away := earlierAttempts([]string{filepath.Base(filepath.Dir(path)) + " in " + out}), spec.AwayAt(out, util.S(util.Get(record, "ino")), project)
+		if gone := !strings.HasPrefix(path, out+"/"); away != "" && (gone && isDir(out+"/runs") || !gone && out != here) {
+			parts = append(parts, partOf(id, "ajx was stopped before it looked again.", spec.Now{Lines: []string{away}}, nil, false, true))
+			continue
+		}
 		if out == here || LockError(out) != nil || !strings.HasPrefix(path, out+"/") && !isDir(out+"/runs") { // the last is an orphan, below
 			continue
 		}
-		record := util.ReadMap(filepath.Join(filepath.Dir(path), "state.json"))["project_folder"]
 		if util.Get(record, "not_looked") == stoppedBefore {
-			parts = append(parts, partOf(earlierAttempts([]string{filepath.Base(filepath.Dir(path)) + " in " + out}), spec.ProjectNote(record, false), spec.Now{}, nil, true, true))
+			parts = append(parts, partOf(id, spec.ProjectNote(record, false), spec.Now{}, nil, true, true))
 		}
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			done := spec.Now{Left: []string{one.Store}}
+			done, lie := spec.Now{Left: []string{one.Store}}, " Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."
+			if one.Away != "" {
+				done, lie = spec.Now{Lines: []string{one.Away}}, ""
+			}
 			if len(spec.ReportsLeft(one.Out))+len(spec.ApartOf(one.Out)) > 0 {
 				done.Left = nil // nobody may delete these; `ajx status` of that trial asks
 			}
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone."+lie,
 				done, nil, true, true))
 		}
 	}
@@ -862,6 +873,9 @@ func looksAgain(sp M, out string, log func(string)) {
 			delete(state, "place") // it is no copy that a person made
 		}
 		record := util.Map(state["project_folder"])
+		if (stored || of != spec.Resolve(out)) && spec.IsAnother(util.S(record["ino"]), util.S(util.Get(sp, "task", "fixture_dir"))) {
+			continue // that attempt began in another folder: what it lost is not lost here
+		}
 		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" ||
 			!stored && slices.Contains(spec.ReportsLeft(of), filepath.Base(dir)) {
 			continue // its worker may be at work, or a person is still to say whose reports these are

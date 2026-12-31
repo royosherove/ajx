@@ -1424,7 +1424,7 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(err.getvalue().count("ajx first keeps a copy of your folder"), 1)
         self.assertEqual((self.root / "state/ajx/kept").stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.stores(), [])   # nothing was lost
-        self.assertEqual(set(self.states()["a-r1"]["project_folder"]), {"since", "count", "files", "quiet", "until"})
+        self.assertEqual(set(self.states()["a-r1"]["project_folder"]), {"since", "ino", "count", "files", "quiet", "until"})
 
     def test_a_stop_leaves_no_half_copy(self):
         self.sh("echo a > p/a; echo b > p/b")

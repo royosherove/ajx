@@ -853,7 +853,7 @@ def way_back(path):
         for name in kept._alls(store):   # an ajx was killed before it looked again
             with suppress(OSError, ValueError, TypeError, IndexError):
                 project = os.fsdecode(base64.b64decode(kept.read_records(f"{store}/{name}/marks")[0][1]))
-                if path.startswith(f"{project}/") and os.path.lexists(f"{store}/{name}/f{path[len(project):]}"):
+                if path.startswith(f"{project}/") and os.path.lexists(f"{store}/{name}/f{path[len(project):]}") and not kept.in_another(f"{store}/{name}", project, "f"):
                     places.append(f"`{store}/{name}/f`")
     said = kept.not_back(sorted(folders, key=folders.get, reverse=True)).lines
     if not said and places:
