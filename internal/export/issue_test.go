@@ -1055,6 +1055,21 @@ All 23 words are in ASK-001-words.txt, in the same folder. Look there too before
 	}
 }
 
+// The same as the Python CLI's test: a key that no rule hid, not a MAC address, an IPv6 address or a time.
+func TestRowsOfHexThatAreLeftAreNamed(t *testing.T) {
+	row := strings.TrimSuffix(strings.Repeat("a4:b1:c2:", 5), ":")
+	text := "x\nOutput:\n<li>priv:</li>\n[32m    " + row + ":\n    " + row + ":\n    a4:b1:c2:<secret removed>\n    0c:0d\n" +
+		"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint=" + row + "\n| 0c:0d |\nok 10:00:01"
+	_, got, _ := strings.Cut(LeftLines(append(leftItems("Falcon2019!", nil), rowsLeft(text)...), "x.md"), "\n")
+	want := `  line 1: Falcon2019!
+In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:
+  lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...
+  lines 9 to 10: a4:b1:c2:a4:b1:c2:a4:b1...`
+	if got != want {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 func TestTheWholeListIsWrittenBesideATextWithManyWords(t *testing.T) {
 	tmp := t.TempDir()
 	runDir, dest := filepath.Join(tmp, "x-r1"), filepath.Join(tmp, "share")

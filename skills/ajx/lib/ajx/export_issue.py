@@ -61,7 +61,7 @@ _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   
 # What is hidden before the rules run: in quotes, in no quotes, in quotes that are escaped (then the rest of a line
 # may be the same text, and goes with it).
 _HIDDEN, _HIDDEN_BARE, _HIDDEN_ESCAPED = "\ue001", "\ue002", "\ue003"
-_ANY_HIDDEN, _OUR_SIGN = re.compile("[\ue001-\ue003]"), re.compile("[\ue001-\ue004]")
+_ANY_HIDDEN, _OUR_SIGN = re.compile("[\ue001-\ue003]"), re.compile("[\ue001-\ue005]")
 _GONE = "[\ue001\ue003][^ \\t\\n,;})\\]\\\\]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:\ue001[^ \\t\\n,;})\\]\\\\]*|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
@@ -729,7 +729,7 @@ def _mask_here_documents(text, found):
 
 
 # A private key that a tool prints as plain text (openssl pkey -text, certtool -k): a label, then rows of hex pairs.
-_KEY_GONE = "<private key removed>"
+_KEY_GONE, _KEY_VALUE = "<private key removed>", "\ue005"   # the second is in front of a row that was hidden: where it stands again it goes after all rules
 # This runs last, so that it can only hide more: a row can hold a marker already. Else it has 8 pairs or more: a MAC address and a time are shorter.
 _KEY_ROW = ("(?:(?:[0-9A-Fa-f]{2}:[ \\t]*)+" + _S + "|[0-9A-Fa-f]{2}(?::[ \\t]*[0-9A-Fa-f]{2}){7,}(?::[0-9A-Fa-f]?)?|" + _S + "(?::[0-9A-Fa-f]{2})+:?)")
 _KEY_LABEL = ("(?:" + _ci("priv") + "(?:" + _ci("ate") + ")?(?:[ _-]?(?:" + _ci("key") + "|" + _ci("exponent") + "))?|(?:" + _ci("prime") + "|" + _ci("exp") + "(?:" + _ci("onent") + ")?)[ _]?[0-9]{1,3}|"
@@ -743,7 +743,7 @@ _OTHER_LABEL, _DIGIT, _SEED = re.compile(":[^0-9A-Za-z]{0,20}$"), re.compile("[0
 _LINE_END, _SIGNS = re.compile("(\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)"), re.compile("[^0-9A-Za-z]*")   # a line end also written out, as in a JSON text
 
 
-def _hide_printed_keys(text):
+def _hide_printed_keys(text, found):
     """The text with one marker for the rows of hex below a private label, up to another label or the fourth line that is
     none. A row that follows another right away goes into its marker, with the private labels between them."""
     lines = _LINE_END.split(_KEY_IN_LINE.sub("\\1" + _KEY_GONE, text))
@@ -771,7 +771,9 @@ def _hide_printed_keys(text):
             if not _SIGNS.fullmatch(line) and not _SEED.fullmatch(line):
                 first, left = None, 0 if _OTHER_LABEL.search(line) else left - (_S not in line)   # a row can be hidden whole
         out += lines[i:i + 2]
-    return "".join(out)
+    left = "".join(out)
+    found += [_KEY_VALUE + row for row in issue_left.HEX_ROW.findall(text) if text.count(row) > left.count(row)]
+    return left
 
 
 def mask(text, counts=None, found=None, named=False, known=()):
@@ -835,7 +837,10 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = text.replace(issue_names.GROUPED, " ")
     found += issue_names.left_behind(text)
     keys = text.count(_KEY_GONE)
-    text = _hide_printed_keys(text)
+    text = _hide_printed_keys(text, found)
+    for value in known:
+        if value[0] == _KEY_VALUE:
+            text = text.replace(value[1:], _S)
     if counts is not None and text.count(_KEY_GONE) > keys:
         counts["private key"] = counts.get("private key", 0) + text.count(_KEY_GONE) - keys
     if counts is not None and text.count(_S) > before:
@@ -1032,6 +1037,9 @@ def _known(found):
     for value in found:
         if value[0] == issue_names.PLAIN:
             continue
+        if value[0] == _KEY_VALUE:
+            known.add(value)
+            continue
         for blank in (" ", ""):
             known.update(_written(value.replace(issue_names.GROUPED, blank)))
         try:
@@ -1142,7 +1150,7 @@ def ask_issue(run_dir, ask_id, *, home=None):
     masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
     text = "\n".join(w.parts)
     return text, {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
-                  "could_be_secret": issue_left.words_left(text, hidden), "warnings": warnings}
+                  "could_be_secret": issue_left.words_left(text, hidden) + issue_left.rows_left(text), "warnings": warnings}
 
 
 def _write_ask(w, ask_id, ask, name, run, state, events):
@@ -1218,7 +1226,7 @@ def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
     target = dest / f"{summary['ask_id']}-issue.md"
     left, words = summary["could_be_secret"], dest / issue_left.file_name(target.name)
     files = {target: text}
-    if len(left) > issue_left.MOST_TOLD or os.path.lexists(words):   # a list of an earlier export does not stay
+    if sum("key" not in item for item in left) > issue_left.MOST_TOLD or os.path.lexists(words):   # a list of an earlier export does not stay
         files[words] = issue_left.whole(left, target.name)
     for file in files:
         if os.path.lexists(file) and not force:
