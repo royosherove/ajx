@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        share: [1, 2]  # one machine each; when they get slow, add a 3: the tests are dealt out anew
+        share: [1, 2]  # one machine each; when they get slow, add a 3. Each number once, from 1 up: the total counts them
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -123,7 +123,7 @@ jobs:
         run: python3 -I .github/scripts/test_run_parity.py
       - name: Parity with the Python CLI
         # Four parts side by side on each machine, for its four cores. On a slow one the
-        # longest part needs about 31 minutes (reckoned 2026-12-31 from a run on one machine),
+        # longest part needs about 33 minutes (reckoned 2026-12-31 from a run on one machine),
         # and go test's limit for each is 60. That is under the job's 75: a hang prints its stack.
         env:
           SHARE: ${{ matrix.share }}/${{ strategy.job-total }}
