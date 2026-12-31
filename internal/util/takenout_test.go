@@ -82,7 +82,7 @@ func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 		dir := t.TempDir()
 		raw, again, done := filepath.Join(dir, "execute.raw.jsonl"), filepath.Join(dir, "go"), make(chan error, 1)
 		go func() {
-			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", shows("t1", "q7blueotter") + shows("t2", "x") + shows("t3", "q7blu") + "while [ ! -e '" + again +
+			_, err := RunStreaming(context.Background(), []string{"/bin/sh", "-c", shows("t1", "q7blueotter") + shows("t2", "x") + strings.Replace(shows("t2", ""), `"content"`, `"status":"completed","content"`, 1) + shows("t3", "q7blu") + "while [ ! -e '" + again +
 				"' ]; do sleep 0.05; done; " + shows("t3", "eotter") + shows("t1", "again q7blueotter") + shows("t4", "y")}, dir, raw, filepath.Join(dir, "err"), 30*time.Second, StreamOpts{Pieces: true})
 			done <- err
 		}()
@@ -122,5 +122,41 @@ func TestACutWhileTheAgentWorksIsNotWrittenAgain(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%q: %s, want %s", tc.now, got, tc.want)
 		}
+	}
+}
+
+// An editor that was opened in the middle of a word and saves later: what it saves has the half of a text that was over long ago.
+func TestAnEditorThatWasOpenedInTheMiddleOfAWordSavesLater(t *testing.T) {
+	raw := filepath.Join(t.TempDir(), "execute.raw.jsonl")
+	n := newStreamNote(raw, true)
+	texts := []string{}
+	write := func(records ...string) {
+		for _, text := range records {
+			line := `{"data":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"` + text + `"}}}}`
+			if text == "tool" {
+				line = `{"type":"tool_use"}`
+			}
+			texts = append(texts, Compact(M{"at": Now(), "line": line}))
+			n.said.add([]byte(texts[len(texts)-1]))
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	write("first q7blueotter", "tool", "Again: q7blu")
+	opened, _ := os.ReadFile(StreamNote(raw))
+	write("eotter.", "tool")
+	if err := os.WriteFile(StreamNote(raw), []byte(strings.ReplaceAll(string(opened), "q7blueotter", "taken out by the owner")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write("go on", "tool", "done")
+	n.said.add(textOver)
+	said, got := SaidNow(raw, M{"execute": M{"output_note": true}}), ""
+	for _, record := range texts {
+		row, _ := DecodeJSON([]byte(record))
+		ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
+		said(Get(row, "at"), MapOr(ev))
+		got += "|" + S(Get(ev, "data", "update", "content", "text"))
+	}
+	if want := "|first taken out by the owner|||||go on||done"; got != want {
+		t.Errorf("%s, want %s", got, want)
 	}
 }

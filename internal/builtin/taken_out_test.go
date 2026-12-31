@@ -151,7 +151,7 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 				return strings.ReplaceAll(text, "q7blueotter", "q7b"+strings.Repeat("\x00", 40)+"lueotter")
 			},
 				only("other", "done", "fine"), note},
-			{"changed after a kill: the last text never ended", func(text string) string { return strings.Replace(text, "\n[ajx: end]\n", "", 1) }, append(only(agent.whole...)[:len(agent.whole)-1], ""), note},
+			{"changed after a kill: the last text never ended", func(text string) string { return strings.TrimSuffix(text, "\n[ajx: end]\n") }, append(only(agent.whole...)[:len(agent.whole)-1], ""), note},
 			{"errors", nil, agent.whole, "execute.stderr.txt"},
 		} {
 			t.Run(agent.name+" "+tc.name, func(t *testing.T) {

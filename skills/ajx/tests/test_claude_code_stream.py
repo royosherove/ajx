@@ -17,7 +17,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import plugins  # noqa: E402
+from ajx import plugins, util  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin import claude_code  # noqa: E402
 from ajx.taken_out import output_changed, stream_changed  # noqa: E402
@@ -290,7 +290,7 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     (lambda note: note.replace(b"[ajx: ", b"["), gone, "runner.printed.execute.json"),
                     (lambda note: b"", gone, "runner.printed.execute.json"),
                     (lambda note: note.replace(b"q7blueotter", b"q7b" + b"\0" * 40 + b"lueotter"), ["" if "q7blue" in text else text for text in as_was], "runner.printed.execute.json"),
-                    (lambda note: note.replace(b"\n[ajx: end]\n", b""), [*as_was[:-1], ""], "runner.printed.execute.json"),   # changed after a kill: no text ended there
+                    (lambda note: note.removesuffix(b"\n[ajx: end]\n"), [*as_was[:-1], ""], "runner.printed.execute.json"),   # changed after a kill: no text ended there
                     ("stderr", as_was, "execute.stderr.txt")):
                 with self.subTest(name=name, want=want), tempfile.TemporaryDirectory() as tmp:
                     ctx = _ctx(tmp, {"execute": {"session_id": "s", "output_note": True}})
@@ -309,13 +309,13 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     self.assertEqual((tel["final_text"], output_changed(ctx["run_dir"], ctx["state"])), (want[-1] or want[0], file))
 
     def test_a_cut_while_the_agent_works_is_not_written_again(self):
-        def shows(tool, text):
-            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}]}}})
+        def shows(tool, text, **more):
+            return json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}], **more}}})
         calls = "; ".join("echo '" + json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": f"t{n}", "title": "x"}}}) + "'" for n in (1, 2, 3, 4))
         for new in (b"gone", b"q7brownbear", b"taken out by the owner of it", None):   # shorter, as long, longer, emptied
             with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 raw, go = Path(tmp) / "execute.raw.jsonl", Path(tmp) / "go"
-                script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x')}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y')}'"
+                script = f"{calls}; echo '{shows('t1', 'q7blueotter')}'; echo '{shows('t2', 'x', status="completed")}'; echo '{shows('t3', 'q7blu')}'; while [ ! -e {go} ]; do sleep 0.05; done; echo '{shows('t3', 'eotter')}'; echo '{shows('t1', 'again q7blueotter')}'; echo '{shows('t4', 'y')}'"
                 worker = threading.Thread(target=run_streaming, args=(["/bin/sh", "-c", script], tmp, raw, Path(tmp) / "err", 30), kwargs={"pieces": True})
                 worker.start()
                 while b"t3" not in (raw.read_bytes() if raw.exists() else b""):
@@ -329,6 +329,42 @@ class MultiResultNormalizeTest(unittest.TestCase):
                 worker.join(30)
                 tel = plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")
                 self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in tel["events"]}, {"t1": "", "t2": "x" if new else "", "t3": "", "t4": "y"})
+
+    def test_an_editor_that_was_opened_in_the_middle_of_a_word_saves_later(self):
+        """What it saves has the half of a text that was over long ago. And a change just between ajx's own looks at the file is seen."""
+        def said(text):
+            return json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}}})}).encode() + b"\n"
+        tool = json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t", "title": "x"}}})}).encode() + b"\n"
+        for between in (False, True):
+            with self.subTest(between=between), tempfile.TemporaryDirectory() as tmp:
+                raw = Path(tmp) / "execute.raw.jsonl"
+                output = util._Recording(raw, pieces=True)
+                for record in (said("first q7blueotter"), tool, said("Again: q7blu")):
+                    output.write(record)
+                    time.sleep(0.02)
+                opened = stream_note(raw).read_bytes().replace(b"q7blueotter", b"taken out by the owner")
+                if between:
+                    write = os.pwrite
+
+                    def saved(fd, data, at):
+                        done = write(fd, data, at)
+                        if b"eotter" in data:
+                            stream_note(raw).write_bytes(opened)
+                        return done
+                    with mock.patch.object(util.os, "pwrite", saved):
+                        output.write(said("eotter."))
+                else:
+                    for record in (said("eotter."), tool):
+                        output.write(record)
+                    time.sleep(0.02)
+                    stream_note(raw).write_bytes(opened)
+                for record in (said("go on"), tool, said("done")):
+                    output.write(record)
+                    time.sleep(0.02)
+                output.close()
+                texts = [ev["text"] for ev in plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")["events"] if ev["kind"] == "text"]
+                self.assertNotIn("q7b", "".join(texts))
+                self.assertEqual((texts[0], texts[-1]), ("first taken out by the owner", "done"))
 
     def test_words_that_come_all_at_once_are_joined_too(self):
         with tempfile.TemporaryDirectory() as tmp:

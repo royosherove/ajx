@@ -675,7 +675,7 @@ class _StreamNote:
 
     def __init__(self, path, line=0, first=None):
         self.path, self.line, self.size, self.sum, self.file = str(path), line, 0, hashlib.sha256(), first and first.file
-        self.last = first.last if first else [None, 0]   # how ajx left it, and how often somebody else wrote into it. Not seen: as long as before, in the same tick of the clock
+        self.last = first.last if first else [0, 0, 0]   # its size and time as ajx left it, and how often it was another one. Not seen: as long as before, in the same tick of the clock
         if not line:
             with suppress(OSError):
                 self.file = stream_note(path).open("w+b", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
@@ -692,47 +692,56 @@ class _StreamNote:
                 self.write_at(line, self.line * len(line))
 
     def write_at(self, data, at):
-        def left():
-            return (it := os.fstat(self.file.fileno())).st_size, it.st_mtime_ns
         with _NOTE_LOCK:
-            self.last[1] += self.last[0] not in (None, left())
+            was, done = os.fstat(self.file.fileno()), 0
             try:
-                return os.pwrite(self.file.fileno(), data, at)
+                done = os.pwrite(self.file.fileno(), data, at)
             finally:
-                self.last[0] = left()
+                now = os.fstat(self.file.fileno())
+                changed = [was.st_size, was.st_mtime_ns] != self.last[:2] or now.st_size != max(was.st_size, at + done)
+                self.last[:] = now.st_size, now.st_mtime_ns, self.last[2] + changed
+            return done
 
 
 class _SaidWords:
     """Writes the words, each before its piece is in the raw file."""
 
     def __init__(self, note):
-        self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, 0, b"", "", {}   # waits: for a full disk. of: whose text grows at the end
+        self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, note.last[2], b"", "", {}   # waits: for a full disk. of: whose text grows at the end
 
-    def look(self, end=b""):
-        self.note.add(b"")
-        if self.note.last[1] != self.edits:   # a text that goes on can end what a person took out: it is dropped up to its next mark
-            self.edits, self.at, self.shown = self.note.last[1], max(self.note.last[0][0], _WORDS_AT), dict.fromkeys(self.shown, (0, -1))
-            self.note.sum.update(b"cut")   # no digest fits any more
-            self.waits += b"\0" if self.of else b""
-        self.waits += end
+    def over(self, of="other"):
+        """The text at the end is over, when `of` is another one. Only a text with its end counts in the report."""
+        if of and of != self.of:
+            self.waits += b"\n[ajx: end]\n" if self.of and self.shown.get(self.of, (0, 0))[1] >= 0 else b""
+            self.of = ""
+            self.shown.pop("said", None)   # each text of its own
+
+    def look(self):
+        with suppress(OSError, ValueError):
+            self.note.write_at(b"", 0)
+        if self.note.last[2] != self.edits:   # a text that is not over can end what a person took out: it gets no end, and no more of it is kept
+            self.edits, self.at = self.note.last[2], max(self.note.last[0], _WORDS_AT)
+            self.waits += "".join(f"\n[ajx: {of}]\n" for of in self.shown).encode("utf-8", "surrogatepass")
+            self.shown = dict.fromkeys(self.shown, (0, -1))
 
     def add(self, records):
         for record in records.splitlines():
             self.look()
             with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
                 row = json.loads(record)
-                of, parts = pieces(json.loads(row["line"]))
-                if of and of != self.of:
-                    self.of = ""
-                    self.shown.pop("said", None)   # each text of its own
-                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str)):
+                of, parts = pieces(ev := json.loads(row["line"]))
+                self.over(of)
+                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str) and self.shown.get(of, (0, 0))[1] >= 0):
                     if not self.of:   # another tool can come between: then a text begins again, as it stands there now
                         self.of, (start, end) = of, self.shown.get(of, (0, 0))
                         self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
-                        self.shown[of] = self.at + len(self.waits), min(end, 0)
-                        self.waits += os.pread(self.note.file.fileno(), max(0, min(end - start, 6000)), max(start, end - 6000))   # the report has 1500 signs of it
-                    self.waits += b"\0" if self.shown[of][1] < 0 else text.encode("utf-8", "surrogatepass")
-                    self.shown[of] = self.shown[of][0], -1 if self.shown[of][1] < 0 else self.at + len(self.waits)
+                        self.shown[of] = self.at + len(self.waits), 0
+                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000))   # the report has 1500 signs of it
+                    self.waits += text.encode("utf-8", "surrogatepass")
+                    self.shown[of] = self.shown[of][0], self.at + len(self.waits)
+                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed"):
+                    self.over()
+                    self.shown.pop(of, None)
             self.flush()   # each: the next one can need what stands there
 
     def flush(self):
@@ -837,7 +846,8 @@ class _Recording:
         if not self.lines:
             self.error = None
         if self.said:
-            self.said.look(b"\n[ajx: end]\n")
+            self.said.look()
+            self.said.over()
             self.said.flush()
         self.note.add(b"")   # a full disk can have refused this line
         try:

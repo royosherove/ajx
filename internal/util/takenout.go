@@ -18,6 +18,7 @@ import (
 var stamped = regexp.MustCompile(`(?m)^\{"at": ?"([^"]+)"`)
 var saidMark = regexp.MustCompile(`\n?(?m:^\[ajx: (.*)\]$)\n?`)
 var noteLock sync.Mutex // the errors have a line in it too
+var textOver = []byte(`{"line": "{\"type\": \"tool_use\"}"}`)
 
 // Streams has of each such file that this process printed the digest of what it wrote, also when the note is gone with its folder.
 var Streams sync.Map // path -> string
@@ -36,23 +37,22 @@ type streamNote struct {
 	line, size int64
 	sum        hash.Hash
 	file       *os.File
-	last       *noteState
+	last       *[3]int64 // the size and the time of the note as ajx left it, and how often it was another one
 	said       *saidWords
 }
 
-type noteState struct { // how ajx left the note. Its size and time tell when somebody else wrote into it, but not a text as long as before in the same tick of the clock.
-	os.FileInfo
-	edits int64
-}
-
-func (n *streamNote) writeAt(data []byte, at int64) (int, noteState) {
+// writeAt also counts how often somebody else wrote into the note: by its size and time, so not a text as long as before in the same tick of the clock.
+func (n *streamNote) writeAt(data []byte, at int64) (done int, last [3]int64) {
 	noteLock.Lock()
 	defer noteLock.Unlock()
-	if is, err := n.file.Stat(); err == nil && n.last.FileInfo != nil && (is.Size() != n.last.Size() || !is.ModTime().Equal(n.last.ModTime())) {
-		n.last.edits++
+	if is, err := n.file.Stat(); err == nil {
+		done, _ = n.file.WriteAt(data, at)
+		now, _ := n.file.Stat()
+		if is.Size() != n.last[0] || is.ModTime().UnixNano() != n.last[1] || now.Size() != max(is.Size(), at+int64(done)) {
+			n.last[2]++
+		}
+		n.last[0], n.last[1] = now.Size(), now.ModTime().UnixNano()
 	}
-	done, _ := n.file.WriteAt(data, at)
-	n.last.FileInfo, _ = n.file.Stat()
 	return done, *n.last
 }
 
@@ -61,30 +61,29 @@ func newStreamNote(path string, pieces bool) (n streamNote) {
 	if name := filepath.Base(path); name == "execute.raw.jsonl" || name == "narrate.raw.jsonl" { // the worker's own words
 		file, _ := os.Create(StreamNote(path))
 		Wrote(StreamNote(path), true)
-		n = newNoteLine(path, 0, file, &noteState{})
+		n = newNoteLine(path, 0, file, &[3]int64{})
 		newNoteLine("", 1, file, n.last)
 		if words := newNoteLine("", 2, file, n.last); pieces && file != nil {
-			n.said = &saidWords{note: words, at: 3 * noteLineSize, shown: map[string][2]int64{}}
+			n.said = &saidWords{note: words, at: 3 * noteLineSize, edits: n.last[2], shown: map[string][2]int64{}}
 		}
 	}
 	return n
 }
 
-func newNoteLine(path string, line int64, file *os.File, last *noteState) streamNote {
+func newNoteLine(path string, line int64, file *os.File, last *[3]int64) streamNote {
 	n := streamNote{path: path, line: line, sum: sha256.New(), file: file, last: last}
 	n.add(nil)
 	return n
 }
 
-func (n *streamNote) add(data []byte) (last noteState) {
+func (n *streamNote) add(data []byte) {
 	if n.file != nil {
 		n.size += int64(len(data))
 		n.sum.Write(data)
 		sum := fmt.Sprintf("%x", n.sum.Sum(nil))
-		Streams.Store(n.path, sum)                                                        // only the first line has a path
-		_, last = n.writeAt(fmt.Appendf(nil, noteLine, n.size, sum), n.line*noteLineSize) // it can be behind on a full disk, never before
+		Streams.Store(n.path, sum)                                                     // only the first line has a path
+		_, _ = n.writeAt(fmt.Appendf(nil, noteLine, n.size, sum), n.line*noteLineSize) // it can be behind on a full disk, never before
 	}
-	return last
 }
 
 type saidWords struct { // it writes the words, each before its piece is in the raw file
@@ -92,7 +91,7 @@ type saidWords struct { // it writes the words, each before its piece is in the 
 	at, edits int64               // where the next one goes
 	waits     []byte              // for a full disk
 	of        string              // whose text grows at the end
-	shown     map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now. {.., -1}: the words were changed before its end
+	shown     map[string][2]int64 // where a tool's text is: another one can come between, then it begins again, as it stands there now. {0, -1}: a person changed the words before it was over
 }
 
 func (w *saidWords) add(record []byte) {
@@ -102,39 +101,37 @@ func (w *saidWords) add(record []byte) {
 	row, _ := DecodeJSON(record)
 	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 	of, key, parts := piecesIn(MapOr(ev))
-	if last := w.note.add(nil); last.edits != w.edits { // a text that goes on can end what a person took out: it is dropped up to its next mark
-		w.edits, w.at = last.edits, max(last.Size(), 3*noteLineSize)
-		w.note.sum.Write([]byte("cut")) // no digest fits any more
-		for of := range w.shown {
-			w.shown[of] = [2]int64{0, -1}
+	if _, last := w.note.writeAt(nil, 0); last[2] != w.edits { // a text that is not over can end what a person took out: it gets no end, and no more of it is kept
+		w.edits, w.at = last[2], max(last[0], 3*noteLineSize)
+		for text := range w.shown {
+			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
+			w.shown[text] = [2]int64{0, -1}
 		}
-		if w.of != "" {
-			w.waits = append(w.waits, 0)
-		}
-	}
-	if record == nil {
-		w.waits = append(w.waits, "\n[ajx: end]\n"...)
 	}
 	if of != "" && of != w.of {
+		if w.of != "" && w.shown[w.of][1] >= 0 {
+			w.waits = append(w.waits, "\n[ajx: end]\n"...)
+		}
 		w.of = ""
 		delete(w.shown, "said") // each text of its own
 	}
 	for _, part := range parts {
-		text := S(part[key])
-		if text != "" && w.of == "" {
-			w.of = of
-			far := make([]byte, max(0, min(w.shown[of][1]-w.shown[of][0], 6000))) // the report has 1500 signs of it
-			_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
-			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
-			w.shown[of] = [2]int64{w.end(), min(0, w.shown[of][1])}
-			w.waits = append(w.waits, far...)
+		if text := S(part[key]); text != "" && w.shown[of][1] >= 0 {
+			if w.of == "" {
+				w.of = of
+				far := make([]byte, min(w.shown[of][1]-w.shown[of][0], 6000)) // the report has 1500 signs of it
+				_, _ = w.note.file.ReadAt(far, w.shown[of][1]-int64(len(far)))
+				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", cmp.Or(strings.TrimPrefix(of, "said"), S(Get(row, "at"))))
+				w.shown[of] = [2]int64{w.end()}
+				w.waits = append(w.waits, far...)
+			}
+			w.waits = append(w.waits, text...)
+			w.shown[of] = [2]int64{w.shown[of][0], w.end()}
 		}
-		if w.shown[of][1] < 0 {
-			w.waits = append(w.waits, 0)
-			continue
-		}
-		w.waits = append(w.waits, text...)
-		w.shown[of] = [2]int64{w.shown[of][0], w.end()}
+	}
+	if status := Get(ev, "data", "update", "status"); status == "completed" || status == "failed" {
+		w.add(textOver)
+		delete(w.shown, of)
 	}
 	w.flush()
 }
@@ -176,11 +173,12 @@ func SaidNow(path string, state M) func(at any, ev M) {
 		return func(any, M) {}
 	}
 	now, texts := map[string]string{}, saidMark.Split(words, -1)
-	for i, mark := range saidMark.FindAllStringSubmatch(words, -1) {
+	marks := saidMark.FindAllStringSubmatch(words, -1)
+	for i, mark := range marks {
 		if strings.HasPrefix(mark[1], "shown") {
 			now[mark[1]] = ""
 		}
-		if i+2 < len(texts) && !strings.Contains(texts[i+1], "\x00") { // else a kill or a cut came before its end
+		if i+1 < len(marks) && marks[i+1][1] == "end" && !strings.Contains(texts[i+1], "\x00") { // else a kill or a cut came before it was over
 			now[mark[1]] += texts[i+1]
 		}
 	}
