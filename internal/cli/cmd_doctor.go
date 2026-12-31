@@ -347,7 +347,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			word, stops := "WARNING", f.Early || f.Stops && len(util.List(sp["setup"])) == 0
 			if stops { // no attempt of this trial would start its worker
 				word, ok = "FAILED", false
-			} else if f.Cured {
+			} else if f.Cured || f.Calm {
 				word = "NOTE"
 			}
 			r.line("    %s %s", word, f.Text)

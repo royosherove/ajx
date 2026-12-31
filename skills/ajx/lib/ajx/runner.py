@@ -6342,11 +6342,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             with util.say_when_slow():
-                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) + cargo_folder.warnings(spec, starts) if starts else [])
+                said, calm = waysback.starting_file_words(spec) if starts else ([], [])
+                warnings = specmod.runner_warnings(spec, starts) + (said + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) + cargo_folder.warnings(spec, starts) if starts else [])
                 warnings += prepared_inside(spec, plan) if not dry_run else []
             for warning in warnings:
                 log(f"WARNING {warning}")
-            for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) + specmod.file_check_notes(spec) if starts else []) if not dry_run else ():
+            for note in calm + specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) + specmod.file_check_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"] or part.get("owed"):   # the worker gets the folder, and what still runs, as it is now

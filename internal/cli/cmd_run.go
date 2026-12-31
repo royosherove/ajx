@@ -245,13 +245,14 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 			if err != nil {
 				return 2, err
 			}
-			for _, w := range trialWarnings(sp, plan) {
+			said, calm := trialWarnings(sp, plan)
+			for _, w := range said {
 				warnings = append(warnings, util.M{"cell": nil, "text": w})
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
-			for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
+			for _, n := range slices.Concat(calm, spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
 				notes = append(notes, n)
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "NOTE %s\n", n)
