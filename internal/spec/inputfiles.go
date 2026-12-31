@@ -1902,7 +1902,9 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 		}
 		leads = func(text, dir string, here bool) bool {
 			text = plain.Replace(bare.Replace(aRemark.ReplaceAllString(text, "")))
-			text = written.ReplaceAllString(gitTop.ReplaceAllString(text, " .. "), "$1")
+			if text = written.ReplaceAllString(text, "$1"); here || toItsFolder.MatchString(text) { // else it is the workspace's
+				text = gitTop.ReplaceAllString(text, " .. ")
+			}
 			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
 				if at := filepath.Join(base, named[1]); outside(at) || reads(at, false) {
 					return true
@@ -1990,6 +1992,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
 	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
+	toItsFolder   = regexp.MustCompile(`\s-C\s|\b(?:cd|chdir)\b[^\n;&|]{0,20}(?:dirname|AJX_TRIAL_DIR|\$\{?0)`)
 	gitTop        = regexp.MustCompile(`--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
 	aboveTrial    = regexp.MustCompile(`dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent`)
@@ -1997,9 +2000,9 @@ var (
 	intoTrial     = regexp.MustCompile(`(?:\bcd|\bpushd|\s-C|\s--directory|\s--chdir)[\s=]+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)`)
 	aWord         = regexp.MustCompile(`[\w.@%+-][\w.@%+/-]*`)
 	knowsPlace    = regexp.MustCompile(`AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require|require_relative)[\s(]+\.{1,2}/`)
-	aStepUp       = regexp.MustCompile(`\bdirname(?:\(|[ \t]+[$\w/-])|\.parent\b|%/\*`)
+	aStepUp       = regexp.MustCompile(`\bdirname(?:[^\w\s,}]|\s+[^\s,}]|\s*$)|\.parent\b|%/\*`)
 	itself        = regexp.MustCompile(`\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta`)
-	toItself      = regexp.MustCompile(`\bdirname[^\w\n;&|]{1,4}(?:\w+[^\w\n;&|]+){0,5}?(?:\$\{?0|\$\{?BASH_SOURCE|__file__|__FILE__|import\.meta)|(?:__file__)[^\n;]{0,40}\.parents?\b|\$\{0%`) // the first step up leads to its own folder
+	toItself      = regexp.MustCompile(`\bdirname[^\w\n;&|]{1,4}(?:\w+[^\w\n;&|]+){0,5}?(?:\$\{?0|\$\{?BASH_SOURCE|__file__|__FILE__|import\.meta)|(?:__file__)[^\n;]{0,40}\.parents?\b|\$\{(?:0|BASH_SOURCE[^}%]{0,5})%`) // the first step up leads to its own folder
 	parentsOf     = regexp.MustCompile(`\.parents\[(\d)\]`)
 	aFolder       = regexp.MustCompile(`\b(?:cd|pushd)[ \t]+[^\s;&|)]+|\)`)
 	goesUp        = regexp.MustCompile(`(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])`)
