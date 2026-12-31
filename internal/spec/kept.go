@@ -1912,7 +1912,7 @@ func IsAnother(ino, project string) bool {
 
 // byHand never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since.
 func byHand(copies, project, top string) string {
-	if !isDir(copies + "/" + top) {
+	if inner, _ := os.ReadDir(copies + "/" + top); len(inner) == 0 {
 		return "What ajx kept lies in `" + copies + "`."
 	}
 	beside := filepath.Dir(project)
@@ -1920,8 +1920,8 @@ func byHand(copies, project, top string) string {
 		beside = filepath.Dir(beside)
 	}
 	from, to := util.ShellQuote(copies+"/"+top+"/."), util.ShellQuote(filepath.Join(beside, filepath.Base(project)+"-"+filepath.Base(copies)))
-	return fmt.Sprintf("The copies lie in `%s/%s`. This copies them into a new folder: `mkdir %s && cp -a %s %s`. Look there for what you miss, and bring it over yourself. Never mix the files of a database or a repository from two times.",
-		copies, top, to, from, to)
+	return fmt.Sprintf("What ajx kept lies in `%s`. This copies the files of the project out of it into a new folder: `mkdir %s && cp -a %s %s`. Look there for what you miss, and bring it over yourself. Never mix the files of a database or a repository from two times.",
+		copies, to, from, to)
 }
 
 // projectIn is the project, and the folder in these copies that stands for the project itself.
@@ -1959,7 +1959,7 @@ func PutBack(folder string) (said string, err error) {
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
 	places := slices.DeleteFunc(util.SortedKeys(units), func(place string) bool { return !units[place].comesBack(place, made) })
-	ino, there, all := inoOf(real), isDir(project), []string{real}
+	ino, all := inoOf(real), []string{real}
 	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)
@@ -1968,15 +1968,17 @@ func PutBack(folder string) (said string, err error) {
 	if ino == "" && len(places) > 0 {
 		fmt.Fprintf(os.Stderr, "NOTE ajx has no note of which folder these copies came from (an older ajx made none), so it cannot tell whether `%s` is still the folder that they came from. It writes there.\n", project)
 	}
+	if first := slices.IndexFunc(places, func(place string) bool { return units[place].root == project }); !isDir(project) && first >= 0 && units[places[first]].foldersTo(project) == nil {
+		_, is := util.FileID(project) // before anything is in it: a put-back that is stopped can go on
+		for _, folder := range all {
+			if ino != "" && inoOf(folder) == ino {
+				_ = util.WriteJSON(folder+"/"+folderFile, M{"ino": is})
+			}
+		}
+	}
 	for _, place := range places {
 		if err := units[place].putBack(place); err == nil {
 			back = append(back, ProjectName(place))
-			for _, folder := range all {
-				if _, is := util.FileID(project); !there && is != "" && ino != "" && inoOf(folder) == ino { // it was made again
-					_ = util.WriteJSON(folder+"/"+folderFile, M{"ino": is})
-				}
-			}
-			there = there || isDir(project)
 		} else if lexistsThere(place) {
 			failed = append(failed, ProjectName(place)+" (something came there meanwhile)")
 		} else {

@@ -1676,13 +1676,13 @@ def in_another(copies, project, top):
 
 def _by_hand(copies, project, top):
     """Never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since."""
-    if not os.path.isdir(f"{copies}/{top}"):
+    if not os.path.isdir(f"{copies}/{top}") or not os.listdir(f"{copies}/{top}"):
         return f"What ajx kept lies in `{copies}`."
     beside = os.path.dirname(project)
     while not os.path.isdir(beside):
         beside = os.path.dirname(beside)
     source, to = shlex.quote(f"{copies}/{top}/."), shlex.quote(os.path.join(beside, f"{os.path.basename(project)}-{os.path.basename(copies)}"))
-    return (f"The copies lie in `{copies}/{top}`. This copies them into a new folder: `mkdir {to} && cp -a {source} {to}`. Look there for what you miss, and bring it over yourself. "
+    return (f"What ajx kept lies in `{copies}`. This copies the files of the project out of it into a new folder: `mkdir {to} && cp -a {source} {to}`. Look there for what you miss, and bring it over yourself. "
             "Never mix the files of a database or a repository from two times.")
 
 
@@ -1724,21 +1724,25 @@ def put_back(folder):
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)
-    places, ino, there = [place for place in sorted(units, key=os.fsencode) if units[place].comes_back(place, made)], _ino_of(real), os.path.isdir(of)
+    places, ino = [place for place in sorted(units, key=os.fsencode) if units[place].comes_back(place, made)], _ino_of(real)
     if not ino and places:
         print(f"NOTE ajx has no note of which folder these copies came from (an older ajx made none), so it cannot tell whether `{of}` is still the folder that they came from. It writes there.", file=sys.stderr, flush=True)
     all = [real]
     if of:   # what came back can have the damage of an earlier attempt
         all = list(of_project(of))
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
+    first = next((units[place] for place in places if units[place].root == of), None)
+    if first and not os.path.isdir(of):
+        with suppress(OSError):
+            first._folders_to(of)
+            is_now = ino_at(of)   # before anything is in it: a put-back that is stopped can go on
+            for one in all:
+                if ino and _ino_of(one) == ino:
+                    write_json(f"{one}/{FOLDER_FILE}", {"ino": is_now})
     for place in places:
         try:
             units[place].put_back(place)
             back.append(_plain(place))
-            for one in all if ino and not there and os.path.isdir(of) else ():   # it was made again
-                if _ino_of(one) == ino:
-                    write_json(f"{one}/{FOLDER_FILE}", {"ino": ino_at(of)})
-            there = there or os.path.isdir(of)
         except OSError as exc:
             failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
     failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
