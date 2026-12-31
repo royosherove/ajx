@@ -70,14 +70,14 @@ var (
 	oddSignRe    = regexp.MustCompile(`[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\z|^![a-z]{5,}\z`) // silver#river, letmein!
 	signFirstRe  = atStart(`[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\z`)                                          // '!letmein', 'letmein?'
 	// What can hang in front of a word and is no part of it: the n of \n, the p of -pV, the 0A of %0A, the 32m of [32mV.
-	hangsRe      = regexp.MustCompile(`[^A-Za-z0-9 \t\n](?:[A-Za-z]|[A-Za-z0-9]*[0-9][A-Za-z0-9]*)\z`)
-	newWordRe    = atStart(`[a-z][A-Z]`) // 'V' and then 'Error: refused', with no line end between
-	leftFenceRe  = regexp.MustCompile("^`{3,}")
-	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
-	nameLikeRe   = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
-	digitsRe     = regexp.MustCompile(`[0-9]+`)
-	packageRe    = whole(`[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?`)
-	boldSigns    = []string{"**", "~~"}
+	hangsRe     = regexp.MustCompile(`[^A-Za-z0-9 \t\n](?:[A-Za-z]|[A-Za-z0-9]*[0-9][A-Za-z0-9]*)\z`)
+	newWordRe   = atStart(`[a-z][A-Z]`) // 'V' and then 'Error: refused', with no line end between
+	leftFenceRe = regexp.MustCompile("^`{3,}")
+	alikeRe     = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
+	nameLikeRe  = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
+	digitsRe    = regexp.MustCompile(`[0-9]+`)
+	packageRe   = whole(`[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?`)
+	boldSigns   = []string{"**", "~~"}
 )
 
 // madeWord: how made a word looks: 0 for one that somebody wrote or that its
@@ -414,25 +414,101 @@ func leftItems(text string, hidden []string) []any {
 var hexRowRe = regexp.MustCompile(`[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}`) // 8 pairs or more: no MAC address, no time
 
 // rowGoesOnRe is a row that is half hidden, or the short last one.
-var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$`)
+var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$|^[^0-9A-Za-z]*<secret removed>[^0-9A-Za-z]*$`)
 
-// rowsLeft are the rows of hex pairs, as of a key that a tool printed: lines,
-// word (the first signs) and key. Rows below each other are one.
+// Eight bytes or more as programs print them. Pairs with a colon: 79:42, 79 :
+// 42, 0x79:0x42. With other signs, also in groups of 4 and 8: 79 42, 0x79, 0x42,
+// 7942 1f03. After a backslash, with the letters that need none: \x79B\x1f.
+var colonsRe, groupsRe, escapesRe, oneEscapeRe = func() (_, _, _, _ *regexp.Regexp) {
+	const pair, x, from, sep = `[0-9A-Fa-f]{2}`, `(?:0?[xX]|u00)?`, `(?:^|[^0-9A-Za-z])`, `[^0-9A-Za-z:\n-]{1,6}`
+	escape := `\\{1,8}(?:(?:x|u00)[0-9A-Fa-f]{2}|[0-3][0-7]{2})`
+	groups := x + pair + "(?:" + sep + x + pair + "){7,}(?:-" + pair + "(?:" + sep + pair + ")*)*"
+	for _, size := range []string{"4", "8"} {
+		groups += "|" + x + "[0-9A-Fa-f]{" + size + `}(?:[^0-9A-Za-z:.\n-]{1,6}` + x + "[0-9A-Fa-f]{" + size + "}){3,}"
+	}
+	return regexp.MustCompile(from + "(" + x + pair + `(?:[ \t"']{0,3}(?::|\\{1,8}u003[aA])[^0-9A-Za-z\n]{0,4}` + x + pair + "){7,})"),
+		regexp.MustCompile(from + "(" + groups + ")(?:[^0-9A-Za-z]|$)"),
+		regexp.MustCompile(escape + `(?:[^\n"\[]{0,8}?` + escape + "){4,}"), regexp.MustCompile(escape)
+}()
+
+// A row of a dump begins with its place: 00000010: 7942, 0000020 171 102,
+// 0010 - 79 42, 0x0010:  7942. od -c has a cell of four signs for each byte.
+// dumpRowRe is such a row, dumpedRe its bytes.
+var dumpRowRe, dumpedRe = func() (_, _ *regexp.Regexp) {
+	const place = `(?:^|[^0-9A-Za-z.,:_/-]|\\t)(?:(?:0[xX][0-9A-Fa-f]{3,15}|0[0-9A-Fa-f]{4,14})(?:[08]:?|[0-9A-Fa-f]:)|0[0-9A-Fa-f]{2,3}[08](?::| -))`
+	const cell, gap = `(?: {3}[^\n]| {2}[^ \n]{2}| [^ \n]{3})`, "[ \t|\u2502]+"
+	const some, between, word = `(?:0[xX])?[0-9A-Fa-f]{2,22}`, `[^0-9A-Za-z\n-]{1,4}`, `(?:0[xX])?[0-9A-Fa-f]{2,11}`
+	const pair = `[0-9A-Fa-f]{2}`
+	return regexp.MustCompile("(" + place + ")(?:" + gap + "(?:" + some + "(?:(?:" + between + some + ")+(?:[^0-9A-Za-z]|$)|[ ]{2}|[ ]*$)|" + markerRe.String() + ")|" + cell + "{2})"),
+		regexp.MustCompile(place + "(?:" + gap + "(" + word + "(?:" + between + word + ")*(?:-" + pair + "(?: " + pair + ")*)?)(?:[^0-9A-Za-z]|$)|(" + cell + "{8,}))")
+}()
+
+var (
+	hexLetterRe  = regexp.MustCompile(`[A-Fa-fxu]`) // a row of digits alone is a table of numbers
+	digitOfHexRe = regexp.MustCompile(`[0-9A-Fa-f]`)
+	onlyBytesRe  = regexp.MustCompile(`^[^0-9A-Za-z]*(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4}(?:[^0-9A-Za-z:.\n-]{1,6}(?:0?[xX]|u00)?(?:[0-9A-Fa-f]{2}){1,4})*[^0-9A-Za-z]*$`)
+)
+
+// byteRuns are the runs of eight bytes or more in a line, from left to right.
+func byteRuns(line string) [][]int {
+	var runs [][]int
+	for _, m := range colonsRe.FindAllStringSubmatchIndex(line, -1) {
+		runs = append(runs, m[2:4])
+	}
+	if runs == nil {
+		runs = hexRowRe.FindAllStringIndex(line, -1)
+	}
+	for _, m := range groupsRe.FindAllStringSubmatchIndex(line, -1) {
+		if hexLetterRe.MatchString(line[m[2]:m[3]]) {
+			runs = append(runs, m[2:4])
+		}
+	}
+	for _, m := range escapesRe.FindAllStringIndex(line, -1) {
+		if utf8.RuneCountInString(oneEscapeRe.ReplaceAllString(line[m[0]:m[1]], "x")) >= 8 {
+			runs = append(runs, m)
+		}
+	}
+	if len(runs) == 0 {
+		if m := dumpedRe.FindStringSubmatchIndex(line); m != nil && m[4] >= 0 {
+			runs = [][]int{m[4:6]}
+		} else if m != nil && len(digitOfHexRe.FindAllString(line[m[2]:m[3]], -1)) >= 16 {
+			runs = [][]int{m[2:4]}
+		}
+	}
+	slices.SortFunc(runs, slices.Compare)
+	var out [][]int
+	for _, run := range runs {
+		if n := len(out) - 1; n >= 0 && run[0] < out[n][1] { // \x79\x42 is both
+			out[n] = []int{out[n][0], max(out[n][1], run[1])}
+		} else {
+			out = append(out, run)
+		}
+	}
+	return out
+}
+
+// rowsLeft are the rows of bytes, as of a key or a dump that a tool printed:
+// lines, word (the first signs) and key. Rows below each other are one.
 func rowsLeft(text string) []any {
 	items := []any{}
-	last := -1
+	last, above := -1, []any{} // above: rows that are named only with one below them, as they hold digits alone
 	for i, line := range strings.Split(text, "\n") {
-		row := hexRowRe.FindString(line)
-		if row == "" && (last != i || !rowGoesOnRe.MatchString(line)) {
-			continue
+		runs := byteRuns(line)
+		below, dumped := last == i, !strings.Contains(line, secretMarker) && (dumpRowRe.MatchString(line) || onlyBytesRe.MatchString(line))
+		if len(runs) > 0 && !below {
+			word := []rune(line[runs[0][0]:runs[0][1]])
+			items = append(items, M{"lines": above, "word": strings.TrimSpace(string(word[:min(len(word), 23)])) + "...", "key": true})
 		}
-		if last != i {
-			items = append(items, M{"lines": []any{}, "word": row[:23] + "...", "key": true})
-		}
-		item := items[len(items)-1].(M)
-		item["lines"], last = append(util.List(item["lines"]), int64(i+1)), i+1
-		if row == "" && !strings.Contains(line, secretMarker) { // below the short one comes no other: 10:00:01 can end each line of a log
-			last = -1
+		if len(runs) > 0 || below && (dumped || rowGoesOnRe.MatchString(line)) {
+			item := items[len(items)-1].(M)
+			item["lines"], last, above = append(util.List(item["lines"]), int64(i+1)), i+1, []any{}
+			if len(runs) == 0 && !dumped && !strings.Contains(line, secretMarker) { // below the short one comes no other: 10:00:01 can end each line of a log
+				last = -1
+			}
+		} else if dumped {
+			above = append(above, int64(i+1))
+		} else {
+			above = []any{}
 		}
 	}
 	return items
@@ -488,7 +564,7 @@ func LeftLines(left []any, name string) string {
 		if len(left) > 0 {
 			lines = append(lines, LeftLines(left, name))
 		}
-		lines = append(lines, "In "+name+", each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:")
+		lines = append(lines, "In "+name+", each of these rows of bytes could be a key, a password or only a fingerprint. Take out what is a secret before you post, and the rows right above and below that belong to it:")
 		for _, item := range keys {
 			lines = append(lines, "  "+lineRange(item.(M))+item.(M)["word"].(string))
 		}

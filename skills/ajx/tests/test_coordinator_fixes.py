@@ -179,12 +179,27 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             code = cli().main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
+    def test_a_refused_line_is_named_without_its_value(self):
+        """The same as the Go CLI's TestARefusedLineIsNamedWithoutItsValue."""
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        good = path.read_text(encoding="utf-8")
+        for text, want in (("[env]\nDB_PASSWORD = tigermoon\n", "DB_PASSWORD: Invalid value (at line 2, column 15)"),
+                           ("[env]\n  A.b=[\"x\", tigermoon]\n", "A.b: Invalid value (at line 2, column 13)"),
+                           ("[env]\nA = \"\"\"\ntiger = moon\\qx", "Unescaped '\\' in a string (at line 3, column 15)")):
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(self._run_cli("status", str(path))[2], f"trial file error: {want}\n")
+        path.write_text("\n".join('auth = "sk-TIGERmoon"' if line.startswith("auth = ") else line for line in good.split("\n")), encoding="utf-8")
+        err = self._run_cli("status", str(path))[2]
+        self.assertIn("auth (not shown: it can be a key) is neither", err)
+        self.assertNotIn("TIGER", err)
+
     def test_a_trial_file_that_cannot_be_read_as_a_trial_is_a_trial_file_error_in_every_command(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)
         good = path.read_bytes()
         resolved = path.resolve()
         broken = {
             "syntax": (b"[trial\nid = 'x'\n", "Expected ']' at the end of a table declaration (at line 1, column 7)"),
+            "no quotes": (good + b"\n[env]\nDB_PASSWORD = tigermoon\n", None),
             "binary": (b"\xb2\x00\xff\xfe not text", f"trial file {resolved} is not valid UTF-8"),
             "utf-16": (good.decode().encode("utf-16"), f"trial file {resolved} is not valid UTF-8"),
             "mark, then a syntax error": (b"\xef\xbb\xbf[trial\n", None),

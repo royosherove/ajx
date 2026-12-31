@@ -67,6 +67,23 @@ func TestHeadlessDecodeErrorsRemainTypedConfigurationErrors(t *testing.T) {
 	}
 }
 
+// The same as the Python CLI's test: a refusal names the key and the line, not what was typed.
+func TestARefusedLineIsNamedWithoutItsValue(t *testing.T) {
+	for text, want := range map[string]string{
+		"[env]\nDB_PASSWORD = tigermoon\n":   "DB_PASSWORD: Expected a value; a text needs quotes (at line 2, column 15)",
+		"[env]\n  A.b=[\"x\", tigermoon]\n":  "A.b: Expected a value; a text needs quotes (at line 2, column 13)",
+		"[env]\nA = \"\"\"\ntiger = moon\\q": "Invalid escape in string '\\q' (at line 3, column 8)",
+	} {
+		if _, err := DecodeTOML(text); err == nil || err.Error() != want {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	_, err := Load(write(t, t.TempDir(), "[[cells]]\nid='b'\nharness='codex'\nauth='sk-TIGERmoon'\n"), LoadOpts{})
+	if err == nil || strings.Contains(err.Error(), "TIGER") || !strings.Contains(err.Error(), "cell b: auth (not shown: it can be a key) is neither") {
+		t.Error(err)
+	}
+}
+
 func TestHeadlessSchemaPreservesSupportedScalarCoercionsAndExtensions(t *testing.T) {
 	path := write(t, t.TempDir(), `
 [auth.test]

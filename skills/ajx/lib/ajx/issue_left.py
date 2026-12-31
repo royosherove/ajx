@@ -204,21 +204,56 @@ def words_left(text, hidden=()):
 
 
 HEX_ROW = re.compile("[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}")   # 8 pairs or more: no MAC address, no time
-_ROW_GOES_ON = re.compile("(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$")   # one that is half hidden, the short last one
+_ROW_GOES_ON = re.compile("(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$|^[^0-9A-Za-z]*<secret removed>[^0-9A-Za-z]*$")   # one that is half hidden, the short last one
+
+# Eight bytes or more as programs print them. Pairs with a colon: 79:42, 79 : 42, 0x79:0x42. With other signs, also in groups
+# of 4 and 8: 79 42, 0x79, 0x42, 7942 1f03. After a backslash, with the letters that need none: \x79B\x1f.
+_PAIR, _X, _FROM, _TO = "[0-9A-Fa-f]{2}", "(?:0?[xX]|u00)?", "(?:^|[^0-9A-Za-z])", "(?:[^0-9A-Za-z]|$)"
+_COLONS = re.compile(_FROM + "(" + _X + _PAIR + "(?:[ \t\"']{0,3}(?::|\\\\{1,8}u003[aA])[^0-9A-Za-z\n]{0,4}" + _X + _PAIR + "){7,})")
+_GROUPS = re.compile(_FROM + "(" + _X + _PAIR + "(?:[^0-9A-Za-z:\n-]{1,6}" + _X + _PAIR + "){7,}(?:-" + _PAIR + "(?:[^0-9A-Za-z:\n-]{1,6}" + _PAIR + ")*)*|"
+                     + "|".join(f"{_X}[0-9A-Fa-f]{{{size}}}(?:[^0-9A-Za-z:.\n-]{{1,6}}{_X}[0-9A-Fa-f]{{{size}}}){{3,}}" for size in (4, 8)) + ")" + _TO)
+_ESCAPE = "\\\\{1,8}(?:(?:x|u00)[0-9A-Fa-f]{2}|[0-3][0-7]{2})"
+_ESCAPES, _ONE_ESCAPE = re.compile("(" + _ESCAPE + "(?:[^\n\"\\[]{0,8}?" + _ESCAPE + "){4,})"), re.compile(_ESCAPE)
+_HEX_LETTER, _DIGIT_OF_HEX = re.compile("[A-Fa-fxu]"), re.compile("[0-9A-Fa-f]")   # a row of digits alone is a table of numbers
+# A row of a dump begins with its place: 00000010: 7942, 0000020 171 102, 0010 - 79 42, 0x0010:  7942. od -c has a cell of four signs for each byte.
+_PLACE = "(?:^|[^0-9A-Za-z.,:_/-]|\\\\t)(?:(?:0[xX][0-9A-Fa-f]{3,15}|0[0-9A-Fa-f]{4,14})(?:[08]:?|[0-9A-Fa-f]:)|0[0-9A-Fa-f]{2,3}[08](?::| -))"
+_CELL, _GAP = "(?: {3}[^\n]| {2}[^ \n]{2}| [^ \n]{3})", "[ \t|\u2502]+"
+_SOME, _BETWEEN = "(?:0[xX])?[0-9A-Fa-f]{2,22}", "[^0-9A-Za-z\n-]{1,4}"
+DUMP_ROW = re.compile("(" + _PLACE + ")(?:" + _GAP + "(?:" + _SOME + "(?:(?:" + _BETWEEN + _SOME + ")+(?:[^0-9A-Za-z]|$)|[ ]{2}|[ ]*$)|" + _MARKER.pattern + ")|" + _CELL + "{2})")
+_DUMPED = re.compile(_PLACE + "(?:" + _GAP + "(" + "(?:0[xX])?[0-9A-Fa-f]{2,11}(?:" + _BETWEEN + "(?:0[xX])?[0-9A-Fa-f]{2,11})*(?:-" + _PAIR + "(?: " + _PAIR + ")*)?)" + _TO + "|(" + _CELL + "{8,}))")
+_ONLY_BYTES = re.compile("[^0-9A-Za-z]*" + _X + "(?:" + _PAIR + "){1,4}(?:[^0-9A-Za-z:.\n-]{1,6}" + _X + "(?:" + _PAIR + "){1,4})*[^0-9A-Za-z]*")
+
+
+def byte_runs(line):
+    """[(start, end)] of the runs of eight bytes or more in a line."""
+    runs = [m.span(1) for m in _COLONS.finditer(line)] or [m.span() for m in HEX_ROW.finditer(line)]
+    runs += [m.span(1) for m in _GROUPS.finditer(line) if _HEX_LETTER.search(m.group(1))]
+    runs += [m.span() for m in _ESCAPES.finditer(line) if len(_ONE_ESCAPE.sub("x", m.group())) >= 8]
+    if not runs and (row := _DUMPED.search(line)) and (row.group(2) or len(_DIGIT_OF_HEX.findall(row.group(1))) >= 16):
+        runs = [row.span(2 if row.group(2) else 1)]
+    out = []
+    for start, end in sorted(runs):   # \x79\x42 is both
+        first, stop = out.pop() if out and start < out[-1][1] else (start, end)
+        out.append((first, max(stop, end)))
+    return out
 
 
 def rows_left(text):
-    """[{"lines": [N, ...], "word": the first signs, "key": True}]: the rows of hex pairs, as of a key that a tool printed.
-    Rows below each other are one."""
-    out, last = [], -1
+    """[{"lines": [N, ...], "word": the first signs, "key": True}]: the rows of bytes, as of a key or a dump that a tool
+    printed. Rows below each other are one."""
+    out, last, above = [], -1, []   # above: rows that are named only with one below them, as they hold digits alone
     for number, line in enumerate(text.split("\n"), 1):
-        row = HEX_ROW.search(line)
-        below = last == number - 1
-        if row and not below:
-            out.append({"lines": [], "word": row.group()[:23] + "...", "key": True})
-        if row or below and _ROW_GOES_ON.search(line):
+        runs = byte_runs(line)
+        below, dumped = last == number - 1, "<secret removed>" not in line and bool(DUMP_ROW.search(line) or _ONLY_BYTES.fullmatch(line))
+        if runs and not below:
+            start, end = runs[0]
+            out.append({"lines": above, "word": line[start:min(end, start + 23)].strip() + "...", "key": True})
+        if runs or below and (dumped or _ROW_GOES_ON.search(line)):
             out[-1]["lines"].append(number)
-            last = number if row or "<secret removed>" in line else 0   # below the short one comes no other: 10:00:01 can end each line of a log
+            last = number if runs or dumped or "<secret removed>" in line else 0   # below the short one comes no other: 10:00:01 can end each line of a log
+            above = []
+        else:
+            above = above + [number] if dumped else []
     return out
 
 
@@ -240,7 +275,7 @@ def told(left, name):
     """The list for the terminal."""
     keys, left = [item for item in left if "key" in item], [item for item in left if "key" not in item]
     if keys:
-        return "\n".join([*([told(left, name)] if left else []), f"In {name}, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:",
+        return "\n".join([*([told(left, name)] if left else []), f"In {name}, each of these rows of bytes could be a key, a password or only a fingerprint. Take out what is a secret before you post, and the rows right above and below that belong to it:",
                           *("  " + _ranges(item) + item["word"] for item in keys)])
     if not left:
         return f"AJX names no word in {name}. That proves nothing."
