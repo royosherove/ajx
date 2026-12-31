@@ -576,8 +576,12 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 					}
 					typed(t, other, away, "ajx put-back "+back[1])
 				} else {
+					real, err := filepath.EvalSymlinks(filepath.Clean(dir))
+					if err != nil {
+						t.Fatal(err)
+					}
 					by := regexp.MustCompile("`mkdir ([^ ]+) && cp -a ([^ ]+)/0/\\. ([^ `]+)`").FindStringSubmatch(said)
-					if by == nil || back != nil || !strings.Contains(said, "Another folder stands at `"+dir+"fixture`") || strings.Contains(said, "elete ") {
+					if by == nil || back != nil || !strings.Contains(said, "Another folder stands at `"+real+"/fixture`") || strings.Contains(said, "elete ") {
 						t.Fatal(said)
 					}
 					r := runCLI(t, other, dir, "put-back", by[2])
@@ -593,7 +597,7 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 						}
 						return
 					}
-					if out, err := exec.Command("sh", "-c", strings.Trim(by[0], "`")).CombinedOutput(); err != nil || filepath.Dir(by[1]) != filepath.Clean(dir) || exec.Command("sh", "-c", strings.Trim(by[0], "`")).Run() == nil {
+					if out, err := exec.Command("sh", "-c", strings.Trim(by[0], "`")).CombinedOutput(); err != nil || filepath.Dir(by[1]) != real || exec.Command("sh", "-c", strings.Trim(by[0], "`")).Run() == nil {
 						t.Fatal(string(out), err)
 					}
 					if err := os.Mkdir(beside+"/new", 0o755); err != nil {
