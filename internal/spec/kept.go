@@ -1901,7 +1901,7 @@ func inAnother(copies, project, top string) string {
 		return ""
 	}
 	return fmt.Sprintf("Another folder stands at `%s` now, not the one that these files came from, so ajx puts nothing into it. %s Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.",
-		project, byHand(copies, top))
+		project, byHand(copies, project, top))
 }
 
 // IsAnother: the folder at that path is not the one with this number.
@@ -1910,11 +1910,18 @@ func IsAnother(ino, project string) bool {
 	return ino != "" && is != "" && is != ino
 }
 
-func byHand(copies, top string) string {
+// byHand never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since.
+func byHand(copies, project, top string) string {
 	if !isDir(copies + "/" + top) {
 		return "What ajx kept lies in `" + copies + "`."
 	}
-	return "The copies lie in `" + copies + "/" + top + "`. This copies them by hand, and leaves each file that stands there already as it is: `cp -an " + util.ShellQuote(copies+"/"+top+"/.") + " <the folder of your project>`."
+	beside := filepath.Dir(project)
+	for !isDir(beside) {
+		beside = filepath.Dir(beside)
+	}
+	from, to := util.ShellQuote(copies+"/"+top+"/."), util.ShellQuote(filepath.Join(beside, filepath.Base(project)+"-"+filepath.Base(copies)))
+	return fmt.Sprintf("The copies lie in `%s/%s`. This copies them into a new folder: `mkdir %s && cp -a %s %s`. Look there for what you miss, and bring it over yourself. Never mix the files of a database or a repository from two times.",
+		copies, top, to, from, to)
 }
 
 // projectIn is the project, and the folder in these copies that stands for the project itself.
@@ -1946,19 +1953,30 @@ func PutBack(folder string) (said string, err error) {
 	project, ok := storedPath(head, 3)
 	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
 		_, top := projectIn(real)
-		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. %s", project, byHand(real, top))
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. %s", project, byHand(real, project, top))
 	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
 	places := slices.DeleteFunc(util.SortedKeys(units), func(place string) bool { return !units[place].comesBack(place, made) })
-	ino, there := inoOf(real), isDir(project)
+	ino, there, all := inoOf(real), isDir(project), []string{real}
+	if ok { // what came back can have the damage of an earlier attempt
+		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
+			all = append(all, real)
+		}
+	}
 	if ino == "" && len(places) > 0 {
-		fmt.Fprintf(os.Stderr, "NOTE an older ajx made these copies, so ajx cannot tell whether `%s` is still the folder that they came from. It writes there.\n", project)
+		fmt.Fprintf(os.Stderr, "NOTE ajx has no note of which folder these copies came from (an older ajx made none), so it cannot tell whether `%s` is still the folder that they came from. It writes there.\n", project)
 	}
 	for _, place := range places {
 		if err := units[place].putBack(place); err == nil {
 			back = append(back, ProjectName(place))
+			for _, folder := range all {
+				if _, is := util.FileID(project); !there && is != "" && ino != "" && inoOf(folder) == ino { // it was made again
+					_ = util.WriteJSON(folder+"/"+folderFile, M{"ino": is})
+				}
+			}
+			there = there || isDir(project)
 		} else if lexistsThere(place) {
 			failed = append(failed, ProjectName(place)+" (something came there meanwhile)")
 		} else {
@@ -1971,17 +1989,6 @@ func PutBack(folder string) (said string, err error) {
 	said = "Nothing to bring back: what can be is there."
 	if len(back)+len(failed) > 0 {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
-	}
-	all := []string{real}
-	if ok { // what came back can have the damage of an earlier attempt
-		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
-			all = append(all, real)
-		}
-		for _, folder := range all {
-			if _, is := util.FileID(project); !there && ino != "" && inoOf(folder) == ino { // it was made again
-				_ = util.WriteJSON(folder+"/"+folderFile, M{"ino": is})
-			}
-		}
 	}
 	now := NotBack(all, nil, nil)
 	unsure := " ajx cannot tell whether a copy is missing there, for it has no list of them."

@@ -576,26 +576,31 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 					}
 					typed(t, other, away, "ajx put-back "+back[1])
 				} else {
-					by := regexp.MustCompile("`cp -an ([^ ]+)/0/\\. <the folder of your project>`").FindStringSubmatch(said)
+					by := regexp.MustCompile("`mkdir ([^ ]+) && cp -a ([^ ]+)/0/\\. ([^ `]+)`").FindStringSubmatch(said)
 					if by == nil || back != nil || !strings.Contains(said, "Another folder stands at `"+dir+"fixture`") || strings.Contains(said, "elete ") {
 						t.Fatal(said)
 					}
-					r := runCLI(t, other, dir, "put-back", by[1])
+					r := runCLI(t, other, dir, "put-back", by[2])
 					if r.code != 2 || !strings.Contains(r.stderr, "puts nothing into it") || here(dir+"fixture/.env") {
 						t.Fatal(r.code, r.stdout, r.stderr)
 					}
 					if how == "of an older ajx" {
-						if err := os.Remove(by[1] + "/place.json"); err != nil {
+						if err := os.Remove(by[2] + "/place.json"); err != nil {
 							t.Fatal(err)
 						}
-						if r = runCLI(t, other, dir, "put-back", by[1]); r.code != 0 || !strings.Contains(r.stderr, "an older ajx made these copies") || !here(dir+"fixture/.env") {
+						if r = runCLI(t, other, dir, "put-back", by[2]); r.code != 0 || !strings.Contains(r.stderr, "an older ajx made none") || !here(dir+"fixture/.env") {
 							t.Fatal(r.code, r.stdout, r.stderr)
 						}
 						return
 					}
-					if out, err := exec.Command("cp", "-an", by[1]+"/0/.", away+"fixture").CombinedOutput(); err != nil {
+					if out, err := exec.Command("sh", "-c", strings.Trim(by[0], "`")).CombinedOutput(); err != nil || filepath.Dir(by[1]) != filepath.Clean(dir) || exec.Command("sh", "-c", strings.Trim(by[0], "`")).Run() == nil {
 						t.Fatal(string(out), err)
 					}
+					if err := os.Mkdir(beside+"/new", 0o755); err != nil {
+						t.Fatal(err)
+					}
+					moved(t, by[1], beside+"/new/fixture") // where the person looks at them
+					away = beside + "/new/"
 				}
 				if readFile(away+"fixture/.env") != "K=1\n" || readFile(away+"fixture/sub/b") != "b\n" || here(dir+"fixture/.env") {
 					t.Fatal(said)

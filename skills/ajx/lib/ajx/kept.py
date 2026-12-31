@@ -1670,14 +1670,20 @@ def is_another(ino, project):
 
 def in_another(copies, project, top):
     """What to say when another folder stands at the path of the project that these copies are of, "" when it is that one, nothing, or not known."""
-    return (f"Another folder stands at `{project}` now, not the one that these files came from, so ajx puts nothing into it. {_by_hand(copies, top)} "
+    return (f"Another folder stands at `{project}` now, not the one that these files came from, so ajx puts nothing into it. {_by_hand(copies, project, top)} "
             "Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.") if is_another(_ino_of(copies), project) else ""
 
 
-def _by_hand(copies, top):
+def _by_hand(copies, project, top):
+    """Never lays a file into a folder that is in use: a database or a repository of two times does not work, and can lose what was written since."""
     if not os.path.isdir(f"{copies}/{top}"):
         return f"What ajx kept lies in `{copies}`."
-    return f"The copies lie in `{copies}/{top}`. This copies them by hand, and leaves each file that stands there already as it is: `cp -an {shlex.quote(f'{copies}/{top}/.')} <the folder of your project>`."
+    beside = os.path.dirname(project)
+    while not os.path.isdir(beside):
+        beside = os.path.dirname(beside)
+    source, to = shlex.quote(f"{copies}/{top}/."), shlex.quote(os.path.join(beside, f"{os.path.basename(project)}-{os.path.basename(copies)}"))
+    return (f"The copies lie in `{copies}/{top}`. This copies them into a new folder: `mkdir {to} && cp -a {source} {to}`. Look there for what you miss, and bring it over yourself. "
+            "Never mix the files of a database or a repository from two times.")
 
 
 def _project_in(copies):
@@ -1714,28 +1720,29 @@ def put_back(folder):
     with suppress(*_DAMAGED):
         of = os.fsdecode(base64.b64decode(head[3]))
     if of and not os.path.isdir(of) and (head[0] != 2 or not os.path.isdir(os.path.dirname(of))):
-        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. {_by_hand(real, _project_in(real)[1])}"
+        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. {_by_hand(real, *_project_in(real))}"
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)
     places, ino, there = [place for place in sorted(units, key=os.fsencode) if units[place].comes_back(place, made)], _ino_of(real), os.path.isdir(of)
     if not ino and places:
-        print(f"NOTE an older ajx made these copies, so ajx cannot tell whether `{of}` is still the folder that they came from. It writes there.", file=sys.stderr, flush=True)
-    for place in places:
-        try:
-            units[place].put_back(place)
-            back.append(_plain(place))
-        except OSError as exc:
-            failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
-    failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
-    said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
+        print(f"NOTE ajx has no note of which folder these copies came from (an older ajx made none), so it cannot tell whether `{of}` is still the folder that they came from. It writes there.", file=sys.stderr, flush=True)
     all = [real]
     if of:   # what came back can have the damage of an earlier attempt
         all = list(of_project(of))
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
-        for one in all if ino and not there else ():   # it was made again
-            if _ino_of(one) == ino:
-                write_json(f"{one}/{FOLDER_FILE}", {"ino": ino_at(of)})
+    for place in places:
+        try:
+            units[place].put_back(place)
+            back.append(_plain(place))
+            for one in all if ino and not there and os.path.isdir(of) else ():   # it was made again
+                if _ino_of(one) == ino:
+                    write_json(f"{one}/{FOLDER_FILE}", {"ino": ino_at(of)})
+            there = there or os.path.isdir(of)
+        except OSError as exc:
+            failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
+    failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
+    said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
     now = not_back(all)
     unsure = "" if away is not None else " ajx cannot tell whether a copy is missing there, for it has no list of them."
     if not now.left or now.only_never:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
