@@ -3355,8 +3355,10 @@ def _release_abandoned(out):
         except (OSError, RuntimeError):
             pass
 
-    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None, False))]   # one whose reports are gone, too
-    threads[0].start()
+    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None, False)),   # one whose reports are gone, too
+               threading.Thread(target=project_files.end_left_before, args=(out,))]
+    for thread in threads:
+        thread.start()
     for record in Path(out).glob("runs/*/execute.process.json"):
         try:
             state = read_json(record.with_name("state.json"), {}) or {}

@@ -1026,7 +1026,7 @@ func WayBack(path string) string {
 	at := map[string]string{}
 	eachStore(func(store, _ string) {
 		for _, folder := range keptRuns(store) {
-			units, _, err := readKept(folder)
+			units, _, err := readKept(folder, "")
 			if err == nil && slices.ContainsFunc(util.SortedKeys(units), func(place string) bool { return place == path || strings.HasPrefix(place, path+"/") }) {
 				folders, at[folder] = append(folders, folder), util.S(keptHead(folder)[1])
 			}

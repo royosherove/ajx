@@ -548,7 +548,8 @@ func TestParityARenameWhileARunWorksIsRefusedNext(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
 		dir := copiesTrial(t)
 		note, away := notes(dir), filepath.Dir(filepath.Clean(dir))+"/renamed/"
-		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "exec sleep 300; }", "while [ ! -e "+note+"moved ]; do sleep 0.1; done; sleep 1; }", 1))
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "exec sleep 300; }", "rm "+dir+"fixture/.env; while [ ! -e "+note+"moved ]; do sleep 0.1; done; sleep 1; }", 1))
+		put(t, dir+"fixture/.env", "K=1\n")
 		put(t, note+"slow", "")
 		cmd := exec.Command(ajxArgv(first)[0], append(ajxArgv(first)[1:], runTrial...)...)
 		cmd.Dir, cmd.Env = dir, env()
@@ -564,6 +565,10 @@ func TestParityARenameWhileARunWorksIsRefusedNext(t *testing.T) {
 			if r := runCLI(t, other, away, runTrial...); r.code != 2 || !strings.Contains(r.stderr, "was renamed or moved before the attempt was finished") || starts(dir) != paid {
 				t.Fatal(r.code, starts(dir), paid, r.stdout, r.stderr)
 			}
+		}
+		// the first ajx put the file aside when it ended, in the folder that it had made again: that is a copy of this attempt too
+		if r := runCLI(t, other, away, "status", "own"); strings.Contains(r.stdout, "no earlier copy") || !strings.Contains(r.stdout, "ajx kept what is gone now: .env.") {
+			t.Fatal(r.stdout, r.stderr)
 		}
 	})
 }
@@ -708,27 +713,37 @@ func TestParityOwnFilesGoIntoNoOtherFolder(t *testing.T) {
 	}
 }
 
-// TestParityAnAttemptUnderABackupIsNamed: an older backup was copied over the output folder, with new change times, and then the project was renamed.
-// Nobody can tell that folder from a copy that was made before, so one line tells it and nothing is refused.
-func TestParityAnAttemptUnderABackupIsNamed(t *testing.T) {
-	bothWays(t, func(t *testing.T, first, other string) {
-		dir := copiesTrial(t)
-		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
-		runCLI(t, first, dir, runTrial...)
-		moved(t, dir+"own", notes(dir)+"backup")
-		put(t, notes(dir)+"bad", "")
-		runCLI(t, first, dir, runTrial...)
-		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
-			t.Fatal(err)
-		}
-		moved(t, notes(dir)+"backup", dir+"own")
-		moved(t, dir, away)
-		for _, args := range [][]string{{"status", "own"}, runTrial} {
-			if r := runCLI(t, other, away, args...); !passed(r) || !strings.Contains(r.stdout+r.stderr, "a-r1 was made later in `"+dir+"own`") || starts(dir) != 4 {
-				t.Fatal(args, r.code, starts(dir), r.stdout, r.stderr)
+// TestParityAnAttemptUnderABackupIsAskedAbout: an older backup was copied over the output folder, with new change times, and then the project was renamed. The
+// folder of the trial is the one from then, so ajx asks. In a copy of it nobody can tell, so one line tells it and nothing is refused.
+func TestParityAnAttemptUnderABackupIsAskedAbout(t *testing.T) {
+	for _, copied := range []bool{false, true} {
+		bothWays(t, func(t *testing.T, first, other string) {
+			dir := copiesTrial(t)
+			away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+			runCLI(t, first, dir, runTrial...)
+			moved(t, dir+"own", notes(dir)+"backup")
+			put(t, notes(dir)+"bad", "")
+			runCLI(t, first, dir, runTrial...)
+			if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+				t.Fatal(err)
 			}
-		}
-	})
+			moved(t, notes(dir)+"backup", dir+"own")
+			if !copied {
+				moved(t, dir, away)
+				settleThere(t, other, dir, away)
+				return
+			}
+			copyTree(t, dir, away)
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"status", "own"}, runTrial} {
+				if r := runCLI(t, other, away, args...); !strings.Contains(r.stdout+r.stderr, "a-r1 was made later in `"+dir+"own`") || starts(dir) != 4 {
+					t.Fatal(args, r.code, starts(dir), r.stdout, r.stderr)
+				}
+			}
+		})
+	}
 }
 
 // TestParityAnOlderAttemptFromGitHidesNoNewerOne: the reports are in git, new ones are made, and git brings the older ones back before the rename.
@@ -814,6 +829,132 @@ func TestParityWhatWasPrintedComesBackWithTheReports(t *testing.T) {
 			if note := readFile(util.StreamNote(raw)); !strings.Contains(strings.Split(note, "\n")[0], util.Sha256Bytes([]byte(readFile(raw)))) {
 				t.Fatal(id, note)
 			}
+		}
+	})
+}
+
+// TestParityWhatWaitsIsFoundByTheFolderAfterARename: the plan with the tokens of the attempts is gone, or an older one stands there, and the project has another
+// path. ajx knows the folder of the trial by its number on the disk: nothing is paid again, and what waits is named each time.
+func TestParityWhatWaitsIsFoundByTheFolderAfterARename(t *testing.T) {
+	for _, how := range []string{"all reports deleted", "cleanup owed, then a run", "an older folder put back"} {
+		t.Run(how, func(t *testing.T) {
+			bothWays(t, func(t *testing.T, first, other string) {
+				dir := copiesTrial(t)
+				away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+				switch how {
+				case "all reports deleted":
+					killedAtTheSecond(t, first, dir, runTrial...)
+				case "cleanup owed, then a run":
+					put(t, notes(dir)+"bad", "")
+					runCLI(t, first, dir, runTrial...)
+					if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+						t.Fatal(err)
+					}
+					runCLI(t, other, dir, runTrial...)
+				default:
+					runCLI(t, first, dir, append(runTrial, "--runs", "a-r1")...)
+					copyTree(t, dir+"own", notes(dir)+"backup")
+					killedAtTheSecond(t, first, dir, runTrial...)
+				}
+				if how != "cleanup owed, then a run" {
+					if err := os.RemoveAll(dir + "own"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if how == "an older folder put back" {
+					moved(t, notes(dir)+"backup", dir+"own")
+				}
+				moved(t, dir, away)
+				paid := starts(dir)
+				for _, args := range [][]string{runTrial, {"status", "own"}, runTrial, {"run", "trial.toml", "--dry-run"}, runTrial} {
+					r := runCLI(t, other, away, args...)
+					said := r.stdout + r.stderr
+					if args[0] == "run" && len(args) == 3 && args[2] == "--dry-run" {
+						continue
+					}
+					if !strings.Contains(said, "first move `"+filepath.Clean(away)+"` to that path") || !strings.Contains(said, "`ajx status "+dir+"own`") || starts(dir) != paid || args[0] == "run" && r.code != 2 {
+						t.Fatal(args, r.code, starts(dir), paid, said)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestParityANewOutputFolderAfterARenameHidesNothing: the worker of a killed ajx lives, its cleanup is owed, its reports are deleted, and the project is renamed.
+func TestParityANewOutputFolderAfterARenameHidesNothing(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		away := filepath.Join(filepath.Dir(filepath.Clean(dir)), "renamed") + "/"
+		put(t, notes(dir)+"slow", "")
+		worker := killedCommand(t, dir, append(ajxArgv(first), runTrial...)...)
+		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+		if err := errors.Join(os.Remove(notes(dir)+"slow"), os.RemoveAll(dir+"own/runs/a-r2")); err != nil {
+			t.Fatal(err)
+		}
+		moved(t, dir, away)
+		put(t, away+"trial.toml", strings.Replace(readFile(away+"trial.toml"), `"own"`, `"fresh"`, 1))
+		for _, args := range [][]string{runTrial, {"status", "trial.toml"}} {
+			r := runCLI(t, other, away, args...)
+			said := r.stdout + r.stderr
+			if !passed(r) || !strings.Contains(said, "the cleanup of a-r2 is not confirmed") || !strings.Contains(said, "--end-left-worker") || strings.Contains(said, "nothing is started") {
+				t.Fatal(args, r.code, said)
+			}
+		}
+	})
+}
+
+// TestParityOwnFilesAreNamedAfterARename: they were lost in a run that ended, and then the project got another path and the trial another output folder.
+func TestParityOwnFilesAreNamedAfterARename(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		for i := 0; i < 20 && here(dir+"own/runs/a-r1/project-files"); i++ {
+			runCLI(t, other, dir, runTrial...)
+			time.Sleep(200 * time.Millisecond)
+		}
+		away := beside + "/renamed/"
+		moved(t, dir, away)
+		put(t, away+"trial.toml", strings.Replace(readFile(away+"trial.toml"), `"own"`, `"fresh"`, 1))
+		named := regexp.MustCompile("ajx kept what is gone now: \\.env, sub/b\\. Your project had another path then[^`]*`ajx put-back`[^`]*`[^`]+`[^`]*`([^`]+/0)`")
+		for _, which := range []string{first, other} {
+			r := runCLI(t, which, away, "status", "trial.toml")
+			in := named.FindStringSubmatch(r.stdout + r.stderr)
+			if in == nil || readFile(in[1]+"/.env") != "K=1\n" {
+				t.Fatal(which, r.stdout, r.stderr)
+			}
+			if which == other { // the person takes them from there: then it is silent
+				put(t, away+"fixture/.env", "K=1\n")
+				put(t, away+"fixture/sub/b", readFile(in[1]+"/sub/b"))
+			}
+		}
+		if r := runCLI(t, first, away, "status", "trial.toml"); strings.Contains(r.stdout+r.stderr, "ajx kept") {
+			t.Fatal(r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestParityAHealthyRenameOrCopyHearsNothing: a copy has another number and starts; a folder that holds its attempts is not told that they are gone.
+func TestParityAHealthyRenameOrCopyHearsNothing(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		beside := filepath.Dir(filepath.Clean(dir))
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), dir+"ws", notes(dir)+"ws", 1))
+		put(t, notes(dir)+"bad", "")
+		runCLI(t, first, dir, runTrial...)
+		if err := errors.Join(os.Remove(notes(dir)+"bad"), os.RemoveAll(dir+"own")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, first, dir, runTrial...)
+		copyTree(t, dir, beside+"/copy/") // while a cleanup is owed in the first folder
+		if r := runCLI(t, other, beside+"/copy/", runTrial...); r.code == 2 {
+			t.Fatal(r.stdout, r.stderr)
+		}
+		// killed, all reports there, renamed
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"again"`, 1))
+		killedAtTheSecond(t, first, dir, runTrial...)
+		moved(t, dir, beside+"/moved/")
+		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "the reports are gone") || strings.Contains(r.stdout+r.stderr, "first move") {
+			t.Fatal(r.stdout, r.stderr)
 		}
 	})
 }

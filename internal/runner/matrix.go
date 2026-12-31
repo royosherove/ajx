@@ -1075,7 +1075,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	if store := spec.KeptFor(out).Reports(); isDir(store) { // not in the plan: `cp` over that one writes into its copy too
-		_ = util.WriteJSON(filepath.Join(store, placeFile), placeOf(out))
+		place := placeOf(out)
+		place["trial"] = trialPlace(sp)
+		_ = util.WriteJSON(filepath.Join(store, placeFile), place)
 	}
 	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)

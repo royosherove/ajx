@@ -379,6 +379,7 @@ func releaseAbandoned(out string) {
 	go func() { // one whose reports are gone, too
 		defer wg.Done()
 		runner.EndLeftWorkers(out, "", false, func(string) {})
+		runner.EndLeftBefore(out)
 	}()
 	for _, record := range records {
 		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
