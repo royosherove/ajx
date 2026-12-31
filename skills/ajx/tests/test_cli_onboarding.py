@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import re
@@ -44,6 +45,80 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(positions, sorted(positions), lines[0])
         for command in ("ajx validate ", "ajx doctor ", "ajx console ", "ajx run "):
             self.assertEqual(lines[0].count(command), 1, lines[0])
+
+    def test_init_next_line_names_only_what_is_missing_by_full_path(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "trial"
+
+            def next_line(*args):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["init", str(trial), "--product", "demo", *args]), 0)
+                return next(line for line in output.getvalue().splitlines() if line.startswith("Next: "))
+            task = f"describe the task in {trial / 'task-prompt.md'}"
+            check = f"add a [[verify]] check of the requested outcome to {trial / 'trial.toml'}"
+            self.assertIn(f"Next: {task} and {check}. Validate with ", next_line())
+            (trial / "task-prompt.md").rename(trial / "real.md")
+            (trial / "task-prompt.md").symlink_to("real.md")
+            self.assertIn(f"Next: {task} and {check}. Validate with ", next_line())   # by the name init wrote it to
+            self.assertIn(f"Next: {check}. Validate with ", next_line("--force", "--task", "Install demo."))
+            with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[[verify]]\nname = "there"\nrun = "test -f done"\n')
+            self.assertIn("Next: Validate with ", next_line())   # both files are kept
+            with (trial / "trial.toml").open("a", encoding="utf-8") as fh:
+                fh.write(f"  {cli.CHECK_BLANK}\n")   # as a template of the native CLI
+            self.assertIn(f"Next: make the marked [[verify]] check in {trial / 'trial.toml'} stricter. ", next_line())
+
+    def test_init_next_line_reads_the_prompt_that_a_kept_trial_names(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial, shared = Path(tmp).resolve() / "trial", Path(tmp).resolve() / "shared"
+            trial.mkdir()
+            shared.mkdir()
+            (trial / "trial.toml").symlink_to(shared / "trial.toml")
+            own = shared / "own.md"
+
+            def told(name='"own.md"'):
+                (shared / "trial.toml").write_text(f'[task]\nprompt_file = {name}\n[[verify]]\nrun = "test -f done"\n', encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["init", str(trial), "--product", "demo", "--task", "Install demo."]), 0)
+                return next(line for line in output.getvalue().splitlines() if line.startswith("Next: ")).split(" Validate ")[0]
+            self.assertEqual(told(), f"Next: describe the task in {own}.")   # it is not there
+            for text, missing in ((b" \n", True), (b"\xff", True), ("\u00a0".encode(), False), (cli.PROMPT_TEMPLATE.encode(), True), (b"Do it.", False)):
+                with self.subTest(text=text):
+                    own.write_bytes(text)
+                    self.assertEqual(told(), f"Next: describe the task in {own}." if missing else "Next:")
+            self.assertEqual(told('"gone/../own.md"'), "Next:")   # as a trial that loads finds it
+            own.unlink()
+            os.mkfifo(own)
+            self.assertEqual(told(), f"Next: describe the task in {own}.")
+            self.assertEqual(told("5"), "Next:")   # no name: the file that init wrote
+
+    def test_init_without_an_open_output_ends_well(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = subprocess.run(["/bin/sh", "-c", '"$@" >&-', "sh", sys.executable, str(SKILL / "bin" / "ajx"),
+                                  "init", tmp, "--product", "demo"], capture_output=True, text=True)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+
+    def test_init_next_line_of_a_kept_trial_that_cannot_be_read_or_printed(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "trial.toml"
+            check = b'[[verify]]\nrun = "test -f done"\n'
+            for text, said in ((check + b"broken", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               (check + b"# \xff", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               (b"", f"Next: fix {trial}: ajx can read no settings in it. "),
+                               ('[task]\nprompt_file = "\u00e9.md"\n'.encode() + check,
+                                f"Next: describe the task in {trial.parent / chr(92)}xe9.md. ")):
+                with self.subTest(text=text):
+                    trial.write_bytes(text)
+                    ran = subprocess.run([sys.executable, str(SKILL / "bin" / "ajx"), "init", tmp, "--product", "demo"],
+                                         env={**os.environ, "PYTHONIOENCODING": "ascii"}, capture_output=True, text=True)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertIn(said, ran.stdout)
 
     def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
         import shlex
