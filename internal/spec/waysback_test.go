@@ -43,7 +43,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				File         string
 				Own, Note    string
 				Stops, Cured bool
-				Early        bool
+				Early, Calm  bool
 				Words        []string
 			}
 		}
@@ -145,7 +145,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			back := LeadsBack(sp, ws, "worker")
 			stops := false
 			for i, want := range c.Expect {
-				if found[i].File != fill(want.File) || found[i].Stops != want.Stops || found[i].Cured != want.Cured || found[i].Early != want.Early {
+				if found[i].File != fill(want.File) || found[i].Stops != want.Stops || found[i].Cured != want.Cured || found[i].Early != want.Early || found[i].Calm != want.Calm {
 					t.Errorf("found %+v, want %+v", found[i], want)
 				}
 				for _, words := range want.Words {

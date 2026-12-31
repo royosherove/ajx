@@ -115,7 +115,7 @@ func TestParityDeadWorkerIsNotSucceeded(t *testing.T) {
 					}
 					if command == "export" {
 						dest := filepath.Join(base, "shared-"+reader)
-						if c.problem != "" { // a page that is not as ajx wrote it and says another verdict: refused, until `ajx report` made it anew
+						if c.problem != "" { // a page that is not as ajx wrote it and says another verdict: refused, until it is made anew
 							if r := runCLI(t, reader, base, "export", trial, "--run", "a-r1", "--dest", dest); r.code != 1 || !strings.Contains(r.stderr, "show an older verdict") {
 								t.Errorf("%s: export of a page with an older verdict: %d\n%s", reader, r.code, r.stderr)
 							}

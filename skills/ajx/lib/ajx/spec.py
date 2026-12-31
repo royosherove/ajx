@@ -367,9 +367,13 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     _need(prompt_path.exists(), f"task prompt not found: {prompt_path}{'' if prompt_path.exists() else _way_back(prompt_path)}")
     prompt_bytes = _read(prompt_path, "task prompt")
     _need(prompt_bytes.strip(), "task prompt is empty")
+    if saved_profiles is not None and sha256_bytes(prompt_bytes) != saved_plan.get("task_prompt_sha256"):   # an editor or a formatter changed the copy: the prompt itself will do
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            own = (base / task["prompt_file"]).read_bytes()
+            prompt_bytes = own if sha256_bytes(own) == saved_plan.get("task_prompt_sha256") else prompt_bytes
     if saved_profiles is not None:
         _need(sha256_bytes(prompt_bytes) == saved_plan.get("task_prompt_sha256"),
-              "saved task prompt does not match the original matrix plan")
+              f"saved task prompt does not match the original matrix plan. Put the old prompt back in {(base / str(task['prompt_file'])).resolve()}, and repeat this command")
     task.update(prompt_path=str(prompt_path), prompt_sha256=sha256_bytes(prompt_bytes),
                 prompt_text=_text(prompt_bytes, prompt_path, "task prompt"))
     task.setdefault("materials", [])
@@ -2003,6 +2007,12 @@ def _own_in(folder):
 def _looks_like_attempt(folder, own):
     """This folder, with so many of OWN_FILES in it, is an attempt that was put aside or lost its state."""
     return own > 2 or own > 0 and _REPEAT.search(folder) is not None
+
+
+def no_state(folder):
+    """The way out when the state of an attempt is gone: nobody knows whether it ran. The cheap one first."""
+    return (f"its state is gone or unreadable. If this attempt never ran, or you do not need it: `rm -r {shlex.quote(str(folder))}`. The other attempts stay, and `ajx run` makes this one. "
+            "Or keep the folder as evidence and use a new output folder: all attempts are paid again there")
 
 
 def attempts_in(out, spec=None):

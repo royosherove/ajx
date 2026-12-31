@@ -271,7 +271,10 @@ def own_notes(spec, plan):
     way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
            else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network." if program
            else "Look that each leads to a server of the trial's own.")   # no token and no container leads an address elsewhere
-    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}"]
+    # not by the form of a command: a script can have each
+    docker = (" If they use docker, ajx holds back only some plain `docker` commands that would remove what is yours. Do not count on it for `sudo docker`, docker by its full path, podman, or a program that talks to docker itself, also in a script."
+              if me and compose_name.speaks_of_docker(spec) else "")
+    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}{docker}"]
 
 
 def _away_from_here(check):

@@ -234,7 +234,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			volumes = "shop shop_db\n"
 		}
 		put(t, bin+"volumes", volumes)
-		put(t, bin+"docker", "#!/bin/sh\ngrep -q slow "+bin+"containers && exec sleep 30\ngrep -q denied "+bin+"containers && echo permission denied >&2\ngrep -q off "+bin+"containers && exit 1\ngrep -q broken "+bin+"containers && [ \"$1\" != version ] && exit 1\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made) shop_db\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
+		put(t, bin+"docker", "#!/bin/sh\ngrep -q slow "+bin+"containers && exec sleep 30\ngrep -q denied "+bin+"containers && echo permission denied >&2\ngrep -q off "+bin+"containers && exit 1\ngrep -q broken "+bin+"containers && [ \"$1\" != version ] && exit 1\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made) shop_db\";;\nvolume*) cat "+bin+"volumes;;\nnetwork*) ;;\n*) cat "+bin+"containers;;\nesac\n")
 		if err := os.Chmod(bin+"docker", 0o755); err != nil {
 			t.Fatal(err)
 		}

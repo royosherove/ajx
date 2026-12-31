@@ -125,7 +125,7 @@ def _drop(path):
     from .runner import _drop as drop   # it imports this module
     with suppress(OSError):
         if not os.path.islink(path):
-            if os.path.basename(os.path.dirname(path)) == "runs" and not path.endswith(".tmp"):
+            if (os.path.basename(os.path.dirname(path)) == "runs" or os.path.basename(path) == "reports") and not path.endswith(".tmp"):
                 os.rename(path, f"{path}.tmp")   # first: a stop half way leaves nothing that counts
                 path += ".tmp"
             Path(f"{path}/marks").unlink(missing_ok=True)
@@ -197,7 +197,7 @@ class Store:
                         self.drop_run(f"{self.dir}/runs/{name}")   # the same bytes stand in the project
         self.begun = True
         with suppress(OSError):
-            _sweep(place, self.dir)
+            _sweep(place, self.dir, say)
 
     def waits(self):
         """An attempt has not looked again yet."""
@@ -267,7 +267,7 @@ class Store:
         which ajx has no copy)."""
         with self.lock:
             if os.path.isdir(self.dir):
-                self._begin(lambda text: None)   # an ajx that was stopped made it
+                self._begin(lambda text: print(text, file=sys.stderr))   # an ajx that was stopped made it
             else:
                 self.have = {}   # a command of the trial removed it
             return _Lost(self, before, found, attempt).run()
@@ -315,14 +315,16 @@ def _some(names):
 
 
 def _drop_empty(folder):
-    if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports"):
+    with suppress(OSError):   # a copy apart lies there
+        os.rmdir(f"{folder}/apart")
+    if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports") and not os.path.lexists(f"{folder}/apart"):
         Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
         os.rmdir(f"{folder}/runs")
         os.rmdir(folder)
 
 
-def _sweep(place, mine):
+def _sweep(place, mine, say):
     """What no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now."""
     for ident in os.listdir(place):
         folder = f"{place}/{ident}"
@@ -331,7 +333,8 @@ def _sweep(place, mine):
             if os.path.islink(folder) or ident != _id(out):
                 continue   # none of ajx's
             for path, reports in [(f"{folder}/{name}", out) for name in [*_alls(folder), *(["reports"] if os.path.isdir(f"{folder}/reports") else [])]] + [
-                    (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)]:
+                    (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)] + [
+                    (path, "") for path in glob.glob(f"{glob.escape(folder)}/apart/*")]:   # of these the days are counted from the start
                 if os.path.islink(path):
                     continue
                 gone = Path(f"{path}/gone")
@@ -339,7 +342,13 @@ def _sweep(place, mine):
                     gone.unlink(missing_ok=True)
                 elif not gone.exists():
                     gone.touch(0o600)   # the days are counted from now on
-                elif time.time() - gone.stat().st_mtime > FORGOTTEN:
+                elif time.time() - gone.stat().st_mtime <= FORGOTTEN:
+                    continue
+                elif os.path.basename(path).startswith("all-") and not os.path.lexists(f"{path}/held"):   # nobody was told of them
+                    Path(f"{path}/held").touch(0o600)
+                    os.utime(gone)
+                    say(f"NOTE an ajx was killed in `{out}`, and nobody looked since. The files of the project as they were then lie in `{path}/f`. Take what you need: ajx deletes them in 90 days.")
+                else:
                     _drop(path)
             if folder != mine and not os.path.isdir(out):
                 _drop_empty(folder)
@@ -936,7 +945,7 @@ class _Lost:
                 copied.append((f"{roots.index(root)}/{rel}", f"{NO_COPY} {count}"))
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
-            head = [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]
+            head = [1 if os.path.isdir(self.before.folder) else 2, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]   # 2: the folder itself was gone, and is made again
             write_records(f"{tmp}/names", [*head, len(copied)], copied)
             write_json(f"{tmp}/to", head)
             os.rename(tmp, folder)
@@ -1642,6 +1651,11 @@ def put_back(folder):
         units, away = _read(real)
     except _DAMAGED:
         return "", _cannot_read(real)
+    head, of = _head_of(real), ""   # of: no more than this folder is looked at
+    with suppress(*_DAMAGED):
+        of = os.fsdecode(base64.b64decode(head[3]))
+    if of and not os.path.isdir(of) and (head[0] != 2 or not os.path.isdir(os.path.dirname(of))):
+        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `{real}`"
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)
@@ -1653,9 +1667,8 @@ def put_back(folder):
             failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
     failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    all, of = [real], ""   # of: no more than this folder was looked at
-    with suppress(*_DAMAGED):   # what came back can have the damage of an earlier attempt
-        of = os.fsdecode(base64.b64decode(_head_of(real)[3]))
+    all = [real]
+    if of:   # what came back can have the damage of an earlier attempt
         all = list(of_project(of))
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
     now = not_back(all)

@@ -29,6 +29,7 @@ type MatrixOpts struct {
 	Stages        []string
 	KeepWorkspace bool
 	DryRun        bool
+	Anew          bool // new attempts are ordered: what a killed ajx still has is not asked about
 	CleanedByHand bool // the person says the named attempts are cleaned up: teardown runs no command
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
@@ -53,9 +54,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		tell = func(m string) { fmt.Println(m) }
 	}
 	if util.Truthy(sp["_cleanup_only"]) && !isDir(out) {
-		if err := BringReports(out, tell); err != nil || !isDir(out) {
-			return nil, cmp.Or(err, error(spec.Errorf("cleanup requires an existing matrix output directory")))
-		}
+		return nil, cmp.Or(Question(out, false), error(spec.Errorf("cleanup requires an existing matrix output directory")))
 	}
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
@@ -82,6 +81,19 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return nil, err
 	}
 	defer l.Close()
+	if from := spec.ApartFrom(out); isDir(from) { // the cleanup of an attempt that is gone there: it can reach what a newer one works with
+		of, err := AcquireMatrixLock(from)
+		if err != nil {
+			return nil, err
+		}
+		defer of.Close()
+		for _, id := range AttemptsOf(out) {
+			mine, there := filepath.Join(out, "runs", id), filepath.Join(from, "runs", id)
+			if (len(o.OnlyRuns) == 0 || slices.Contains(o.OnlyRuns, id)) && spec.TokenOf(there) != spec.TokenOf(mine) && owesIn(there) {
+				return nil, spec.Errorf("a newer %s stands in `%s`, and its own cleanup is not confirmed. Finish that first: `ajx status %s`", id, from, util.ShellQuote(from))
+			}
+		}
+	}
 	return RunMatrixLocked(ctx, sp, o, l)
 }
 
@@ -432,8 +444,15 @@ func howBack(sp M, out string, paths []string) string {
 	states := make([]M, len(paths))
 	for i, path := range paths {
 		states[i] = util.ReadMap(path)
+		dir := filepath.Dir(path)
+		from, _ := locate(dir, states[i], sp)
+		was := filepath.Dir(filepath.Dir(util.OrStr(wasIn(dir, states[i], from), dir)))
+		if left, _ := LeftTexts(was, "", util.S(sp["path"]), false); left != "" && util.Get(states[i], "project_folder", "not_looked") == stoppedBefore &&
+			len(util.GlobIn(filepath.Dir(spec.KeptFor(was).Reports()), "all-*/f")) > 0 {
+			return ". ajx has a copy of your project from before " + filepath.Base(dir) + ", and can look what is gone only when nothing of that attempt runs any more: " + left + " Then type this command again"
+		}
 	}
-	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" }) {
+	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" && part["reports"] != true }) {
 		return ""
 	}
 	return ". ajx kept files of yours that a command of the trial may have changed: `ajx status " + util.ShellQuote(out) + "` says how to bring them back"
@@ -606,7 +625,6 @@ func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, 
 			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
 				run.endsOnly, run.cleanedByHand, run.reports = true, o.CleanedByHand, reports // else what comes back later says that it still runs
 				cut = append(cut, run)
-				reports.Killed = true // whatever could be read of the copy
 			}
 		}
 		if err != nil {
@@ -736,68 +754,6 @@ func DoctorOutputError(sp M) error {
 	return err
 }
 
-func reportsOf(out string, log func(string)) *spec.Reports {
-	reports, back := spec.ReportsOf(out, log)
-	if len(back) > 0 {
-		why := "an ajx before this one was killed or could not put them back"
-		if slices.ContainsFunc(back, func(id string) bool { return owes(out, id) }) {
-			why = "a cleanup is still owed there, so ajx has to put them back"
-		}
-		log(fmt.Sprintf("NOTE reports of %s were gone, and %s. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back), why))
-	}
-	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
-		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {
-			if data, err := os.ReadFile(left.Path); err == nil {
-				_ = util.WriteFileAtomic(path, data, 0o600)
-			}
-		}
-	}
-	return reports
-}
-
-// ReportsAreBack is for `ajx ci`, which holds the lock and starts no attempt in a used folder: these came back, of an ajx that was killed.
-// once: a person who empties the folder after that means it, unless a cleanup is owed.
-func ReportsAreBack(trial, out string, once bool, log func(string)) (back, owed []string) {
-	if back = spec.ReportsLeft(out); len(back) == 0 {
-		return nil, nil
-	}
-	reports := reportsOf(out, log)
-	for _, id := range AttemptsOf(out) {
-		if text := cleanupOwed(trial, out, id); text != "" {
-			owed = append(owed, id+": "+text)
-		}
-	}
-	if once && len(owed) == 0 && len(spec.ReportsLeft(out)) == 0 {
-		reports.Drop()
-	}
-	return back, owed
-}
-
-// BringReports is for a command that names the attempts in out: they can be gone, and ajx still has them.
-func BringReports(out string, log func(string)) error {
-	if dead := spec.DeadLink(out); dead != "" {
-		return spec.Errorf("%s", dead)
-	}
-	if out == "" || len(spec.ReportsLeft(out)) == 0 {
-		return nil
-	}
-	lock, err := AcquireMatrixLock(out)
-	if err == nil {
-		defer lock.Close()
-		reportsOf(out, log)
-	}
-	return err
-}
-
-// OthersAside is for a command that writes or hands out reports: after a kill others can stand in the place of those that ajx wrote last.
-func OthersAside(out string, log func(string)) {
-	if slices.ContainsFunc(spec.ReportsLeft(out), func(id string) bool {
-		return spec.OtherReports(filepath.Join(out, "runs", id), filepath.Join(spec.KeptFor(out).Reports(), "runs", id))
-	}) {
-		_ = BringReports(out, log) // an ajx at work does it itself
-	}
-}
-
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -807,17 +763,29 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		log = func(m string) { fmt.Println(m) }
 	}
 	var reports *spec.Reports
+	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
-		reports = reportsOf(out, log)
+		for _, line := range laterThere(out) {
+			log("NOTE " + line)
+		}
+		reports = spec.ReportsOf(out, log)
 		reports.Owed = func(id string) bool { return owes(out, id) }
-		looksAgain(sp, out, log)
-		kept := keptReports(out, true)
-		maps.DeleteFunc(kept, func(id, _ string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
-		if len(kept) > 0 && !CleanupOnly(o.Stages) { // it would be paid again
-			id := util.SortedKeys(kept)[0]
-			return nil, spec.Errorf("the reports of %s are gone from the output folder. ajx has them in `%s` and cannot put them back: something else stands in their "+
-				"place, the disk is full, or the trial was moved. Put that right and run again. When you do not need them, delete that folder", spec.InputList(util.SortedKeys(kept)), kept[id])
+		if another = o.Anew || spec.AnotherTrials(out); o.Anew {
+			if err := questionOf(askElsewhere(out)); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := Question(out, true); err != nil {
+				endLeft(slices.DeleteFunc(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), func(l LeftWorker) bool { // it has no time limit, whatever the answer is
+					return l.comparison() || l.OnRecord == "" || o.OnlyRuns != nil && !slices.Contains(o.OnlyRuns, l.Run) ||
+						len(o.OnlyCells) > 0 && !slices.Contains(o.OnlyCells, l.Run[:max(0, strings.LastIndex(l.Run, "-r"))]) || util.Get(savedState(sp, l.Run), "stages", "execute", "status") != "running"
+				}), log)
+				return nil, err
+			}
+		}
+		if !another {
+			looksAgain(sp, out, log)
 		}
 	}
 	var checked *matrixInspection
@@ -870,6 +838,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			return nil, err
 		}
 	}
+	if another { // not before: a refusal leaves all as it was
+		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
+		reports.Leaves(func(string) bool { return true })
+	}
 	plan = checked.plan
 	var runs []*Run
 	if !o.DryRun {
@@ -879,7 +851,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				return nil, err
 			}
 			if !lexists(run.StatePath) && reports.StillHas(run.RunID, "state.json") { // else its worker would start again
-				return nil, spec.Errorf("the reports of %s were deleted while ajx got ready. Nothing new was started. ajx still has them: the next `ajx run` puts them back", run.RunID)
+				return nil, spec.Errorf("the reports of %s were deleted while ajx got ready. Nothing new was started. ajx still has them: the next `ajx run` says how they come back", run.RunID)
 			}
 			run.cleanedByHand = o.CleanedByHand
 			runs = append(runs, run)
@@ -919,9 +891,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if err != nil {
 			return nil, &interruptError{}
 		}
+		var calm []string
 		more, err := util.While(ctx, func() (more []string) {
 			if len(starts) > 0 {
-				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts), spec.CargoWarnings(sp, starts))
+				more, calm = spec.StartingFileWords(sp)
+				more = slices.Concat(more, spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts), spec.CargoWarnings(sp, starts))
 			}
 			if !o.DryRun {
 				more = append(more, PreparedInside(sp, plan)...)
@@ -936,7 +910,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log("WARNING " + w)
 		}
 		if !o.DryRun {
-			notes := spec.CheckPlaceNotes(sp, starts)
+			notes := append(calm, spec.CheckPlaceNotes(sp, starts)...)
 			if len(starts) > 0 {
 				notes = append(append(notes, spec.LeftOutNotes(sp)...), spec.FileCheckNotes(sp)...)
 			}
@@ -948,7 +922,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				ids[i], states[i] = run.RunID, run.State
 			}
 			for _, part := range NotBack(sp, ids, states, true) {
-				if part["earlier"] == true && len(starts) > 0 { // the worker gets the folder as it is now
+				if (part["earlier"] == true || part["owed"] == true) && len(starts) > 0 { // the worker gets the folder, and what still runs, as it is now
 					log("NOTE " + ProjectLine(part))
 				}
 			}
@@ -1018,17 +992,43 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
 		}
+		savedPrompt := util.S(meta["task_prompt_sha256"])
 		if checked.inputs.Started && checked.inputs.Record == nil && meta[spec.OlderTrial] == nil {
 			meta[spec.OlderTrial], meta[spec.OlderPlan] = meta["trial_sha256"], meta["planned_at"]
 		}
 		if o.DryRun { // it says nothing of marks that it would drop
 			util.Map(update["met"])["given"] = util.List(util.Get(meta, "met", "given"))
 		}
+		if !o.DryRun { // of all attempts made here, for askElsewhere: a rename or a copy takes them along
+			var made []string
+			for _, copied := range spec.AllApart() { // what no folder and no owed cleanup holds is settled
+				if token := spec.TokenOf(copied); slices.Contains(util.Strings(meta["run_tokens"]), token) && owesIn(copied) {
+					made = append(made, token)
+				}
+			}
+			for _, id := range AttemptsOf(out) {
+				made = append(made, spec.TokenOf(spec.AttemptAt(out, id)))
+			}
+			for _, run := range runs {
+				if run.canStart(o.Stages) && !run.done("prepare") {
+					run.token = randHex()
+					made = append(made, run.token)
+				}
+			}
+			update["run_tokens"] = anyList(slices.DeleteFunc(util.Uniq(made), func(token string) bool { return token == "" }))
+		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
+		before = util.Copy(meta)
 		for k, v := range update {
 			meta[k] = v
 		}
-		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta); err != nil {
+		record := util.Copy(meta)
+		for _, k := range []string{"trial_file", "output_dir"} { // a look does not say that a renamed folder was made here
+			if o.DryRun && before[k] != nil {
+				record[k] = before[k]
+			}
+		}
+		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), record); err != nil {
 			return nil, err
 		}
 		if !o.DryRun {
@@ -1040,6 +1040,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		// The saved copy is replaced, never written through: a link or a hard
 		// link left under its name must not lead the copy onto another file.
 		saved := filepath.Join(out, "task-prompt.md")
+		if old, err := os.ReadFile(saved); err == nil && strings.TrimSpace(string(old)) != "" {
+			if sum := util.Sha256Bytes(old); sum != savedPrompt && sum != util.S(task["prompt_sha256"]) {
+				if err := util.KeepPage(saved, "was changed after ajx wrote it"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		tmp, err := os.CreateTemp(out, ".task-prompt-*")
 		if err == nil {
 			// The text the worker gets and the plan's hash names, not what the file may hold by now.
@@ -1067,6 +1074,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
 	reports.Begin()
+	if store := spec.KeptFor(out).Reports(); isDir(store) { // not in the plan: `cp` over that one writes into its copy too
+		_ = util.WriteJSON(filepath.Join(store, placeFile), placeOf(out))
+	}
+	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some
 		reports.Starts(run.RunID, len(run.stages()) > 0)
@@ -1083,13 +1094,15 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			back, lost = reports.Look()
 		}
 		if len(back) > 0 {
-			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
+			log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes. If you took a secret out of them meanwhile, do it again.", spec.InputList(back)))
 		}
 		for _, run := range runs {
 			run.outputThere()
 		}
-		if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
-			_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+		for _, id := range util.SortedKeys(lost) {
+			if last && lost[id] == "" {
+				log(fmt.Sprintf("NOTE the reports of %s are gone: something removed them while ajx was at work, and ajx has no copy. The next `ajx run` makes the attempt anew, and that is paid again. What its [[setup]] or its worker had made can still be there: look for that by hand.", id))
+			}
 		}
 	}
 	look(false)

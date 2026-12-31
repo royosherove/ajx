@@ -678,8 +678,15 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		return nil, err
 	}
 	promptSha := util.Sha256Bytes(promptBytes)
+	if hasSaved && promptSha != savedPlan["task_prompt_sha256"] { // an editor or a formatter changed the copy: the prompt itself will do
+		if pf, err := pathPart(task["prompt_file"]); err == nil {
+			if own, err := os.ReadFile(Resolve(joinBase(base, pf))); err == nil && util.Sha256Bytes(own) == savedPlan["task_prompt_sha256"] {
+				promptBytes, promptSha = own, util.Sha256Bytes(own)
+			}
+		}
+	}
 	if hasSaved {
-		if err := need(promptSha == savedPlan["task_prompt_sha256"], "saved task prompt does not match the original matrix plan"); err != nil {
+		if err := need(promptSha == savedPlan["task_prompt_sha256"], "saved task prompt does not match the original matrix plan. Put the old prompt back in %s, and repeat this command", Resolve(joinBase(base, util.S(task["prompt_file"])))); err != nil {
 			return nil, err
 		}
 	}

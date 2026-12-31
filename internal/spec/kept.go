@@ -188,7 +188,7 @@ func (k *Kept) begin(say func(string)) error {
 		}
 	}
 	k.begun = true
-	sweepKept(place, k.dir)
+	sweepKept(place, k.dir, say)
 	return nil
 }
 
@@ -244,7 +244,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if isDir(k.dir) {
-		if err := k.begin(func(string) {}); err != nil { // an ajx that was stopped made it
+		if err := k.begin(func(text string) { fmt.Fprintln(os.Stderr, text) }); err != nil { // an ajx that was stopped made it
 			return "", nil, err
 		}
 	} else {
@@ -385,7 +385,7 @@ func firstFive(names []string, more int) string {
 // dropKept removes a folder of ajx's own in the store, never through a link.
 func dropKept(path string) {
 	if st, err := os.Lstat(path); err == nil && st.IsDir() {
-		if filepath.Base(filepath.Dir(path)) == "runs" && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
+		if (filepath.Base(filepath.Dir(path)) == "runs" || filepath.Base(path) == "reports") && !strings.HasSuffix(path, ".tmp") && os.Rename(path, path+".tmp") == nil {
 			path += ".tmp" // first: a stop half way leaves nothing that counts
 		}
 		_ = os.Remove(path + "/marks")
@@ -394,7 +394,8 @@ func dropKept(path string) {
 }
 
 func dropEmptyKept(folder string) {
-	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") {
+	_ = os.Remove(folder + "/apart")
+	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") && !lexistsThere(folder+"/apart") {
 		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
@@ -403,7 +404,7 @@ func dropEmptyKept(folder string) {
 }
 
 // sweepKept: what no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now.
-func sweepKept(place, mine string) {
+func sweepKept(place, mine string, say func(string)) {
 	stores, _ := os.ReadDir(place)
 	for _, e := range stores {
 		folder := filepath.Join(place, e.Name())
@@ -418,12 +419,21 @@ func sweepKept(place, mine string) {
 				_ = os.Remove(path + "/gone")
 			} else if st, err := os.Stat(path + "/gone"); err != nil {
 				_ = os.WriteFile(path+"/gone", nil, 0o600) // the days are counted from now on
-			} else if time.Since(st.ModTime()) > keptForgotten {
+			} else if time.Since(st.ModTime()) <= keptForgotten {
+				return
+			} else if strings.HasPrefix(filepath.Base(path), "all-") && !lexistsThere(path+"/held") { // nobody was told of them
+				if os.WriteFile(path+"/held", nil, 0o600) == nil && os.Chtimes(path+"/gone", time.Now(), time.Now()) == nil {
+					say(fmt.Sprintf("NOTE an ajx was killed in `%s`, and nobody looked since. The files of the project as they were then lie in `%s/f`. Take what you need: ajx deletes them in 90 days.", out, path))
+				}
+			} else {
 				dropKept(path)
 			}
 		}
 		for _, name := range append(allsIn(folder), "reports") {
 			old(folder+"/"+name, out)
+		}
+		for _, place := range util.GlobIn(folder, "apart/*") {
+			old(place, "") // the days are counted from the start
 		}
 		runs, _ := os.ReadDir(folder + "/runs")
 		for _, run := range runs {
@@ -1333,6 +1343,9 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 	}
 	head := []any{1, l.before.At, list, encoded(l.before.Folder)}
+	if !isDir(l.before.Folder) {
+		head[0] = 2 // the folder itself was gone: it is made again
+	}
 	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head)); err != nil {
 		return "", err
 	}
@@ -1880,6 +1893,11 @@ func PutBack(folder string) (said string, err error) {
 	if err != nil {
 		return "", Errorf("%s", cannotRead(real))
 	}
+	head := keptHead(real)
+	project, ok := storedPath(head, 3)
+	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `%s`", project, real)
+	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
@@ -1901,7 +1919,6 @@ func PutBack(folder string) (said string, err error) {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
 	all := []string{real}
-	project, ok := storedPath(keptHead(real), 3)
 	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)

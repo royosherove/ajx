@@ -256,7 +256,7 @@ func runVariant(out, variant string, sp M) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(rd, "journey.md"), []byte(journey), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(rd, "journey.md"), journey, nil); err != nil {
 		return err
 	}
 	var lines strings.Builder
@@ -268,8 +268,7 @@ func runVariant(out, variant string, sp M) error {
 	}
 	digest := evidence.BuildDigest(sp, M{"harness": harness, "model": "example-model", "config": "clean"},
 		state, tel, verify, M{}, evidence.DigestOpts{})
-	if err := os.WriteFile(filepath.Join(rd, "digest.md"),
-		[]byte("> Fictional example; every event below is synthetic.\n\n"+digest), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(rd, "digest.md"), "> Fictional example; every event below is synthetic.\n\n"+digest, nil); err != nil {
 		return err
 	}
 	return render.RunReport(rd)
@@ -304,7 +303,7 @@ func Generate(output string) (string, error) {
 	if err := pyfmt.WriteJSON(marker, M{"generator": "ajx-fictional-example", "synthetic": true}); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(out, "task-prompt.md"), []byte(Task+"\n"), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(out, "task-prompt.md"), Task+"\n", nil); err != nil {
 		return "", err
 	}
 	sp := M{"trial": M{"id": "csv-export-example", "product": "Demo Export CLI", "example": true,
@@ -326,7 +325,7 @@ func Generate(output string) (string, error) {
 		"Each run includes `report.html` and `pretty-journey.html`.\n\n" +
 		"Every event, command, version, model name, and cost is invented. No agent or product " +
 		"was executed. These pages demonstrate the renderer, not benchmark results.\n"
-	if err := os.WriteFile(filepath.Join(out, "README.md"), []byte(readme), 0o644); err != nil {
+	if err := spec.WritePlain(filepath.Join(out, "README.md"), readme, nil); err != nil {
 		return "", err
 	}
 	return out, nil

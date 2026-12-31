@@ -118,7 +118,10 @@ func endLeftWorker(ns *Namespace) (int, error) {
 		}
 	}
 	ended, failed := runner.EndLeftWorkers(out, name, true, say)
-	if ended+failed == 0 {
+	if left := runner.LeftElsewhere(out); left != "" {
+		say(left)
+		failed++
+	} else if ended+failed == 0 {
 		say("nothing to end: ajx knows of no worker that a killed ajx left at work for " + out)
 	}
 	code := 0
@@ -158,7 +161,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if len(splitList(ns.Str("runs"))) == 0 {
 			return 2, spec.Errorf("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
 		}
-		if err := runner.BringReports(output, log); err != nil {
+		if dead := spec.DeadLink(output); dead != "" {
+			return 2, spec.Errorf("%s", dead)
+		} else if err := runner.Question(output, false); err != nil {
 			return 2, err
 		}
 		if output == "" || len(util.GlobIn(output, "runs/*/state.json")) == 0 {
@@ -222,6 +227,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 			return 2, err
 		}
 	}
+	if !ns.Bool("dry_run") {
+		defer runner.CleansUp(util.S(util.Get(sp, "trial", "output_dir")))()
+	}
 	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), OnlyRuns: onlyRuns, Stages: stages,
 		KeepWorkspace: ns.Bool("keep_workspace"), CleanedByHand: ns.Bool("cleaned_by_hand"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
 	if err != nil {
@@ -237,13 +245,14 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 			if err != nil {
 				return 2, err
 			}
-			for _, w := range trialWarnings(sp, plan) {
+			said, calm := trialWarnings(sp, plan)
+			for _, w := range said {
 				warnings = append(warnings, util.M{"cell": nil, "text": w})
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
-			for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
+			for _, n := range slices.Concat(calm, spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.LeftOutNotes(sp), spec.FileCheckNotes(sp), spec.OwnNotes(sp, plan), spec.PayerNotes(sp, plan, plan)) {
 				notes = append(notes, n)
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "NOTE %s\n", n)

@@ -335,7 +335,9 @@ def cmd_docs(args):
 
 def cmd_put_back(args):
     from ajx import kept as kept_files
-    said, problem = kept_files.put_back(args.folder)
+    said, problem = project_files.put_back_reports(args.folder)
+    if not said and not problem:
+        said, problem = kept_files.put_back(args.folder)
     if said:
         print(said)
     if problem:
@@ -642,7 +644,7 @@ def cmd_doctor(args):
     if spec:
         for found in waysback.starting_files(spec):
             stops = found.early or found.stops and not spec["setup"]  # no attempt of this trial would start its worker
-            print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
+            print(f"    {'FAILED' if stops else 'NOTE' if found.cured or found.calm else 'WARNING'} {found.text}")
             ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)) + specmod.account_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
@@ -683,6 +685,7 @@ def cmd_doctor(args):
                     print(f"    NOTE {call}")
                 try:
                     if not problem:
+                        project_files.question(spec["trial"][key])
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
                         _lost_outside(whole)
@@ -1296,11 +1299,12 @@ def _task_warnings(spec):
 
 
 def _trial_warnings(spec, plan):
-    """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    """The warnings about the trial as a whole, in the order validate and the dry run print them, and notes about its starting files."""
+    starting, notes = waysback.starting_file_words(spec)
+    return (_task_warnings(spec) + starting + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + cargo_folder.warnings(spec, plan) + specmod.shell_warnings(spec, plan)), notes
 
 
 def cmd_validate(args):
@@ -1325,9 +1329,10 @@ def cmd_validate(args):
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
     unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
-    for warning in util.say_when_slow()(_trial_warnings)(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
+    warnings, calm = util.say_when_slow()(_trial_warnings)(spec, plan)
+    for warning in warnings + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+    for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1460,7 +1465,10 @@ def _end_left_worker(args):
         raise specmod.SpecError("--output names no folder; give the output folder of that worker, or leave the option out")
     out, name = consolemod.end_output(args.trial, args.output)
     ended, failed = left_worker.end(out, name, print)
-    if not ended and not failed:
+    if left := project_files.left_elsewhere(out):
+        print(left)
+        failed = True
+    elif not ended and not failed:
         print(f"nothing to end: ajx knows of no worker that a killed ajx left at work for {out}")
     return 1 if failed else 0
 
@@ -1477,7 +1485,9 @@ def _run(args):
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
-        runner.bring_reports(args.output, log)
+        if dead := specmod.dead_link(args.output):
+            raise specmod.SpecError(dead)
+        project_files.question(args.output)
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
@@ -1512,6 +1522,11 @@ def _run(args):
                                 "(with an environment profile: --stages teardown,release,render,archive)")
     if not args.dry_run and (not stages or "execute" in stages):
         _lost_outside(spec)
+    with contextlib.nullcontext() if args.dry_run else project_files.cleans_up(spec["trial"]["output_dir"]):
+        return _starts(args, spec, stages, only_runs, log)
+
+
+def _starts(args, spec, stages, only_runs, log):
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
                              cleaned_by_hand=args.cleaned_by_hand,
                              keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
@@ -1519,10 +1534,11 @@ def _run(args):
     if args.dry_run:
         # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
         # must not be edited: it gets no such warning.
-        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
+        warnings, calm = ([], []) if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))
+        for warning in warnings:
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+        for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1640,6 +1656,7 @@ def cmd_status(args):
             st["setup_started"] = True
         return st
 
+    asked = project_files.in_question(out)
     for d in runs:
         st = read(d)
         left = abandoned.look(d, st)
@@ -1721,7 +1738,7 @@ def cmd_status(args):
         for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
             if notes:
                 verified += words + notes[0][:400] + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
-        print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
+        print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {'in question' if d.name in asked else verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]
             elapsed = f"{elapsed:.1f}s" if elapsed is not None else "unknown"
@@ -1806,8 +1823,7 @@ def cmd_status(args):
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
-    bad = bad or project_files.gone_reports(out)
-    project_files.sees_reports(out)
+    bad = bad or project_files.unsettled(out)
     return 1 if bad else 0
 
 
@@ -1905,15 +1921,14 @@ def _run_state(run_dir, spec=None):
     run, out = path.parent, path.parents[2]
 
     def damaged():
-        if run.name in kept_reports.left(out):
-            return specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
-                                     f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
+        try:
+            project_files.question(out)
+        except specmod.SpecError as exc:
+            return exc
         if not specmod.in_plan(out, spec, run.name):
             return specmod.SpecError(f"missing or invalid run state: {path}; the plan has no {run.name}, and the folder holds files with names that ajx gives. "
                                      f"Keep it, but move `{run}` out of `runs/` and repeat this: the other attempts stay as they are, and none is run again for it")
-        return specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
-                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
-                                 "another attempt")
+        return specmod.SpecError(f"missing or invalid run state: {path}; {specmod.no_state(run)}")
     for attempt in range(6):
         # List first, read second: a runner saves the state before any other file, so a folder
         # listed with other files had its state by then.
@@ -1932,7 +1947,7 @@ def _run_state(run_dir, spec=None):
             return st
         if st is not None:
             raise damaged()
-        if kept_reports.nothing_began(names):
+        if kept_reports.nothing_began(run_dir):
             return {"stages": {}}
         # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
         if attempt == 5 or any(name not in ("state.json", "state.json.tmp", ".gitignore") for name in names):
@@ -2030,7 +2045,7 @@ def cmd_export(args):
             return _fail("export: --format issue needs --ask with an ask id such as ASK-001")
         if not re.fullmatch("[Aa][Ss][Kk]-[0-9]{1,9}", args.ask):
             return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
-    runner.others_aside(out, lambda line: print(line, file=sys.stderr))
+    project_files.question(out)
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
         known = [p.name for p in specmod.attempts_in(out, spec)] if (out / "runs").is_dir() else []
@@ -2118,7 +2133,7 @@ def _report(args):
         except OSError:
             pass  # nobody reads the notes: the pages are still written
 
-    runner.others_aside(out, log)
+    project_files.question(out)
     changed = runner.inputs_since(spec).since()
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])

@@ -436,7 +436,7 @@
     "network devnet",
     "volume shop_data"
    ],
-   "held": "container shop-db-1, volume shop_data",
+   "held": "container shop-db-1, volume shop_data. It may be the attempt's: the notes folder HERE/trial.toml/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/trial.toml/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name",
    "theirs": true
   },
   {
@@ -795,6 +795,141 @@
    "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#-p shop down#-p w1-$(basename $PWD) down#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p w1-$(basename $PWD) up -d; docker compose -p w1-$(basename $PWD) down; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done; docker compose -p w1-$(basename $PWD) up -d'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; ajx run trial.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
    "left": [],
    "held": ""
+  },
+  {
+   "name": "no folder for the notes: what somebody made while the worker worked is held",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'w1\\t\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; touch HERE/end; wait; cat a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/state/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name"
+  },
+  {
+   "name": "the same, and the folder is right again before the cleanup",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'w1\\t\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; rm HERE/state/ajx; touch HERE/end; wait; cat a.log",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1. It may be the attempt's: the notes folder HERE/state/ajx/docker cannot be written (make room when the disk is full, else make it and each folder above it one that you can write in: look with `ls -ld HERE/state/ajx/docker`), so ajx holds all that has neither its run token nor its workspace's name"
+  },
+  {
+   "name": "no folder for the notes: a leftover of the same trial goes",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -i.bak 's/down -v/down/' trial.toml; ajx run trial.toml --no-synthesis; sed -i.bak -e 's/compose -p shop up -d/volume ls/' -e 's/compose -p shop down/& -v/' -e 's/^output_dir = .*/output_dir = \"own2\"/' trial.toml; rm HERE/state/ajx; mkdir -p HERE/state/ajx/docker; echo '{' >HERE/state/ajx/docker/0123456789; ajx run trial.toml --no-synthesis",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "the same, and its name has the run token",
+   "volume": false,
+   "run": "mkdir HERE/state; touch HERE/state/ajx; sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm $AJX_RUN_TOKEN-w1#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker volume create $AJX_RUN_TOKEN-w1; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; touch HERE/end; wait; cat a.log",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "a volume that the person put into the stack of another attempt at work",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; printf 'more\\tshop\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm more#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; touch HERE/end; wait; cat b.log",
+   "left": [
+    "container shop-db-1",
+    "volume more",
+    "volume shop_data"
+   ],
+   "held": "volume more"
+  },
+  {
+   "name": "a worker's stack stands while another attempt begins that has nothing to do with it, also when that one is called again",
+   "volume": false,
+   "run": "sed -e 's#^output_dir = .*#output_dir = \"c/own\"#' -e 's#docker compose -p shop down -v#docker compose -p shop down -v#' -e 's#docker compose -p shop up -d#true#' -e 's#\"-c\", '\\'''\\'''\\''true'\\'''\\'''\\''#\"-c\", '\\'''\\'''\\''docker compose -p shop up -d; touch HERE/in; while [ ! -e HERE/end ]; do sleep .1; done'\\'''\\'''\\''#' trial.toml >t0.toml; ajx run t0.toml --no-synthesis >a.log 2>&1 & while [ ! -e HERE/in ]; do sleep .1; done; sed -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#true#' trial.toml >t1.toml; ajx run t1.toml --no-synthesis >b.log 2>&1; ajx run t1.toml --runs a-r1 --stages teardown,render >>b.log 2>&1; touch HERE/end; wait; cat b.log a.log",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "what the person made after a preflight failed",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; ajx run trial.toml --no-synthesis; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; printf 'n9\\tn1\\t\\t2026-02-02 00:00:00 +0000 UTC\\n' >>HERE/d/n; printf 'c9\\tc1\\t\\t\\n' >>HERE/d/c; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [
+    "container c1",
+    "network n1",
+    "volume w1"
+   ],
+   "held": "volume w1, network n1, container c1"
+  },
+  {
+   "name": "the same, and docker does not answer when the attempt is prepared again",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"rm -f HERE/d/off; test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >>HERE/d/v; printf 'n9\\tn1\\t\\t2026-02-02 00:00:00 +0000 UTC\\n' >>HERE/d/n; touch HERE/ok; touch HERE/d/off; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1",
+    "volume w1"
+   ],
+   "held": "volume w1, network n1"
+  },
+  {
+   "name": "what the preflight itself made goes, also after three tries",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/made || { docker volume create w1; docker network create n1; docker run -d --name c1; touch HERE/made; }; test -e HERE/ok\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; ajx run trial.toml --no-synthesis; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [],
+   "held": ""
+  },
+  {
+   "name": "a network that the person made before the rest of the stages",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; ajx run trial.toml --stages prepare,execute; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": ""
+  },
+  {
+   "name": "what the person made after a kill in a preflight, and docker is off when the attempt is prepared again",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"rm -f HERE/d/off; docker volume create other; test -e HERE/ok || kill -9 $PPID\"\\n' >>trial.toml; ajx run trial.toml --no-synthesis; rm -rf HERE/state/ajx/docker/guard-*; sleep 1.1; printf 'w1\\t\\t%s\\n' $(date -u +%Y-%m-%dT%H:%M:%SZ) >>HERE/d/v; printf 'n9\\tn1\\t\\t2026-02-02 00:00:00 +0000 UTC\\n' >>HERE/d/n; sleep 1.1; touch HERE/ok; touch HERE/d/off; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1",
+    "volume other",
+    "volume other",
+    "volume w1"
+   ],
+   "held": "volume w1, network n1"
+  },
+  {
+   "name": "what the person made after the preparation alone",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; ajx run trial.toml --stages prepare; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": ""
+  },
+  {
+   "name": "the same after the worker, and the cleanup names nothing",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker network ls --format \"network {{.Name}}\" | sed s/network.// | xargs docker network rm#' trial.toml; ajx run trial.toml --stages prepare,execute; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": "network n1"
+  },
+  {
+   "name": "what the person made while a preflight waited, which then failed",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker volume rm w1; docker network rm n1; docker rm -f c1#' trial.toml; printf '[[preflight]]\\nname = \"p\"\\nrun = \"test -e HERE/ok || { cat HERE/mine >>HERE/d/v; exit 1; }\"\\n' >>trial.toml; printf 'w1\\t\\t2026-02-02T00:00:00Z\\n' >HERE/mine; ajx run trial.toml --no-synthesis; touch HERE/ok; ajx run trial.toml --no-synthesis",
+   "left": [
+    "volume w1"
+   ],
+   "held": "volume w1"
+  },
+  {
+   "name": "docker was off for the whole of the ajx before, and the cleanup names nothing",
+   "volume": false,
+   "run": "sed -i.bak -e 's#docker compose -p shop up -d#true#' -e 's#docker compose -p shop down -v#docker network ls --format \"network {{.Name}}\" | sed s/network.// | xargs docker network rm#' trial.toml; touch HERE/d/off; ajx run trial.toml --stages prepare,execute; rm HERE/d/off; sleep 1.1; printf \"n9\\tn1\\t\\t$(date -u '+%Y-%m-%d %H:%M:%S') +0000 UTC\\n\" >>HERE/d/n; sleep 1.1; ajx run trial.toml --no-synthesis",
+   "left": [
+    "network n1"
+   ],
+   "held": "network n1"
   }
  ]
 }
