@@ -81,7 +81,7 @@ class OnboardingTest(unittest.TestCase):
                     self.assertEqual(cli.main(["init", str(trial), "--product", "demo", "--task", "Install demo."]), 0)
                 return next(line for line in output.getvalue().splitlines() if line.startswith("Next: ")).split(" Validate ")[0]
             self.assertEqual(told(), f"Next: describe the task in {own}.")   # it is not there
-            for text, missing in ((b" \n", True), (b"\xff", True), (cli.PROMPT_TEMPLATE.encode(), True), (b"Do it.", False)):
+            for text, missing in ((b" \n", True), (b"\xff", True), ("\u00a0".encode(), False), (cli.PROMPT_TEMPLATE.encode(), True), (b"Do it.", False)):
                 with self.subTest(text=text):
                     own.write_bytes(text)
                     self.assertEqual(told(), f"Next: describe the task in {own}." if missing else "Next:")
@@ -89,6 +89,13 @@ class OnboardingTest(unittest.TestCase):
             os.mkfifo(own)
             self.assertEqual(told(), f"Next: describe the task in {own}.")
             self.assertEqual(told("5"), "Next:")   # no name: the file that init wrote
+
+    def test_init_without_an_open_output_ends_well(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = subprocess.run(["/bin/sh", "-c", '"$@" >&-', "sh", sys.executable, str(SKILL / "bin" / "ajx"),
+                                  "init", tmp, "--product", "demo"], capture_output=True, text=True)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
 
     def test_init_next_line_of_a_kept_trial_that_cannot_be_read_or_printed(self):
         import subprocess, sys
