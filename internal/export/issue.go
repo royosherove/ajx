@@ -305,6 +305,10 @@ var (
 
 const keyGone = "<private key removed>"
 
+// keyValue is in front of a row that was hidden: where it stands again it goes
+// after all rules.
+const keyValue = "\ue005"
+
 // A private key that a tool prints as plain text (openssl pkey -text, certtool
 // -k): a label, then rows of hex pairs. This runs last, so that it can only hide
 // more: a row can hold a marker already. Else it has 8 pairs or more: a MAC
@@ -331,8 +335,8 @@ var (
 // hidePrintedKeys puts one marker for the rows of hex below a private label, up
 // to another label or the fourth line that is none. A row that follows another
 // right away goes into its marker, with the private labels between them.
-func hidePrintedKeys(text string) string {
-	text = printedInLineRe.ReplaceAllString(text, "${1}"+keyGone)
+func (k *masker) hidePrintedKeys(whole string) string {
+	text := printedInLineRe.ReplaceAllString(whole, "${1}"+keyGone)
 	var out []string
 	first, kept, left, more, indent := -1, "", 0, false, "" // first: where in out the marker belongs; more: the last row ends with a colon
 	ends := append(lineEndRe.FindAllStringIndex(text, -1), []int{len(text), len(text)})
@@ -374,7 +378,13 @@ func hidePrintedKeys(text string) string {
 		}
 		out = append(out, line, lineEnd)
 	}
-	return strings.Join(out, "")
+	text = strings.Join(out, "")
+	for _, row := range hexRowRe.FindAllString(whole, -1) {
+		if strings.Count(whole, row) > strings.Count(text, row) {
+			k.found = append(k.found, keyValue+row)
+		}
+	}
+	return text
 }
 
 // Mask replaces what the patterns find with markers and counts the hits per
@@ -445,7 +455,12 @@ func (k *masker) mask(text string, named bool) string {
 	text = strings.ReplaceAll(text, grouped, " ")
 	k.found = append(k.found, leftBehind(text)...)
 	keys := strings.Count(text, keyGone)
-	text = hidePrintedKeys(text)
+	text = k.hidePrintedKeys(text)
+	for _, value := range k.known {
+		if row, ok := strings.CutPrefix(value, keyValue); ok {
+			text = strings.ReplaceAll(text, row, secretMarker)
+		}
+	}
 	if n := strings.Count(text, keyGone) - keys; k.counts != nil && n > 0 {
 		k.counts["private key"] += n
 	}
@@ -826,6 +841,10 @@ func knownValues(found []string) []string {
 		if strings.HasPrefix(value, plainMark) {
 			continue
 		}
+		if strings.HasPrefix(value, keyValue) {
+			known[value] = true
+			continue
+		}
 		texts := append(written(strings.ReplaceAll(value, grouped, " ")), written(strings.ReplaceAll(value, grouped, ""))...)
 		plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
 		if err == nil && !bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
@@ -978,7 +997,7 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	}
 	text := strings.Join(w.parts, "\n")
 	return text, M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
-		"masked": masked, "masked_order": maskedOrder, "could_be_secret": leftItems(text, hidden), "warnings": warnings}, nil
+		"masked": masked, "masked_order": maskedOrder, "could_be_secret": append(leftItems(text, hidden), rowsLeft(text)...), "warnings": warnings}, nil
 }
 
 func (w *writer) ask(askID string, ask M, name string, run, state M, events map[string]M) {
@@ -1090,7 +1109,8 @@ func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, er
 		_, err := os.Lstat(filepath.Join(dest, name))
 		return err == nil
 	}
-	if words := leftFile(name); len(left) > mostTold || exists(words) { // a list of an earlier export does not stay
+	plain, _ := splitLeft(left)
+	if words := leftFile(name); len(plain) > mostTold || exists(words) { // a list of an earlier export does not stay
 		names, contents = append(names, words), append(contents, allLeft(left, name))
 	}
 	for _, name := range names {

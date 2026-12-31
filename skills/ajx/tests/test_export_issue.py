@@ -500,6 +500,16 @@ class AskIssueTest(unittest.TestCase):
         self.assertEqual((told[1], told[2], told[21]), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 24 more like these"))
         self.assertEqual((told[22], len(told)), ("All 44 words are in ASK-001-words.txt, in the same folder. Look there too before you post.", 23))
 
+    def test_rows_of_hex_that_are_left_are_named_with_their_lines(self):
+        """The same as the Go CLI's TestRowsOfHexThatAreLeftAreNamed: a key that no rule hid, not a MAC address, an IPv6 address or a time."""
+        row = ":".join(["a4", "b1", "c2"] * 5)
+        text = (f"x\nOutput:\n<li>priv:</li>\n[32m    {row}:\n    {row}:\n    a4:b1:c2:<secret removed>\n    0c:0d\n"
+                f"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint={row}")
+        left = export_issue.issue_left.words_left("Falcon2019!") + export_issue.issue_left.rows_left(text)
+        self.assertEqual(export_issue.issue_left.told(left, "x.md").split("\n")[1:], [
+            "  line 1: Falcon2019!", "In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post:",
+            "  lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...", "  line 9: a4:b1:c2:a4:b1:c2:a4:b1..."])
+
     def test_a_word_hidden_at_one_place_is_named_at_the_other(self):
         """A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase."""
         packages = "curl make wget nano tree gawk grep patch sudo zip unzip rsync"

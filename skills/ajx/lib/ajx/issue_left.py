@@ -203,6 +203,25 @@ def words_left(text, hidden=()):
     return [item for _, _, item in sorted(out, key=lambda item: (item[0], len(stems[item[0]][_DIGITS.sub("", item[2]["word"])]) if item[0] else 0, item[1]))]
 
 
+HEX_ROW = re.compile("[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}")   # 8 pairs or more: no MAC address, no time
+_ROW_GOES_ON = re.compile("(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+$|^[ \t]*[0-9A-Fa-f]{2}$")   # one that is half hidden, the short last one
+
+
+def rows_left(text):
+    """[{"lines": [N, ...], "word": the first signs, "key": True}]: the rows of hex pairs, as of a key that a tool printed.
+    Rows below each other are one."""
+    out, last = [], -1
+    for number, line in enumerate(text.split("\n"), 1):
+        row = HEX_ROW.search(line)
+        below = last == number - 1
+        if row and not below:
+            out.append({"lines": [], "word": row.group()[:23] + "...", "key": True})
+        if row or below and _ROW_GOES_ON.search(line):
+            out[-1]["lines"].append(number)
+            last = number
+    return out
+
+
 def _line(item, most=_MOST_LINES):
     return f"line {', '.join(map(str, item['lines'][:most]))}{', ...' if len(item['lines']) > most else ''}: "
 
@@ -211,8 +230,18 @@ def _short(word):
     return word[:_MOST_SHOWN] + "..." if len(word) > _MOST_SHOWN else word
 
 
+def _ranges(item):
+    """lines 5 to 9: """
+    first, last = item["lines"][0], item["lines"][-1]
+    return f"lines {first} to {last}: " if last > first else f"line {first}: "
+
+
 def told(left, name):
     """The list for the terminal."""
+    keys, left = [item for item in left if "key" in item], [item for item in left if "key" not in item]
+    if keys:
+        return "\n".join([*([told(left, name)] if left else []), f"In {name}, each of these could be a key or a fingerprint. Take out what is a key before you post:",
+                          *("  " + _ranges(item) + item["word"] for item in keys)])
     if not left:
         return f"AJX names no word in {name}. That proves nothing."
     if len(left) <= MOST_TOLD:

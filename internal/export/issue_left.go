@@ -411,6 +411,51 @@ func leftItems(text string, hidden []string) []any {
 	return items
 }
 
+var hexRowRe = regexp.MustCompile(`[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}`) // 8 pairs or more: no MAC address, no time
+
+// rowGoesOnRe is a row that is half hidden, or the short last one.
+var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+$|^[ \t]*[0-9A-Fa-f]{2}$`)
+
+// rowsLeft are the rows of hex pairs, as of a key that a tool printed: lines,
+// word (the first signs) and key. Rows below each other are one.
+func rowsLeft(text string) []any {
+	items := []any{}
+	last := -1
+	for i, line := range strings.Split(text, "\n") {
+		row := hexRowRe.FindString(line)
+		if row == "" && (last != i || !rowGoesOnRe.MatchString(line)) {
+			continue
+		}
+		if last != i {
+			items = append(items, M{"lines": []any{}, "word": row[:23] + "...", "key": true})
+		}
+		item := items[len(items)-1].(M)
+		item["lines"], last = append(util.List(item["lines"]), int64(i+1)), i+1
+	}
+	return items
+}
+
+// lineRange is "lines 5 to 9: ".
+func lineRange(item M) string {
+	lines := util.List(item["lines"])
+	if len(lines) > 1 {
+		return fmt.Sprintf("lines %d to %d: ", lines[0], lines[len(lines)-1])
+	}
+	return fmt.Sprintf("line %d: ", lines[0])
+}
+
+// splitLeft parts the words from the rows of hex.
+func splitLeft(left []any) (words, keys []any) {
+	for _, item := range left {
+		if item.(M)["key"] != nil {
+			keys = append(keys, item)
+		} else {
+			words = append(words, item)
+		}
+	}
+	return words, keys
+}
+
 func leftLine(item M, most int) string {
 	var at []string
 	for k, n := range util.List(item["lines"]) {
@@ -434,6 +479,18 @@ func shortWord(item M) string {
 // LeftLines is the list for the terminal; left is could_be_secret of
 // AskIssue's summary.
 func LeftLines(left []any, name string) string {
+	left, keys := splitLeft(left)
+	if len(keys) > 0 {
+		var lines []string
+		if len(left) > 0 {
+			lines = append(lines, LeftLines(left, name))
+		}
+		lines = append(lines, "In "+name+", each of these could be a key or a fingerprint. Take out what is a key before you post:")
+		for _, item := range keys {
+			lines = append(lines, "  "+lineRange(item.(M))+item.(M)["word"].(string))
+		}
+		return strings.Join(lines, "\n")
+	}
 	if len(left) == 0 {
 		return "AJX names no word in " + name + ". That proves nothing."
 	}
