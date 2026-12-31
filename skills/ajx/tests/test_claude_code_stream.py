@@ -339,8 +339,8 @@ class MultiResultNormalizeTest(unittest.TestCase):
             with self.subTest(between=between), tempfile.TemporaryDirectory() as tmp:
                 raw = Path(tmp) / "execute.raw.jsonl"
                 output = util._Recording(raw, pieces=True)
-                for record in (said("first q7blueotter"), tool, said("Again: q7blu")):
-                    output.write(record)
+                for text in ("first q7blueotter", None, "Again: q7blu"):
+                    output.write(said(text) if text else tool)
                     time.sleep(0.02)
                 opened = stream_note(raw).read_bytes().replace(b"q7blueotter", b"taken out by the owner")
                 if between:
@@ -354,12 +354,12 @@ class MultiResultNormalizeTest(unittest.TestCase):
                     with mock.patch.object(util.os, "pwrite", saved):
                         output.write(said("eotter."))
                 else:
-                    for record in (said("eotter."), tool):
-                        output.write(record)
+                    for text in ("eotter.", None):
+                        output.write(said(text) if text else tool)
                     time.sleep(0.02)
                     stream_note(raw).write_bytes(opened)
-                for record in (said("go on"), tool, said("done")):
-                    output.write(record)
+                for text in ("go on", None, "done"):
+                    output.write(said(text) if text else tool)
                     time.sleep(0.02)
                 output.close()
                 texts = [ev["text"] for ev in plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")["events"] if ev["kind"] == "text"]
