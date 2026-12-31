@@ -504,11 +504,11 @@ class AskIssueTest(unittest.TestCase):
         """The same as the Go CLI's TestRowsOfHexThatAreLeftAreNamed: a key that no rule hid, not a MAC address, an IPv6 address or a time."""
         row = ":".join(["a4", "b1", "c2"] * 5)
         text = (f"x\nOutput:\n<li>priv:</li>\n[32m    {row}:\n    {row}:\n    a4:b1:c2:<secret removed>\n    0c:0d\n"
-                f"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint={row}")
+                f"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint={row}\n| 0c:0d |\nok 10:00:01")
         left = export_issue.issue_left.words_left("Falcon2019!") + export_issue.issue_left.rows_left(text)
         self.assertEqual(export_issue.issue_left.told(left, "x.md").split("\n")[1:], [
-            "  line 1: Falcon2019!", "In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post:",
-            "  lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...", "  line 9: a4:b1:c2:a4:b1:c2:a4:b1..."])
+            "  line 1: Falcon2019!", "In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:",
+            "  lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...", "  lines 9 to 10: a4:b1:c2:a4:b1:c2:a4:b1..."])
 
     def test_a_word_hidden_at_one_place_is_named_at_the_other(self):
         """A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase."""

@@ -414,7 +414,7 @@ func leftItems(text string, hidden []string) []any {
 var hexRowRe = regexp.MustCompile(`[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}`) // 8 pairs or more: no MAC address, no time
 
 // rowGoesOnRe is a row that is half hidden, or the short last one.
-var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+$|^[ \t]*[0-9A-Fa-f]{2}$`)
+var rowGoesOnRe = regexp.MustCompile(`(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$`)
 
 // rowsLeft are the rows of hex pairs, as of a key that a tool printed: lines,
 // word (the first signs) and key. Rows below each other are one.
@@ -431,6 +431,9 @@ func rowsLeft(text string) []any {
 		}
 		item := items[len(items)-1].(M)
 		item["lines"], last = append(util.List(item["lines"]), int64(i+1)), i+1
+		if row == "" && !strings.Contains(line, secretMarker) { // below the short one comes no other: 10:00:01 can end each line of a log
+			last = -1
+		}
 	}
 	return items
 }
@@ -485,7 +488,7 @@ func LeftLines(left []any, name string) string {
 		if len(left) > 0 {
 			lines = append(lines, LeftLines(left, name))
 		}
-		lines = append(lines, "In "+name+", each of these could be a key or a fingerprint. Take out what is a key before you post:")
+		lines = append(lines, "In "+name+", each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:")
 		for _, item := range keys {
 			lines = append(lines, "  "+lineRange(item.(M))+item.(M)["word"].(string))
 		}

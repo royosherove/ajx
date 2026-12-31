@@ -204,7 +204,7 @@ def words_left(text, hidden=()):
 
 
 HEX_ROW = re.compile("[0-9A-Fa-f]{2}(?::[ \t]*[0-9A-Fa-f]{2}){7,}")   # 8 pairs or more: no MAC address, no time
-_ROW_GOES_ON = re.compile("(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+$|^[ \t]*[0-9A-Fa-f]{2}$")   # one that is half hidden, the short last one
+_ROW_GOES_ON = re.compile("(?:[0-9A-Fa-f]{2}:){2}<secret removed>|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+[^0-9A-Za-z]*$|^[ \t]*[0-9A-Fa-f]{2}$")   # one that is half hidden, the short last one
 
 
 def rows_left(text):
@@ -218,7 +218,7 @@ def rows_left(text):
             out.append({"lines": [], "word": row.group()[:23] + "...", "key": True})
         if row or below and _ROW_GOES_ON.search(line):
             out[-1]["lines"].append(number)
-            last = number
+            last = number if row or "<secret removed>" in line else 0   # below the short one comes no other: 10:00:01 can end each line of a log
     return out
 
 
@@ -240,7 +240,7 @@ def told(left, name):
     """The list for the terminal."""
     keys, left = [item for item in left if "key" in item], [item for item in left if "key" not in item]
     if keys:
-        return "\n".join([*([told(left, name)] if left else []), f"In {name}, each of these could be a key or a fingerprint. Take out what is a key before you post:",
+        return "\n".join([*([told(left, name)] if left else []), f"In {name}, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:",
                           *("  " + _ranges(item) + item["word"] for item in keys)])
     if not left:
         return f"AJX names no word in {name}. That proves nothing."
