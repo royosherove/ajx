@@ -101,11 +101,14 @@ func (w *saidWords) add(record []byte) {
 	row, _ := DecodeJSON(record)
 	ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 	of, key, parts := piecesIn(MapOr(ev))
-	if _, last := w.note.writeAt(nil, 0); last[2] != w.edits { // a text that is not over can end what a person took out: it gets no end, and no more of it is kept
-		w.edits, w.at = last[2], max(last[0], 3*noteLineSize)
-		for text := range w.shown {
-			w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
-			w.shown[text] = [2]int64{0, -1}
+	if _, last := w.note.writeAt(nil, 0); last[2] != w.edits {
+		w.edits = last[2]
+		if WordsCut(w.note.file.Name()) { // not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
+			w.at = max(last[0], 3*noteLineSize)
+			for text := range w.shown {
+				w.waits = fmt.Appendf(w.waits, "\n[ajx: %s]\n", text)
+				w.shown[text] = [2]int64{0, -1}
+			}
 		}
 	}
 	if of != "" && of != w.of {

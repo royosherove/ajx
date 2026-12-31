@@ -709,8 +709,7 @@ class _SaidWords:
     def __init__(self, note):
         self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, note.last[2], b"", "", {}   # waits: for a full disk. of: whose text grows at the end
 
-    def over(self, of="other"):
-        """The text at the end is over, when `of` is another one. Only a text with its end counts in the report."""
+    def over(self, of="other"):   # only a text with its end counts in the report
         if of and of != self.of:
             self.waits += b"\n[ajx: end]\n" if self.of and self.shown.get(self.of, (0, 0))[1] >= 0 else b""
             self.of = ""
@@ -719,8 +718,9 @@ class _SaidWords:
     def look(self):
         with suppress(OSError, ValueError):
             self.note.write_at(b"", 0)
-        if self.note.last[2] != self.edits:   # a text that is not over can end what a person took out: it gets no end, and no more of it is kept
-            self.edits, self.at = self.note.last[2], max(self.note.last[0], _WORDS_AT)
+        before, self.edits = self.edits, self.note.last[2]
+        if before != self.edits and words_cut(self.note.file.name):   # not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
+            self.at = max(self.note.last[0], _WORDS_AT)
             self.waits += "".join(f"\n[ajx: {of}]\n" for of in self.shown).encode("utf-8", "surrogatepass")
             self.shown = dict.fromkeys(self.shown, (0, -1))
 
