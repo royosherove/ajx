@@ -772,6 +772,9 @@ func TestNoRecordedFormLeaks(t *testing.T) {
 			if counts["secret"] != strings.Count(c[1], "<secret removed>") {
 				t.Errorf("Mask(%q) counted %d secrets", c[0], counts["secret"])
 			}
+			if counts["private key"] != strings.Count(c[1], "<private key removed>") {
+				t.Errorf("Mask(%q) counted %d private keys", c[0], counts["private key"])
+			}
 		}
 		for _, text := range kept {
 			text = strings.ReplaceAll(text, "{V}", value)

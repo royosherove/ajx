@@ -58,6 +58,7 @@ type BaseHarness struct {
 	BinaryName     string
 	VersionArgv    []string
 	CanResume      bool // can re-enter the worker's own session to self-narrate
+	SaysInPieces   bool // its words come in small pieces, which Normalize joins
 	CanReport      bool // fresh reporting call with restricted tool permissions
 	CleanSupported bool // can run with user skills/memory/MCP/instructions disabled
 	EnforcesBudget bool // stops a worker at [trial] max_budget_usd
@@ -216,7 +217,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
-			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray})
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray, Pieces: b.SaysInPieces})
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over

@@ -18,7 +18,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import inputfiles, kept
+from . import inputfiles, kept, util
 from .util import edited_page, file_id, keep_page, kept_pages, page_marked, own_folder, read_json, write_json, write_text, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
@@ -466,7 +466,7 @@ class Reports:
                 wrote(path)
                 continue
             try:
-                if copy and (_printed_note(file) or there.st_size < copy.st_size and _grows(file) and _starts_as(second, path)):   # or what had been printed until then
+                if copy and (_printed_note(file) and not util.words_cut(path) or there.st_size < copy.st_size and _grows(file) and _starts_as(second, path)):   # or what had been printed until then
                     os.unlink(path)
                 else:
                     self._moves(path, f"{aside}/{file}")
@@ -786,7 +786,7 @@ def _starts_as(longer, path):
 
 
 def _printed_note(file):
-    """util.stream_note, which no person writes."""
+    """util.stream_note. The agent's words are in it, and a person can have taken a secret out of them: util.words_cut."""
     return os.path.basename(file).startswith("runner.printed.")
 
 

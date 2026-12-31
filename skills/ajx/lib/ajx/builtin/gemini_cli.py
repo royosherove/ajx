@@ -10,6 +10,7 @@ from ..base import (auth_args, Auth, Harness, empty_telemetry, finish_tool, perm
                     text_event, tool_event)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
+from ..taken_out import said_now
 
 
 @register("harness", "gemini-cli")
@@ -17,6 +18,7 @@ class GeminiCli(Harness):
     binary = "gemini"
     version_argv = ["gemini", "--version"]
     can_resume = True
+    says_in_pieces = True
     clean_supported = False       # ~/.gemini settings/GEMINI.md/extensions are always read
     default_auth = "gemini-login"
     takes = ("model", "permission_args")
@@ -54,7 +56,7 @@ class GeminiCli(Harness):
                               limitations=["gemini-cli adapter not verified live by ajx tests",
                                            "gemini-cli reads ~/.gemini config; cannot be made clean"])
         calls, events, texts, buf, buf_at, result, tool_ids = {}, [], [], [], None, None, set()
-        for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
+        for at, ev, _ in said_now(ctx["run_dir"] / f"{stage}.raw.jsonl", ctx.get("state")):
             if not ev:
                 continue
             ts = ev.get("timestamp") if isinstance(ev.get("timestamp"), str) else at
