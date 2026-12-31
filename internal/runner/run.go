@@ -3237,6 +3237,12 @@ func (r *Run) stageRender() error {
 	if _, err := render.WriteRunJSON(r.Spec, r.Cell, r.Rep, r.RunDir, r.State, r.Harness, r.Auth, r.Runner); err != nil {
 		return err
 	}
+	made, err := os.Lstat(filepath.Join(r.RunDir, "events.jsonl"))
+	for _, name := range []string{"execute.raw.jsonl", "runner.printed.execute.json"} {
+		if is, no := os.Lstat(filepath.Join(r.RunDir, name)); err == nil && no == nil && is.ModTime().After(made.ModTime()) && util.OutputChanged(r.RunDir, r.State) == name {
+			r.Log(fmt.Sprintf("[%s] NOTE %s%s, after the events were made from it%s", r.RunID, name, util.WasChanged, r.canHaveIt("report.html and pretty-journey.html, which are made now, and %s can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json")))
+		}
+	}
 	return render.RunReport(r.RunDir)
 }
 

@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -109,6 +110,9 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 	calls := func(tool string) any {
 		return kiro(M{"sessionUpdate": "tool_call", "toolCallId": tool, "title": tool, "kind": "execute"})
 	}
+	over := func(tool string) any {
+		return kiro(M{"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed"})
+	}
 	says := func(text string) any {
 		return M{"type": "message", "role": "assistant", "content": text, "delta": true}
 	}
@@ -118,8 +122,8 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 		events []any
 		whole  []string
 	}{
-		{"kiro-cli", []any{chunk("The key is q7bl"), M{"type": "metadata", "data": M{"sessionId": "s"}}, M{"type": "heartbeat"}, M{"type": "x", "data": nil}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
-			shows("t2", "other"), shows("t1", "lueotter z"), chunk("do"), chunk("ne"), M{"type": "runFinished", "data": M{"finalText": "do"}}},
+		{"kiro-cli", []any{chunk("The key is q7bl"), M{"type": "metadata", "data": M{"sessionId": "s"}}, M{"type": "heartbeat"}, M{"type": "x", "data": nil}, kiro(M{"sessionUpdate": "plan", "status": "completed"}), chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
+			shows("t2", "other"), shows("t1", "lueotter z"), over("t2"), over("t1"), chunk("do"), chunk("ne"), M{"type": "runFinished", "data": M{"finalText": "do"}}},
 			[]string{"The key is q7blueotter.", "a q7blueotter z", "other", "done"}},
 		{"gemini-cli", []any{M{"type": "init", "session_id": "s"}, says("The key is q7bl"), says("ueotter."), M{"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": M{}},
 			M{"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"}, says("do"), says("ne")}, []string{"The key is q7blueotter.", "fine", "done"}},
@@ -149,7 +153,8 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 			{"a hole in a word", func(text string) string {
 				return strings.ReplaceAll(text, "q7blueotter", "q7b"+strings.Repeat("\x00", 40)+"lueotter")
 			},
-				strings.Split(strings.NewReplacer(" q7blueotter.", "", "q7blueotter", " ").Replace(strings.Join(agent.whole, "|")), "|"), note},
+				only("other", "done", "fine"), note},
+			{"changed after a kill: the last text never ended", func(text string) string { return strings.TrimSuffix(text, "\n[ajx: end]\n") }, append(only(agent.whole...)[:len(agent.whole)-1], ""), note},
 			{"errors", nil, agent.whole, "execute.stderr.txt"},
 		} {
 			t.Run(agent.name+" "+tc.name, func(t *testing.T) {
@@ -186,7 +191,7 @@ func TestWordsInPiecesAreFoundAndStayOutOnceCut(t *testing.T) {
 					got = append(got, util.S(util.Or(ev["text"], ev["output"])))
 				}
 				eq(t, got, tc.want, "events")
-				eq(t, tel["final_text"], tc.want[len(tc.want)-1], "final text")
+				eq(t, tel["final_text"], cmp.Or(tc.want[len(tc.want)-1], tc.want[0]), "final text")
 				eq(t, util.OutputChanged(ctx.RunDir, ctx.State), tc.file, "changed")
 			})
 		}

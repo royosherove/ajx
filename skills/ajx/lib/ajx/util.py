@@ -667,14 +667,15 @@ def stream_note(path):
     return Path(path).with_name(f"runner.printed.{Path(path).name.partition('.')[0]}.json")
 
 
-_NOTE_LINE = b'{"bytes": %20d, "sha256": "%s"}\n'
+_NOTE_LINE, _WORDS_AT, _NOTE_LOCK = b'{"bytes": %20d, "sha256": "%s"}\n', 330, threading.Lock()   # the words come after three lines; the errors have one of these
 
 
 class _StreamNote:
     """Writes one of these lines: a person can change the file while the worker works, and a kill leaves no end. Only of the worker's own words."""
 
-    def __init__(self, path, line=0, file=None):
-        self.path, self.line, self.size, self.sum, self.file = str(path), line, 0, hashlib.sha256(), file
+    def __init__(self, path, line=0, first=None):
+        self.path, self.line, self.size, self.sum, self.file = str(path), line, 0, hashlib.sha256(), first and first.file
+        self.last = first.last if first else [0, 0, 0]   # its size and time as ajx left it, and how often it was another one. Not seen: as long as before, in the same tick of the clock
         if not line:
             with suppress(OSError):
                 self.file = stream_note(path).open("w+b", buffering=0) if path.name in ("execute.raw.jsonl", "narrate.raw.jsonl") else None
@@ -688,39 +689,65 @@ class _StreamNote:
             line = _NOTE_LINE % (self.size, self.sum.hexdigest().encode())
             STREAMS[self.path, self.line] = self.sum.hexdigest()
             with suppress(OSError, ValueError):   # it can be behind on a full disk, never before
-                os.pwrite(self.file.fileno(), line, self.line * len(line))
+                self.write_at(line, self.line * len(line))
+
+    def write_at(self, data, at):
+        with _NOTE_LOCK:
+            was, done = os.fstat(self.file.fileno()), 0
+            try:
+                done = os.pwrite(self.file.fileno(), data, at)
+            finally:
+                now = os.fstat(self.file.fileno())
+                changed = [was.st_size, was.st_mtime_ns] != self.last[:2] or now.st_size != max(was.st_size, at + done)
+                self.last[:] = now.st_size, now.st_mtime_ns, self.last[2] + changed
+            return done
 
 
 class _SaidWords:
     """Writes the words, each before its piece is in the raw file."""
 
-    def __init__(self, note):
-        self.note, self.waits, self.of, self.shown = note, b"", "", {}   # waits: for a full disk. of: whose text grows at the end
+    def __init__(self, note):   # shown: each text that is not over, also a tool's when another one speaks. None: a person changed the words before
+        self.note, self.at, self.edits, self.waits, self.of, self.shown = note, _WORDS_AT, note.last[2], b"", "", {}   # waits: for a full disk. of: whose text grows at the end
+
+    def over(self, of):   # only a text with its end counts in the report, and all of it stands before that. A tool is not over when another one speaks
+        if text := self.shown.get(of):
+            self.waits += (self.mark(of) + text if self.of != of or self.far else b"") + b"\n[ajx: end]\n"
+            del self.shown[of]
+        self.of = ""
+
+    def mark(self, of):
+        return f"\n[ajx: {of}]\n".encode("utf-8", "surrogatepass")
+
+    def look(self):
+        self.note.add(b"")   # an older copy of the file has an older digest
+        before, self.edits = self.edits, self.note.last[2]
+        if before != self.edits and words_cut(self.note.file.name):   # not only touched. A text that is not over can end what a person took out: it gets no end, and no more of it is kept
+            self.at = max(self.note.last[0], _WORDS_AT)
+            self.waits, self.shown = b"".join(map(self.mark, self.shown)), dict.fromkeys(self.shown)
 
     def add(self, records):
         for record in records.splitlines():
+            self.look()
             with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
-                row = json.loads(record)
-                of, parts = pieces(json.loads(row["line"]))
+                of, parts = pieces(ev := json.loads((row := json.loads(record))["line"]))
                 if of and of != self.of:
-                    self.of = ""
+                    self.over("said")
                     self.shown.pop("said", None)   # each text of its own
-                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str)):
-                    if not self.of:   # another tool can come between: then a text begins again, as it stands there now
-                        self.of, (start, end) = of, self.shown.get(of, (0, 0))
-                        self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
-                        self.shown[of] = self.end(), 0
-                        self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000))   # the report has 1500 signs of it
-                    self.waits += text.encode("utf-8", "surrogatepass")
-                    self.shown[of] = self.shown[of][0], self.end()
+                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str) and self.shown.get(of, b"") is not None):
+                    was = self.shown.setdefault(of, bytearray())
+                    if not self.of:
+                        self.of, self.far = of, len(was) > 6000   # only the end of it stands here again: enough to find a word after a kill
+                        self.waits += self.mark(row["at"] if of == "said" else of) + was[-6000:]
+                    self.waits += (text := text.encode("utf-8", "surrogatepass"))
+                    was += text
+                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed"):
+                    self.over(of)
             self.flush()   # each: the next one can need what stands there
-
-    def end(self):
-        return 3 * len(_NOTE_LINE % (0, b"0" * 64)) + self.note.size + len(self.waits)
 
     def flush(self):
         with suppress(OSError, ValueError):
-            done = os.pwrite(self.note.file.fileno(), self.waits, self.end() - len(self.waits))
+            done = self.note.write_at(self.waits, self.at)
+            self.at += done
             self.note.add(self.waits[:done])
             self.waits = self.waits[done:]
 
@@ -765,8 +792,8 @@ class _Recording:
 
     def __init__(self, path, room=None, note=None, pieces=False):
         """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here. `note`: of the output, for that of the errors."""
-        self.note = _StreamNote(path, int(bool(note)), note and note.file)   # before the other is emptied
-        lines = () if note else [_StreamNote(path, line, self.note.file) for line in (1, 2)]
+        self.note = _StreamNote(path, int(bool(note)), note)   # before the other is emptied
+        lines = () if note else [_StreamNote(path, line, self.note) for line in (1, 2)]
         self.said = _SaidWords(lines[1]) if pieces and lines and self.note.file else None
         self.file, self.room = path.open("wb", buffering=0), room
         self.size = 0  # whole lines only once a write failed: half a record is cut off again
@@ -819,6 +846,8 @@ class _Recording:
         if not self.lines:
             self.error = None
         if self.said:
+            self.said.look()
+            self.said.over("said")
             self.said.flush()
         self.note.add(b"")   # a full disk can have refused this line
         try:

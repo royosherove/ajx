@@ -55,8 +55,9 @@ def output_changed(run_dir, state):
 def said_now(path, state):
     """stream_records of an agent that speaks in pieces. When a person changed the joined words in the stream_note, these stand in it."""
     words, changed = _words(path, state)
-    now, marks = {}, _SAID_MARK.split(re.sub("\\S{0,200}\0+\\S{0,200}", " ", words) if changed else "")[1:]   # a hole, where a shorter text took the place while the agent went on: the words at its two sides go too
-    for of, text in zip(marks[::2], marks[1::2]):
+    now, marks = {}, _SAID_MARK.split(words if changed else "")[1:]
+    for of, text, over in zip(marks[::2], marks[1::2], [*marks[2::2], ""]):
+        text = "" if "\0" in text or over != "end" else text   # a cut or a kill came before it was over
         now[of] = text if of.startswith("shown") else now.get(of, "") + text
     for at, ev, line in base.stream_records(path):
         if changed and isinstance(ev, dict):
