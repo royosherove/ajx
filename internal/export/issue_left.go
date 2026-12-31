@@ -581,10 +581,11 @@ func rowsLeft(text string) []any {
 	for i, line := range strings.Split(text, "\n") {
 		number, runs, hidden, below := i+1, byteRuns(line), strings.Contains(line, secretMarker), last == i && i > 0
 		if len(runs) == 0 && (hidden || near) {
-			if m := besideHiddenRe.FindStringSubmatchIndex(line); m != nil && len(strings.ReplaceAll(line[m[2]:m[3]], " ", "")) >= 8 {
-				place, row := dumpRowOf(line), line[m[2]:m[3]]
-				if place != nil && place.size >= 4 || strings.ContainsAny(row, "ABCDEFabcdef") && strings.ContainsAny(row, "0123456789") {
-					runs = [][]int{m[2:4]}
+			place := dumpRowOf(line)
+			for _, m := range besideHiddenRe.FindAllStringSubmatchIndex(line, -1) {
+				row := line[m[2]:m[3]]
+				if len(strings.ReplaceAll(row, " ", "")) >= 8 && (place != nil && place.size >= 4 || strings.ContainsAny(row, "ABCDEFabcdef") && strings.ContainsAny(row, "0123456789")) {
+					runs = append(runs, m[2:4])
 				}
 			}
 		}

@@ -286,10 +286,10 @@ def rows_left(text):
     out, last, above, sizes, near = [], -1, [], 0, False   # above: rows that are too short to be named, or hold digits alone, till they are eight bytes or one follows
     for number, line in enumerate(text.split("\n"), 1):
         runs, hidden = byte_runs(line), "<secret removed>" in line
-        if not runs and (hidden or near) and (beside := _BESIDE.search(line)) and len(beside.group(1).replace(" ", "")) >= 8:
+        if not runs and (hidden or near):
             place = dump_row(line)
-            if place and place[3] >= 4 or _LETTER_OF_HEX.search(beside.group(1)) and _DIGIT_OF_HEX.search(beside.group(1)):
-                runs = [beside.span(1)]
+            runs = [m.span(1) for m in _BESIDE.finditer(line) if len(m.group(1).replace(" ", "")) >= 8
+                    and (place and place[3] >= 4 or _LETTER_OF_HEX.search(m.group(1)) and _DIGIT_OF_HEX.search(m.group(1)))]
         near = hidden or bool(runs)
         row = None if hidden or runs else dump_row(line)
         only = None if hidden or runs or row and row[2] else _ONLY_BYTES.fullmatch(line)
