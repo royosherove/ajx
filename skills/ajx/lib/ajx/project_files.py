@@ -493,16 +493,6 @@ def note(record, several=False):
     return " ".join(out)
 
 
-def _follow_project(spec, attempts):
-    """What these attempts lost goes to where their project stands today, when a folder was renamed since. Not for a copy of them: it is another project."""
-    from . import runner   # it imports this module
-    project, trial, out = (spec.get("task") or {}).get("fixture_dir"), spec.get("path") or spec.get("_stood"), os.path.realpath(spec["trial"]["output_dir"])
-    for name, state, _ in attempts if project and trial else ():
-        for folder in _record(state).get("kept") or []:
-            if not runner._locate(f"{out}/runs/{name}", state, spec)[1]:
-                kept.follow_project(folder, os.path.realpath(project), os.path.realpath(trial), out)
-
-
 def lines(spec, attempts):
     """What a person is told of what happened to their own folder: not_back in lines."""
     return [line(part) for part in not_back(spec, attempts)]
@@ -522,8 +512,6 @@ def not_back(spec, attempts, asked=None):
     (an ajx was killed before it looked), earlier. asked: for questions that are asked at once (kept.Asked)."""
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked()
-    if spec:
-        _follow_project(spec, attempts)
     said, places = _parts_of(attempts, asked)
     said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
     for text in later_there(spec["trial"]["output_dir"]) if spec else ():
@@ -687,15 +675,12 @@ def cleans_up(out):
 
 def trial_on_record(out):
     """Stands for the trial of an output folder whose trial file is gone, as far as not_back asks for it."""
-    project = trial = ""
+    project = ""
     with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
         plan = read_json(Path(out) / "matrix-plan.json", {})
-        trial = plan["trial_file"]
-        if os.path.isfile(at := os.path.normpath(os.path.join(os.path.realpath(out), os.path.relpath(trial, plan["output_dir"])))):   # renamed with this folder
-            trial = at
         if project := plan["task_inputs"].get("fixture_dir") or "":
-            project = os.path.normpath(os.path.join(os.path.dirname(trial), project))
-    return {"task": {"fixture_dir": project}, "trial": {"output_dir": str(out)}, "_stood": trial}
+            project = os.path.normpath(os.path.join(os.path.dirname(plan["trial_file"]), project))
+    return {"task": {"fixture_dir": project}, "trial": {"output_dir": str(out)}}
 
 
 def _record(state):
@@ -787,6 +772,13 @@ def later_there(out):
 def left_elsewhere(out):
     """What a killed ajx left at work for this folder under another path, "" for nothing."""
     return "\n".join(part["left"] for part in _asks_elsewhere(out)).strip()
+
+
+def _apart_at(was, folder):
+    """The folders of two paths that have another name; what is below them is the same."""
+    while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder):
+        was, folder = os.path.dirname(was), os.path.dirname(folder)
+    return was, folder
 
 
 def _stood_then(out, place, then):
@@ -1057,7 +1049,7 @@ class Watch:
         if not made or self.run.copied:
             return "", None
         project = os.path.realpath(self.run.spec["task"]["fixture_dir"])
-        was, folder = kept.apart_at(os.path.realpath(made), os.path.realpath(self.run.run_dir))
+        was, folder = _apart_at(os.path.realpath(made), os.path.realpath(self.run.run_dir))
         if project == folder or project.startswith(f"{folder}/"):
             project = was + project[len(folder):]
         return project, kept.store(os.path.dirname(os.path.dirname(made)))

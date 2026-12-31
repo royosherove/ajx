@@ -1543,9 +1543,7 @@ def _read(folder):
                 unit.repo, unit.ref, unit.text, unit.own = f"{root}/{rel[:-len(ref) - 1]}", ref, text, f"{folder}/{own}"
                 if ref.startswith(STAGED) and os.path.basename(os.path.dirname(unit.repo)) == "worktrees" and is_repo(os.path.dirname(os.path.dirname(unit.repo))):   # the entry goes with its worktree, the repository stays
                     unit.repo = os.path.dirname(os.path.dirname(unit.repo))
-                unit.files = os.fsdecode(base64.b64decode(files[0])) if files else ""
-                if not os.path.lexists(unit.files):   # an ajx before this one wrote it, or the project was renamed
-                    unit.files = os.path.dirname(unit.repo)
+                unit.files = os.fsdecode(base64.b64decode(files[0])) if files else os.path.dirname(unit.repo)   # else an ajx before this one wrote it
                 unit.told = os.stat(f"{folder}/names").st_mtime_ns
             elif mark == "r":
                 repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
@@ -1643,30 +1641,6 @@ def _made_from(units):
     return made
 
 
-def apart_at(was, folder):
-    """The folders of two paths that have another name; what is below them is the same."""
-    while os.path.basename(was) == os.path.basename(folder) and "/" not in (was, folder):
-        was, folder = os.path.dirname(was), os.path.dirname(folder)
-    return was, folder
-
-
-def follow_project(folder, today, trial, out):
-    """These copies are of an attempt of this trial. Was the project renamed or moved together with it since, they go to where it stands today.
-    While something stands at the old path too, that is the project still, but when the whole trial left there and another one has come."""
-    with suppress(*_DAMAGED):
-        head = _head_of(folder)
-        project = os.fsdecode(base64.b64decode(head[3]))
-        was, now = apart_at(project, today)
-        if project == today or os.path.dirname(os.path.dirname(os.path.dirname(folder))) != home() or not f"{trial}/".startswith(f"{now}/") or os.path.lexists(project) and not (
-                os.path.isdir(today) and f"{out}/".startswith(f"{now}/") and os.path.lexists(was + trial[len(now):])):
-            return
-        for i, root in enumerate(os.fsdecode(base64.b64decode(root)) for root in head[2]):
-            if f"{root}/".startswith(f"{was}/") and (not os.path.lexists(root) or os.path.lexists(now + root[len(was):])):
-                head[2][i] = _b64(now + root[len(was):])
-        head[3] = _b64(today)
-        write_json(f"{folder}/to", head)
-
-
 def put_back(folder):
     """Makes again what is gone, from the folder of an attempt: (what the person is told, what went wrong)."""
     from .project_files import _plain
@@ -1680,9 +1654,8 @@ def put_back(folder):
     head, of = _head_of(real), ""   # of: no more than this folder is looked at
     with suppress(*_DAMAGED):
         of = os.fsdecode(base64.b64decode(head[3]))
-    if of and not os.path.isdir(of) and head[0] != 2:
-        return "", (f"{of} is not there, and ajx cannot tell where your project is now, so nothing was brought back. If it was renamed or moved together with its trial, type `ajx status` "
-                    f"with the output folder of that trial as it is now, and then this command again. Else first move your project to that path, or make an empty folder there. The copies lie in `{real}`")
+    if of and not os.path.isdir(of) and (head[0] != 2 or not os.path.isdir(os.path.dirname(of))):
+        return "", f"{of} is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `{real}`"
     back, failed = [], []
     # asked before the first is back: a repository of any name takes nothing more once it is one again
     made = _made_from(units)

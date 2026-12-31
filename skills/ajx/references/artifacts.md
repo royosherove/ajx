@@ -374,8 +374,8 @@ ajx does nothing of this by itself: you may have changed the file yourself.
 The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output
 folder gets your project as it is then, so `run`, `status`, `results` and the console go on saying it there,
 until all is back or you delete the folder with the copies that they name.
-When your project was renamed or moved together with its trial, first type `ajx status <output folder>` where it is now: then `ajx put-back` brings the files there.
-When the folder is not there, `ajx put-back` makes none, brings back nothing and says what to do, unless the attempt deleted the folder itself.
+When the project's folder is not where it was, for example after a rename, `ajx put-back` makes no folder there, brings back nothing and says what to do.
+A folder that the attempt itself deleted is made again.
 `ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
 When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first, also when the reports are gone or
 the trial has a new output folder. In a new one ajx also names each cleanup that the killed run still owes, with its command.

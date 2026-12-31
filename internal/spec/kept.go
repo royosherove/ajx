@@ -1563,7 +1563,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 					repo = common
 				}
 				files, there := storedPath([]any{words[3]}, 0)
-				if !there || !lexistsThere(files) { // an ajx before this one wrote it, or the project was renamed
+				if !there { // an ajx before this one wrote it
 					files = filepath.Dir(repo)
 				}
 				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2], files: files, told: told}
@@ -1883,38 +1883,6 @@ func bring(from, to string) error {
 	return err
 }
 
-// FollowProject: these copies are of an attempt of this trial. Was the project renamed or moved together with it since, they go to where it stands today.
-// While something stands at the old path too, that is the project still, but when the whole trial left there and another one has come.
-func FollowProject(folder, today, trial, out string) {
-	head := keptHead(folder)
-	project, ok := storedPath(head, 3)
-	was, is := ApartAt(project, today)
-	if !ok || project == today || filepath.Dir(filepath.Dir(filepath.Dir(folder))) != KeptHome() || !HoldsPath(is, trial) ||
-		lexistsThere(project) && !(isDir(today) && HoldsPath(is, out) && lexistsThere(was+trial[len(is):])) {
-		return
-	}
-	list, _ := head[2].([]any)
-	for i := range list {
-		if root, _ := storedPath(list, i); HoldsPath(was, root) && (!lexistsThere(root) || lexistsThere(is+root[len(was):])) {
-			list[i] = encoded(is + root[len(was):])
-		}
-	}
-	head[3] = encoded(today)
-	_ = util.WriteJSON(folder+"/to", head)
-}
-
-func HoldsPath(folder, path string) bool {
-	return path == folder || strings.HasPrefix(path, folder+"/")
-}
-
-// ApartAt are the folders of two paths that have another name; what is below them is the same.
-func ApartAt(was, is string) (string, string) {
-	for filepath.Base(was) == filepath.Base(is) && filepath.Dir(was) != was && filepath.Dir(is) != is {
-		was, is = filepath.Dir(was), filepath.Dir(is)
-	}
-	return was, is
-}
-
 // PutBack makes again what is gone, from the folder of an attempt. said is for the person.
 func PutBack(folder string) (said string, err error) {
 	real := Resolve(folder)
@@ -1927,9 +1895,8 @@ func PutBack(folder string) (said string, err error) {
 	}
 	head := keptHead(real)
 	project, ok := storedPath(head, 3)
-	if ok && !isDir(project) && util.Int(head[0], 0) != 2 {
-		return "", Errorf("%s is not there, and ajx cannot tell where your project is now, so nothing was brought back. If it was renamed or moved together with its trial, type `ajx status` "+
-			"with the output folder of that trial as it is now, and then this command again. Else first move your project to that path, or make an empty folder there. The copies lie in `%s`", project, real)
+	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `%s`", project, real)
 	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
