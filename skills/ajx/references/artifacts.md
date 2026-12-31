@@ -376,6 +376,7 @@ folder gets your project as it is then, so `run`, `status`, `results` and the co
 until all is back or you delete the folder with the copies that they name.
 When the project's folder is not where it was, for example after a rename, `ajx put-back` makes no folder there, brings back nothing and says what to do.
 A folder that the attempt itself deleted is made again.
+The copies belong to the very folder that they came from. When another one stands at its path, such as a clone or another project, ajx puts nothing into it, says where the copies lie, and prints a `cp -an` line that copies them by hand and leaves each file that is there already as it is. This is also so when you cloned or restored the project anew.
 `ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
 When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first, also when the reports are gone or
 the trial has a new output folder. In a new one ajx also names each cleanup that the killed run still owes, with its command.

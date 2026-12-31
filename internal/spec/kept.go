@@ -155,8 +155,8 @@ func (k *Kept) begin(say func(string)) error {
 			return err
 		}
 		folder, ok := storedPath(head, 1)
-		held := lexistsThere(path + "/held")
-		if err != nil || !ok || !waits && !held && !slices.ContainsFunc(pairs, func(pair [2]string) bool { return !untouched(folder+"/"+pair[0], pair[1]) }) {
+		held, away := lexistsThere(path+"/held"), inAnother(path, folder, "f")
+		if err != nil || !ok || !waits && !held && away == "" && !slices.ContainsFunc(pairs, func(pair [2]string) bool { return !untouched(folder+"/"+pair[0], pair[1]) }) {
 			dropKept(path) // a half one, or nobody needs it
 			continue
 		}
@@ -166,7 +166,10 @@ func (k *Kept) begin(say func(string)) error {
 			}
 		}
 		if !waits && !held { // its attempt is gone, and nobody was told what it changed
-			_ = os.WriteFile(path+"/held", nil, 0o600)
+			if _ = os.WriteFile(path+"/held", nil, 0o600); away != "" {
+				say("NOTE an earlier run of this trial ended before ajx looked again. " + away)
+				continue
+			}
 			say(fmt.Sprintf("NOTE an earlier run of this trial ended before ajx could see what it changed in %s. The files as they were before it "+
 				"lie in `%s/f`. Delete `%s` when you do not need them.", folder, path, path))
 		}
@@ -599,7 +602,7 @@ func (c *keptCopy) run() (err error) {
 	if len(c.marks) == 0 {
 		return nil
 	}
-	return writeRecords(c.dir+"/marks", []any{1, encoded(c.look.Folder), len(c.marks)}, c.marks) // last: only now it counts
+	return cmp.Or(util.WriteJSON(c.dir+"/"+folderFile, M{"ino": c.look.Ino}), writeRecords(c.dir+"/marks", []any{1, encoded(c.look.Folder), len(c.marks)}, c.marks)) // last: only now it counts
 }
 
 // databases sees to it that the files of a database are of one moment: none changed between the first copy and the last.
@@ -1346,7 +1349,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 	if !isDir(l.before.Folder) {
 		head[0] = 2 // the folder itself was gone: it is made again
 	}
-	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head)); err != nil {
+	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head), util.WriteJSON(tmp+"/"+folderFile, M{"ino": l.before.Ino})); err != nil {
 		return "", err
 	}
 	return folder, os.Rename(tmp, folder)
@@ -1539,6 +1542,10 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 	head := keptHead(folder)
 	if head == nil {
 		return nil, nil, Errorf("damaged")
+	}
+	project, top := projectIn(folder)
+	if away := inAnother(folder, project, top); away != "" { // so no reader of copies has to ask
+		return nil, nil, anotherFolder(away)
 	}
 	list, _ := head[2].([]any)
 	repos, commits, reports := map[string]bool{}, map[string]keptUnit{}, map[string]bool{}
@@ -1883,6 +1890,46 @@ func bring(from, to string) error {
 	return err
 }
 
+// folderFile lies beside copies of a project and says which folder that was, by its number on the disk: a clone or another project can stand at its path now.
+const folderFile = "place.json"
+
+func inoOf(copies string) string { return util.S(util.ReadMap(copies + "/" + folderFile)["ino"]) }
+
+// inAnother is what to say when another folder stands at the path of the project that these copies are of, "" when it is that one, nothing, or not known.
+func inAnother(copies, project, top string) string {
+	if !IsAnother(inoOf(copies), project) {
+		return ""
+	}
+	return fmt.Sprintf("Another folder stands at `%s` now, not the one that these files came from, so ajx puts nothing into it. %s Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.",
+		project, byHand(copies, top))
+}
+
+// IsAnother: the folder at that path is not the one with this number.
+func IsAnother(ino, project string) bool {
+	_, is := util.FileID(project)
+	return ino != "" && is != "" && is != ino
+}
+
+func byHand(copies, top string) string {
+	if !isDir(copies + "/" + top) {
+		return "What ajx kept lies in `" + copies + "`."
+	}
+	return "The copies lie in `" + copies + "/" + top + "`. This copies them by hand, and leaves each file that stands there already as it is: `cp -an " + util.ShellQuote(copies+"/"+top+"/.") + " <the folder of your project>`."
+}
+
+// projectIn is the project, and the folder in these copies that stands for the project itself.
+func projectIn(copies string) (project, top string) {
+	head := keptHead(copies)
+	list, _ := head[2].([]any)
+	project, _ = storedPath(head, 3)
+	return project, fmt.Sprint(slices.Index(list, any(encoded(project))))
+}
+
+// anotherFolder is the error of readKept for copies that came from another folder than the one that stands there now: it says so to the person.
+type anotherFolder string
+
+func (a anotherFolder) Error() string { return string(a) }
+
 // PutBack makes again what is gone, from the folder of an attempt. said is for the person.
 func PutBack(folder string) (said string, err error) {
 	real := Resolve(folder)
@@ -1890,18 +1937,25 @@ func PutBack(folder string) (said string, err error) {
 		return "", Errorf("%s is no folder of an attempt in %s. Type the command as `ajx status` prints it", folder, KeptHome())
 	}
 	units, away, err := readKept(real)
-	if err != nil {
+	if _, away := err.(anotherFolder); away {
+		return "", err
+	} else if err != nil {
 		return "", Errorf("%s", cannotRead(real))
 	}
 	head := keptHead(real)
 	project, ok := storedPath(head, 3)
 	if ok && !isDir(project) && (util.Int(head[0], 0) != 2 || !isDir(filepath.Dir(project))) {
-		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. If that folder was deleted, first make an empty one there. Or take the files yourself: they lie in `%s`", project, real)
+		_, top := projectIn(real)
+		return "", Errorf("%s is not there, so nothing was brought back: ajx cannot tell where your project is now. If it was renamed or moved, move it back to that path, type this command again, and then give it its new name again. %s", project, byHand(real, top))
 	}
 	var back, failed []string
 	// asked before the first is back: a repository of any name takes nothing more once it is one again
 	made := madeFrom(units)
 	places := slices.DeleteFunc(util.SortedKeys(units), func(place string) bool { return !units[place].comesBack(place, made) })
+	ino, there := inoOf(real), isDir(project)
+	if ino == "" && len(places) > 0 {
+		fmt.Fprintf(os.Stderr, "NOTE an older ajx made these copies, so ajx cannot tell whether `%s` is still the folder that they came from. It writes there.\n", project)
+	}
 	for _, place := range places {
 		if err := units[place].putBack(place); err == nil {
 			back = append(back, ProjectName(place))
@@ -1922,6 +1976,11 @@ func PutBack(folder string) (said string, err error) {
 	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)
+		}
+		for _, folder := range all {
+			if _, is := util.FileID(project); !there && ino != "" && inoOf(folder) == ino { // it was made again
+				_ = util.WriteJSON(folder+"/"+folderFile, M{"ino": is})
+			}
 		}
 	}
 	now := NotBack(all, nil, nil)
@@ -1973,7 +2032,9 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	for _, folder := range folders {
 		units, away, err := asked.read(folder)
 		if err != nil {
-			if lexistsThere(folder) {
+			if another, is := err.(anotherFolder); is {
+				now.Away, said = append(now.Away, folder), append(said, string(another))
+			} else if lexistsThere(folder) {
 				now.Left, said = append(now.Left, folder), append(said, cannotRead(folder)+".")
 			}
 			continue

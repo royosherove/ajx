@@ -20,6 +20,7 @@ type Now struct {
 	Lines     []string
 	Command   string
 	Left      []string
+	Away      []string          // and of those that came from another folder than the one at that path now
 	Told      map[string]bool   // the places that it tells of
 	never     map[string]string // what is gone and never had a copy, and the same with the number of its files
 	onlyNever bool              // nothing else is told
@@ -218,6 +219,16 @@ func LooksOwed(project string) map[string]string {
 	return outs
 }
 
+// AwayAt is what to say of an attempt that did not look again and began in the folder with this number, when another one stands there now.
+func AwayAt(out, ino, project string) string {
+	for _, copies := range util.GlobIn(filepath.Dir(KeptFor(out).Reports()), "all-*") {
+		if inoOf(copies) == ino {
+			return inAnother(copies, Resolve(project), "f")
+		}
+	}
+	return ""
+}
+
 // KilledIn are the output folders in which an ajx was killed or a cleanup is owed, by what lies in the store.
 func KilledIn() (outs []string) {
 	eachStore(func(store, out string) {
@@ -232,6 +243,7 @@ func KilledIn() (outs []string) {
 type Orphan struct {
 	Store, Out string
 	Places     []string // where the copies lie
+	Away       string   // what to say when they came from another folder
 }
 
 // Orphans of this project.
@@ -242,6 +254,7 @@ func Orphans(project string) (found []Orphan) {
 			head, _, err := readRecords(store + "/" + name + "/marks")
 			if of, ok := storedPath(head, 1); err == nil && ok && of == Resolve(project) {
 				one.Places = append(one.Places, "`"+store+"/"+name+"/f`")
+				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, of, "f"))
 			}
 		}
 		if len(one.Places) > 0 && !isDir(out+"/runs") && (!isDir(store+"/reports/runs") || len(KeptFor(out).looks()) > 0) { // else it was looked at since

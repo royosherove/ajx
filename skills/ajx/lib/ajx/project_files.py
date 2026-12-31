@@ -57,6 +57,7 @@ class Look:
 
     def __init__(self, folder, at, marks, missing=()):
         self.folder, self.at, self.marks, self.missing = folder, at, marks, list(missing)
+        self.ino = ""   # its number on the disk: another folder can come to that path
         self.real = {}   # where each link that leads out leads to
         self.copies = {}   # the kept bytes, by name and state
         self.repos = {}   # each repository: its files, to be kept; since says nothing of them
@@ -105,7 +106,7 @@ def look(spec, repos=False, only="", empty=None):
         raise ValueError(f"{folder} is not there")
     leave_out, seen, found = only or specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
     gitdirs = {}   # of files here, for repositories that lie elsewhere
-    marks = found.marks
+    marks, found.ino = found.marks, kept.ino_at(folder)
 
     output, reports, _, workspaces, temp = specmod._own_folders(spec)
 
@@ -524,20 +525,29 @@ def not_back(spec, attempts, asked=None):
     told = {folder for _, state, _ in attempts for folder in _record(state).get("kept") or []}
     outs = kept.of_project(project)
     now = kept.not_back([folder for folder in outs if folder not in told], places, asked)
-    if now.left:
-        said.append(_part(_earlier([f"{os.path.basename(folder)[:-9]} in {outs[folder]}" for folder in now.left]), "", now, [], False, True))
+    if now.left or now.away:
+        said.append(_part(_earlier([f"{os.path.basename(folder)[:-9]} in {outs[folder]}" for folder in now.left + now.away]), "", now, [], False, True))
     for path, out in _looks_owed(project):
+        away, gone = kept.away_at(out, _record(kept_reports._record(path.parent / "state.json")).get("ino"), project), not str(path).startswith(f"{out}/")
+        if away and (os.path.isdir(f"{out}/runs") if gone else os.path.realpath(spec["trial"]["output_dir"]) != out):
+            now = kept.Now()
+            now.lines = [away]
+            said.append(_part(_earlier([f"{path.parent.name} in {out}"]), "ajx was stopped before it looked again.", now, [], False, True))
+            continue
         if os.path.realpath(spec["trial"]["output_dir"]) == out or runner.at_work(out) or not str(path).startswith(f"{out}/") and not os.path.isdir(f"{out}/runs"):   # the last is an orphan, below
             continue
         with suppress(OSError, ValueError):
             record = _record(json.loads((path.parent / "state.json").read_text()))
             if record.get("not_looked") == STOPPED:
                 said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
-    for store, out, places in kept.orphans(project):
+    for store, out, places, away in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
             now.left = [] if kept_reports.left(out) or kept_reports.apart_of(out) else [store]   # nobody may delete these reports; `ajx status` of that trial asks
-            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
+            lie = f" Your files as they were before lie in {', '.join(places)}."
+            if away:
+                now.left, now.lines, lie = [], [away], ""
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone.{lie}", now, [], True, True))
     return said
 
 
@@ -926,6 +936,8 @@ def looks_again(spec, out, log):
             state = json.loads((folder / "state.json").read_text())
             place = {"place": state.pop("place")} if stored and "place" in state else {}   # it is no copy that a person made
             record = state["project_folder"]
+            if (stored or str(of) != os.path.realpath(out)) and kept.is_another(record.get("ino"), spec["task"]["fixture_dir"]):
+                continue   # that attempt began in another folder: what it lost is not lost here
             if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state) or not stored and folder.name in kept_reports.left(of):
                 continue   # its worker may be at work, or a person is still to say whose reports these are
             state.update(place)
@@ -1033,7 +1045,7 @@ class Watch:
             self.kept.open.discard(self.run.run_id)
             raise
         self.open = True   # a stop until here came before any command
-        record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED}
+        record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED} | ({} if why else {"ino": self.before.ino})
         if was:   # an earlier command of the person ran a part of this attempt
             record["earlier"] = {key: was.get(key) for key in ("count", "files", "not_looked", "paused")} | {key: was[key] for key in ("kept", "no_copy", "stays") if key in was}
             record.update({key: was[key] for key in ("since", "count", "files", "kept", "no_copy", "stays") if key in was})
@@ -1065,6 +1077,7 @@ class Watch:
         files, quiet, why, copies, no_copy, stays, former, own = [], 0, "", "", [], "", None, self.kept
         try:
             fresh, before = before, before or read(self.path)
+            before.ino = before.ino or record.get("ino") or ""
             was, there = self._was()
             today = os.path.realpath(self.run.spec["task"]["fixture_dir"])
             if there and before.folder in (was, today) and not fresh:   # the copies lie in the store of the old path
