@@ -121,7 +121,8 @@ harness = "fake"
                 run.log, run.harness.can_resume, raw = said.append, True, run.run_dir / "execute.raw.jsonl"
                 raw.write_text("all of it")
                 (run.run_dir / "events.jsonl").write_text("")
-                os.utime(raw, (1, 1))   # the events were made from it
+                for path, at in ((raw, 1), (run.run_dir / "events.jsonl", 2)):   # the events were made from it
+                    os.utime(path, (at, at))
                 run.state.update(execute={"session_id": "synthetic-session"}, pages={raw.name: runner.kept_reports.page_sums(raw)})
                 run.mark("execute", "done")
                 write_json(run.run_dir / "telemetry.execute.json", {})
