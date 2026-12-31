@@ -1,20 +1,19 @@
 """A person takes a secret out of the reports while ajx works on them. ajx cannot tell that from a `git checkout`, so it puts its own files back and says so
 once. That line can be lost: a closed terminal, `| head`, a run that the page began. So the names of these files stay on record in the output folder, and
-text() tells of them until each was changed again or is gone, or the person deletes the record. It has names and digests only, never what was taken
-out. The Go CLI does the same (internal/spec/cut_again.go)."""
+text() tells of them until the person deletes the record. ajx does not look whether they were changed again: what it made from them meanwhile can have the
+secret too. The record has names only, never what was taken out. The Go CLI does the same (internal/spec/cut_again.go)."""
 
-import hashlib
 import os
 import shlex
 import stat
 from contextlib import suppress
 
 from . import inputfiles, kept
-from .util import write_json, wrote_it
+from .util import write_json
 
 FILE = "cut-again.json"   # that record
-ABOUT = ("Files that somebody changed while ajx worked, and that ajx put back or made from what it had read before. ajx names them until each was changed "
-         "again, or this file is deleted.")
+ABOUT = ("Files that somebody changed or deleted while ajx worked, and that ajx put back or made from what it had read before. ajx names them until you "
+         "delete this file.")
 
 
 class Cuts:
@@ -24,12 +23,11 @@ class Cuts:
         self.store, self.path = store, f"{store.out}/{FILE}"
         self.swept = False   # a command deleted the whole output folder while ajx was at work, and this record with it
         self.undone = {}     # the record as this process knows it
-        self.ours = set()    # what this process put back
 
     def begin(self):
         if not text(self.store.out, True):
             with suppress(OSError):
-                os.unlink(self.path)   # each was changed again
+                os.unlink(self.path)   # their attempts are gone
         self.undone = self._now()
 
     def _now(self):
@@ -37,56 +35,45 @@ class Cuts:
         return _record(self.path) or (self.undone if self.swept else {})
 
     def goes_back(self, name, folder, files, gone=False):
-        """Notes files of an attempt, or beside the attempts (name ""), that hold again what somebody changed. folder has them as they are then. It
-        is written before they are put back: on a full disk nothing comes back unsaid. gone: they were
-        gone with the whole `runs/`, most likely by a command of the trial, so only a command that hands the reports on says it."""
+        """Notes files of an attempt, or beside the attempts (name ""), that somebody changed, before they are put back: on a full disk nothing comes
+        back unsaid. folder has them. gone: they were gone with the whole `runs/`, most likely by a command of the trial, so only a command
+        that hands the reports on says it."""
         attempts = dict(_dict(self._now().get("attempts")))
         one, token = _dict(attempts.get(name)), _token(folder)
         known = {} if _another(token, one) else dict(_dict(one.get("files")))   # those of an attempt that is gone
         for file in files:
             with suppress(OSError):
-                info = os.lstat(f"{folder}/{file}")
-                if file != ".gitignore" and stat.S_ISREG(info.st_mode) and info.st_size:
-                    known[file] = {"bytes": info.st_size, "sha256": _sum(f"{folder}/{file}", info.st_size), "all": bool(gone) and _dict(known.get(file, {"all": True})).get("all") is True}
-                    self.ours.add((name, file))
+                if stat.S_ISREG(os.lstat(f"{folder}/{file}").st_mode) and file != ".gitignore" and not file.startswith("docker-guard/"):
+                    known[file] = {"all": bool(gone) and _dict(known.get(file, {"all": True})).get("all") is True}
         if known:
             attempts[name] = {"run_token": token, "files": known}
             self.undone = {"about": ABOUT, "attempts": attempts}
             write_json(self.path, self.undone)
 
-    def hold(self, grows):
-        """ajx itself wrote some of these files anew since, from the same words."""
+    def hold(self):
+        """The record comes back with the reports."""
         with suppress(OSError):
-            attempts = _dict(self._now().get("attempts"))
-            if attempts and not os.path.lexists(self.path):
-                write_json(self.path, self._now())
-            for name, one in sorted(attempts.items()):
-                folder = self.store.at(name) if name else self.store.out
-                anew = []
-                for file, noted in sorted(_dict(_dict(one).get("files")).items()):
-                    with suppress(OSError):
-                        if (name, file) in self.ours and not grows(file) and wrote_it(os.lstat(f"{folder}/{file}")) and not _still(f"{folder}/{file}", noted):
-                            anew.append(file)
-                if anew:
-                    self.goes_back(name, folder, anew, True)   # the mark stays as it was
+            if (record := self._now()) and not os.path.lexists(self.path):
+                write_json(self.path, record)
 
 
 def text(out, hands_on=False):
-    """What a person is told of the files on that record that are still as ajx put them back, "" for none. hands_on: for a command that hands them on."""
+    """What a person is told of the files on that record, of attempts that are still there, "" for none. hands_on: for a command that hands them on."""
     store, said = kept.store(out), []
     for name, one in sorted(_dict(_record(f"{store.out}/{FILE}").get("attempts")).items()):
         folder, one = store.at(name) if name else store.out, _dict(one)
-        noted = {} if _another(_token(folder), one) else _dict(one.get("files"))
-        files = [file for file in sorted(noted) if (hands_on or _dict(noted[file]).get("all") is not True) and _still(f"{folder}/{file}", noted[file])]
-        if files:
-            said.append(f"{inputfiles.listing(files)} of {inputfiles.listing([name]) or 'the output folder'}")
+        with suppress(ValueError):   # no name of a folder
+            if not os.path.lexists(folder) or _another(_token(folder), one):
+                continue
+            if files := [file for file, noted in sorted(_dict(one.get("files")).items()) if hands_on or _dict(noted).get("all") is not True]:
+                said.append(f"{inputfiles.listing(files)} of {inputfiles.listing([name]) or 'the output folder'}")
     if not said:
         return ""
     out = os.path.abspath(out)   # the line is typed from any folder
-    places = shlex.quote(str(out)) + (" " + shlex.quote(f"{out}/runs/") if os.path.islink(f"{out}/runs") else "")   # grep passes by a link in it
+    places = shlex.quote(out) + (" " + shlex.quote(f"{out}/runs/") if os.path.islink(f"{out}/runs") else "")   # grep passes by a link in it
     return (f"somebody changed or deleted these files while ajx worked, and ajx put its own back, or made them from what it had read before: {'; '.join(said)}. If you took a "
-            "secret out, it is there again, and in what was made from them: take it out again before you hand anything on. "
-            f"`grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file that has it. When that is done, or when nothing was "
+            "secret out, it came back, and what was made from them can have it too: take it out again before you hand anything on. "
+            f"`grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file that has it. When it names none, or when nothing was "
             f"to go: `rm {shlex.quote(f'{out}/{FILE}')}`. Until then ajx says this again.")
 
 
@@ -106,19 +93,3 @@ def _token(folder):
 def _another(token, one):
     was = one.get("run_token")
     return bool(token and was) and token != was
-
-
-def _still(path, noted):
-    """The file begins as it did when it was noted. More can have been printed into it since."""
-    size = _dict(noted).get("bytes")
-    return isinstance(size, int) and size > 0 and _sum(path, size) == noted.get("sha256")
-
-
-def _sum(path, size):
-    """The digest of so many bytes of a file, "" when it has fewer."""
-    found = hashlib.sha256()
-    with suppress(OSError, ValueError), open(path, "rb") as file:
-        while size and (part := file.read(min(size, 1 << 20))):
-            found.update(part)
-            size -= len(part)
-    return "" if size else found.hexdigest()

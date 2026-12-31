@@ -385,7 +385,7 @@ class Reports:
             self._own(name)
             if self._keep_files(folder, copies, OWN_FILES, begins):
                 self.came.add(name)
-            self.cuts.hold(_grows)
+            self.cuts.hold()
 
     def _cleaned(self):
         """A command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is most likely its
@@ -400,7 +400,6 @@ class Reports:
         """For files that ajx made from what it had read before somebody changed the ones that they are made from."""
         with self.kept.lock, suppress(OSError):
             self.cuts.goes_back(name, self.kept.at(name), files)
-            self.cuts.ours -= {(name, file) for file in files}   # they can be made anew from what stands there now
 
     def _out_own(self):
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
@@ -634,7 +633,7 @@ class Reports:
                     gone[name], stays = copy, True
                 elif mark and missed:
                     gone[name] = ""
-            self.cuts.hold(_grows)
+            self.cuts.hold()
             self._strangers()
         return back, gone, stays
 

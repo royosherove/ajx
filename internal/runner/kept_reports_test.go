@@ -883,7 +883,7 @@ func (k *keptTrial) putsBack(out string) string {
 	return said
 }
 
-// A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until it was done again, or the record is deleted. What a command
+// A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until the person deletes the record. What a command
 // deletes with all the rest is no cut.
 func TestWhatWasTakenOutWhileAjxWorkedStaysSaid(t *testing.T) {
 	for cut, want := range map[string]string{
@@ -911,9 +911,9 @@ func TestWhatWasTakenOutWhileAjxWorkedStaysSaid(t *testing.T) {
 				return
 			}
 			k.sh("grep -q river1234 " + out + "/runs/a-r1/execute.raw.jsonl && ! grep river1234 " + out + "/cut-again.json")
-			k.sh(cut)
-			if said := k.gone(out); strings.Contains(said, "can be back") {
-				t.Fatal("done again:", said)
+			k.sh("rm " + out + "/cut-again.json") // as the line says, when the person is done
+			if said := k.gone(out); said != "" {
+				t.Fatal("done:", said)
 			}
 		})
 	}

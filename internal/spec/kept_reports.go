@@ -40,7 +40,6 @@ type Reports struct {
 	mine    bool              // the person asked for what is gone (PutBack)
 	runsWas *os.File          // the folder of the attempts, when the run began
 	undone  M                 // CutFile as this process knows it
-	ours    map[string]bool   // what this process put back
 	Owed    func(string) bool // this attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
 }
 
@@ -55,7 +54,7 @@ var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "inp
 
 // ReportsOf is how a run begins.
 func ReportsOf(out string, say func(string)) *Reports {
-	return &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ours: map[string]bool{}}
+	return &Reports{kept: KeptFor(out), say: say, room: reportsRoom}
 }
 
 // ReportsLeft names the attempts whose reports are gone, or have others in their place, since an ajx was killed or could not bring them back.
@@ -642,7 +641,7 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
 	if CutAgain(r.kept.out, true) == "" {
-		_ = os.Remove(r.kept.out + "/" + CutFile) // each was changed again
+		_ = os.Remove(r.kept.out + "/" + CutFile) // their attempts are gone
 	}
 	r.undone = r.cuts()
 	at := r.kept.runs()
@@ -746,7 +745,7 @@ func (r *Reports) keep(id string, copies bool) {
 
 // ReportsHeld renews the second names of an attempt that no run works on; nil when ajx has none.
 func ReportsHeld(out, id string) *Reports {
-	r := &Reports{kept: KeptFor(out), say: func(string) {}, room: reportsRoom, ours: map[string]bool{}}
+	r := &Reports{kept: KeptFor(out), say: func(string) {}, room: reportsRoom}
 	if !r.StillHas(id, "state.json") {
 		return nil
 	}

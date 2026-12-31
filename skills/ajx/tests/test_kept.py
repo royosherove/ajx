@@ -1209,8 +1209,8 @@ class KeptTests(unittest.TestCase):
         self.sh(f"test -s {self.out}/matrix-plan.json && test -e state/ajx/kept/*/reports")
 
     def test_what_was_taken_out_while_ajx_worked_stays_said(self):
-        # A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until it was done again, or the record is
-        # deleted. What a command deletes with all the rest is no cut
+        # A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until the person deletes the record.
+        # What a command deletes with all the rest is no cut
         for cut, want in (("true", ""), ("sed s/river1234/x/ execute.raw.jsonl > n && mv n execute.raw.jsonl", ": execute.raw.jsonl of a-r1. "), ("rm execute.raw.jsonl", ": execute.raw.jsonl of a-r1. "),
                           ("rm -r ../a-r1", " more of a-r1. "), ("rm -r ../../../t", "")):
             with self.subTest(cut):
@@ -1228,12 +1228,8 @@ class KeptTests(unittest.TestCase):
                 self.assertEqual(kept_reports.cut_again.text(self.out, True) == "", cut.endswith("true"))   # what is handed on
                 if want:
                     self.sh(f"grep -q river1234 {self.out}/runs/a-r1/execute.raw.jsonl && ! grep river1234 {record}")
-                    text = record.read_bytes()
-                    record.unlink()
+                    record.unlink()   # as the line says, when the person is done
                     self.assertEqual(self.gone(), "")
-                    record.write_bytes(text)
-                    self.sh(cut)
-                    self.assertNotIn("can be back", self.gone())
 
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)
