@@ -625,10 +625,11 @@ func owedElsewhere(trial, here string) (parts []M) {
 		tell := func(id, folder string) {
 			if owed := cleanupOwed(trial, folder, id); owed != "" {
 				if was := RenamedFrom(folder); folder == out && was != "" { // no command works there before it is back
-					why, _ := CleanupLeftIn(out, id)
+					why, again := CleanupLeftIn(out, id)
 					old, now := spec.ApartAt(was, spec.Resolve(out))
-					owed = fmt.Sprintf("its cleanup is not confirmed: %s. It was made in `%s`. Move `%s` back to `%s`, type `ajx status %s`, do what it says, and give the folder its new name again.",
-						spec.NameOutput(M{"trial": M{"output_dir": out}, "_own_output_dir": "?"}, why), was, now, old, util.ShellQuote(was))
+					again = util.OrStr(again, "ajx status "+util.ShellQuote(was))
+					owed = fmt.Sprintf("its cleanup is not confirmed: %s. It was made in `%s`. Move `%s` back to `%s`, type `%s`, and give the folder its new name again.", why, was, now, old, again)
+					owed = strings.ReplaceAll(spec.NameOutput(M{"trial": M{"output_dir": was}, "_own_output_dir": "?"}, owed), "<trial>", util.ShellQuote(spec.Moved(spec.Resolve(out), was, trial)))
 				}
 				part := partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true)
 				if parts = append(parts, part); folder != out || RenamedFrom(out) != "" {

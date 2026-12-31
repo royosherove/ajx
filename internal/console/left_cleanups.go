@@ -3,6 +3,7 @@ package console
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/runner"
@@ -72,8 +73,9 @@ func foldersLeft(trial, out string, entries []M) []any {
 			folders = append(folders, from)
 		}
 	}
-	for _, from := range append(folders, runner.KilledElsewhere(trial, spec.Resolve(out))...) {
-		if seen[from] || runner.RenamedFrom(from) != "" { // the commands need its old path: runner.NotBack says how
+	killed := runner.KilledElsewhere(trial, spec.Resolve(out))
+	for _, from := range append(folders, killed...) {
+		if seen[from] || slices.Contains(killed, from) && runner.RenamedFrom(from) != "" { // the commands need its old path: runner.NotBack says how
 			continue
 		}
 		seen[from] = true

@@ -900,12 +900,13 @@ def renamed_from(out):
     return was if was and os.path.realpath(was) != os.path.realpath(out) and not kept_reports.apart_from(out) else ""
 
 
-def _owed_after_rename(out, name, folder, was):
+def _owed_after_rename(trial, out, name, folder, was):
     """What the cleanup of an attempt owes that was made at was. No command works in out before the folder is back."""
-    why = cleanup_left_in(out, folder, read_json(folder / "state.json", {}))[0]
+    why, again = cleanup_left_in(out, folder, read_json(folder / "state.json", {}))
     old, today = kept.apart_at(was, os.path.realpath(out))
-    return (f"its cleanup is not confirmed: {specmod.name_output({'trial': {'output_dir': out}, '_own_output_dir': '?'}, why)}. It was made in `{was}`. Move `{today}` back to `{old}`, "
-            f"type `ajx status {shlex.quote(was)}`, do what it says, and give the folder its new name again.")
+    owed = (f"its cleanup is not confirmed: {why}. It was made in `{was}`. Move `{today}` back to `{old}`, "
+            f"type `{again or f'ajx status {shlex.quote(was)}'}`, and give the folder its new name again.")
+    return specmod.name_output({"trial": {"output_dir": was}, "_own_output_dir": "?"}, owed).replace("<trial>", shlex.quote(kept.moved(os.path.realpath(out), was, trial)))
 
 
 def _owed_elsewhere(spec):
@@ -915,7 +916,7 @@ def _owed_elsewhere(spec):
         was = renamed_from(out)
         for name, folder in attempts_of(out):
             if owed := cleanup_owed(trial, out, name, folder):
-                owed = _owed_after_rename(out, name, folder, was) if was else owed
+                owed = _owed_after_rename(trial, out, name, folder, was) if was else owed
                 said.append(_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) | (_in_console(owed) if was else {}))
         store = kept_reports.place(out)   # those in question there
         said += [_part(_earlier([f"{name} in {out}"]), "", kept.Now(), [], False, True) | _in_console(owed) for name in kept_reports.left(out) if (owed := cleanup_owed(trial, store, name, Path(store) / "runs" / name))]

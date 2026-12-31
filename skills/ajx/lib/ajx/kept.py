@@ -322,7 +322,7 @@ def _untouched(path, state):
 
 
 def _alls(folder):
-    return [name for name in os.listdir(folder) if name.startswith("all-") and _NAME.fullmatch(name)]
+    return [name for name in (os.listdir(folder) if os.path.isdir(folder) else ()) if name.startswith("all-") and _NAME.fullmatch(name)]
 
 
 def _some(names):
