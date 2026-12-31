@@ -16,6 +16,7 @@ func TestAChecksWayOutOfTheComparedFoldersIsNamed(t *testing.T) {
 		Cases []struct {
 			Run, Script, Fixture string
 			Env                  map[string]any
+			WorkspaceRoot        string `json:"workspace_root"`
 			Outside              bool
 		}
 	}
@@ -49,7 +50,7 @@ func TestAChecksWayOutOfTheComparedFoldersIsNamed(t *testing.T) {
 			}
 			got := CheckInputs(M{"path": filepath.Join(trial, "trial.toml"), "env": env, "cells": []any{},
 				"task":   M{"fixture_dir": util.OrStr(here(c.Fixture), filepath.Join(trial, "starter"))},
-				"trial":  M{"output_dir": filepath.Join(trial, "out"), "workspace_root": filepath.Join(root, "ws")},
+				"trial":  M{"output_dir": filepath.Join(trial, "out"), "workspace_root": util.OrStr(here(c.WorkspaceRoot), filepath.Join(root, "ws"))},
 				"verify": []any{M{"name": "plain", "type": "shell", "run": "true"}, M{"name": "right", "type": "shell", "run": here(c.Run)}}})
 			lines := strings.Join(got.UnsureLines(), "\n")
 			if told := strings.Contains(lines, "Not compared: files outside the trial folder that a check can read (checks: right)."); told != c.Outside || !told && len(got.Outside) > 0 {

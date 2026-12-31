@@ -1,5 +1,5 @@
 {
-  "about": "Which commands of a check lead to a file that ajx does not compare. The project is ROOT/shop, the trial ROOT/shop/ajx with check.sh, checks/deep.sh and the starting files ROOT/shop/ajx/starter. HOME is ROOT/home. 'fixture' names other starting files, 'env' the [env] table, 'script' the text of the script.",
+  "about": "Which commands of a check lead to a file that ajx does not compare. The project is ROOT/shop, the trial ROOT/shop/ajx with check.sh, checks/deep.sh and the starting files ROOT/shop/ajx/starter. HOME is ROOT/home. 'fixture' names other starting files, 'env' the [env] table, 'script' the text of the script. 'workspace_root' is ROOT/ws if not named.",
   "cases": [
     {"run": "sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"", "outside": true},
     {"run": "sh \"${AJX_TRIAL_DIR}/../scripts/check.sh\"", "outside": true},
@@ -21,10 +21,26 @@
     {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from pathlib import Path\nroot = Path(__file__).resolve().parents[1]\n", "outside": true},
     {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "import os\nroot = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n", "outside": true},
     {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "require(path.join(__dirname, '..', 'scripts', 'check.js'))\n", "outside": true},
-
     {"run": "diff out.txt - < ROOT/shop/scripts/check.sh > diff.txt", "outside": true},
     {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "const load = () => require('../../scripts/check.js') // __dirname\n", "outside": true},
-
+    {"run": "sh \"$HOME\"/checks/check.sh", "outside": true},
+    {"run": "sh \"${HOME}\"/checks/check.sh", "outside": true},
+    {"run": "cd ~ && sh checks/check.sh", "outside": true},
+    {"run": "cd \"$HOME\" && sh checks/check.sh", "outside": true},
+    {"run": "T=\"$AJX_TRIAL_DIR\"; sh \"$T/../scripts/check.sh\"", "outside": true},
+    {"run": "python3 -c \"import os; exec(open(os.environ['AJX_TRIAL_DIR'] + '/../scripts/check.py').read())\"", "outside": true},
+    {"run": "sh \"$(git -C \"$AJX_TRIAL_DIR\" rev-parse --show-toplevel)/scripts/check.sh\"", "outside": true},
+    {"run": "cd \"$AJX_TRIAL_DIR\" && sh check.sh", "script": "exec sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"\n", "outside": true},
+    {"run": "cd \"$AJX_TRIAL_DIR\" && ./check.sh", "script": ". \"$(dirname \"$0\")/../scripts/lib.sh\"\n", "outside": true},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "HERE=$(cd \"$(dirname \"$0\")\" && pwd)\nsh \"$(dirname \"$HERE\")/scripts/check.sh\"\n", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "import check from \"../scripts/check.mjs\"\n", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "require(\"../scripts/check.js\")\n", "outside": true},
+    {"run": "node \"$AJX_TRIAL_DIR/check.sh\"", "script": "const top = path.dirname(__dirname)\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from pathlib import Path\nHERE = Path(__file__).resolve().parent\nTOP = HERE.parent\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "import os\nHERE = os.path.dirname(os.path.abspath(__file__))\nTOP = os.path.dirname(HERE)\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "top = Path(os.environ[\"AJX_TRIAL_DIR\"]).parent\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "top = os.path.dirname(os.environ[\"AJX_TRIAL_DIR\"])\n", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "lib = os.path.join(os.path.dirname(__file__), os.pardir, \"scripts\")\n", "outside": true},
     {"run": "grep -q done out.txt", "outside": false},
     {"run": "cmp -s out.csv \"$AJX_TRIAL_DIR/expected.csv\"", "outside": false},
     {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "#!/bin/sh\ncd app && npm test && cd ..\n/usr/bin/env python3 -c 'print(1)' > /dev/null # wait...\n", "outside": false},
@@ -38,6 +54,14 @@
     {"run": "test \"$(git diff --name-only HEAD~1..HEAD | wc -l)\" = 1", "outside": false},
     {"run": "test -n \"$TOKEN\"", "env": {"CHECKS": "ROOT/shop/scripts"}, "outside": false},
     {"run": "sh check.sh >> ROOT/shop/scripts/seen.txt 2> \"$AJX_TRIAL_DIR/../errors.txt\"", "outside": false},
-    {"run": "ls ROOT/ws", "outside": false}
+    {"run": "ls ROOT/ws", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "cmp a.txt \"$AJX_TRIAL_DIR/expected.csv\"; cd app && npm test && cd ..\n", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "# see ../README.md\ncmp a.txt \"$AJX_TRIAL_DIR/expected.csv\"\n", "outside": false},
+    {"run": "(cd \"$AJX_TRIAL_DIR\" && sha256sum -c sums) && cd app && npm test && cd ..", "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/check.sh\"", "script": "<img src=\"data:image/jpeg;base64,/9j/4AAQaB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/aB/\">\n", "outside": false},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "from pathlib import Path\nout = Path(\"out.csv\")\nout.parent.mkdir(exist_ok=True)\nwant = Path(__file__).parent / \"expected.csv\"\n", "outside": false},
+    {"run": "test \"$TOKEN\" = n", "env": {"n": "ROOT/shop/scripts", "TOKEN": "x"}, "outside": true},
+    {"run": "grep -q done out.txt", "env": {"n": "ROOT/shop/scripts"}, "outside": false},
+    {"run": "sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"", "workspace_root": "ROOT", "outside": true}
   ]
 }

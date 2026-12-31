@@ -38,7 +38,7 @@ class ChecksOutsideTest(unittest.TestCase):
                     got = inputfiles.check({
                         "path": str(trial / "trial.toml"), "cells": [], "env": {name: here(value) for name, value in case.get("env", {}).items()},
                         "task": {"fixture_dir": here(case.get("fixture", "")) or str(trial / "starter")},
-                        "trial": {"output_dir": str(trial / "out"), "workspace_root": str(root / "ws")},
+                        "trial": {"output_dir": str(trial / "out"), "workspace_root": here(case.get("workspace_root", "")) or str(root / "ws")},
                         "verify": [{"name": "plain", "type": "shell", "run": "true"}, {"name": "right", "type": "shell", "run": here(case["run"])}]})
                 told = any(line.startswith("Not compared: files outside the trial folder that a check can read (checks: right).") for line in got.unsure_lines())
                 self.assertEqual((told, got.outside), (case["outside"], ["right"] if case["outside"] else []))
