@@ -5997,7 +5997,15 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
 
 def _how_back(spec, out):
     """Points at the way back when ajx kept files of the person that are not as before."""
-    states = [older.read(path) for path in sorted((out / "runs").glob("*/state.json"))]   # {} for a damaged one
+    from . import left_worker
+    paths = sorted((out / "runs").glob("*/state.json"))
+    states = [older.read(path) for path in paths]   # {} for a damaged one
+    for path, state in zip(paths, states):
+        was = os.path.dirname(os.path.dirname(was_in(path.parent, state, _locate(path.parent, state, spec)[0]) or path.parent))
+        if project_files._record(state).get("not_looked") == project_files.STOPPED and (left := left_worker.texts(was, None, str(spec.get("path") or ""), False)[0]) \
+                and any(os.path.isdir(f"{kept.store(was).dir}/{name}/f") for name in kept._alls(kept.store(was).dir)):
+            return (f". ajx has a copy of your project from before {path.parent.name}, and can look what is gone only when nothing of that attempt runs any more: {left} "
+                    "Then type this command again")
     if not any(part["kept"] and not part.get("reports") for part in project_files.not_back(spec, [("", state, False) for state in states])):
         return ""
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"

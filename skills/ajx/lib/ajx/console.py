@@ -1703,8 +1703,8 @@ def _own_files(spec, out):
     each, listed = {}, []
     with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
         asked = project_files.kept.Asked()
+        listed = [part for part in project_files.not_back(spec, attempts, asked) if part["kept"] or part["unseen"]]   # first: it also finds where the project stands today
         each = {attempt[0]: said[0] for attempt in attempts if (said := project_files.not_back(None, [attempt], asked))}
-        listed = [part for part in project_files.not_back(spec, attempts, asked) if part["kept"] or part["unseen"]]
     _OWN_FILES.clear()
     _OWN_FILES[key] = (time.monotonic(), time.monotonic() - start, (each, listed))
     return each, listed

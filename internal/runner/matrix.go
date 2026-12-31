@@ -444,6 +444,13 @@ func howBack(sp M, out string, paths []string) string {
 	states := make([]M, len(paths))
 	for i, path := range paths {
 		states[i] = util.ReadMap(path)
+		dir := filepath.Dir(path)
+		from, _ := locate(dir, states[i], sp)
+		was := filepath.Dir(filepath.Dir(util.OrStr(wasIn(dir, states[i], from), dir)))
+		if left, _ := LeftTexts(was, "", util.S(sp["path"]), false); left != "" && util.Get(states[i], "project_folder", "not_looked") == stoppedBefore &&
+			len(util.GlobIn(filepath.Dir(spec.KeptFor(was).Reports()), "all-*/f")) > 0 {
+			return ". ajx has a copy of your project from before " + filepath.Base(dir) + ", and can look what is gone only when nothing of that attempt runs any more: " + left + " Then type this command again"
+		}
 	}
 	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" && part["reports"] != true }) {
 		return ""
