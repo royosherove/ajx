@@ -18,7 +18,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import inputfiles, kept, util
+from . import cut_again, inputfiles, kept, util
 from .util import edited_page, file_id, keep_page, kept_pages, page_marked, own_folder, read_json, write_json, write_text, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
@@ -274,10 +274,13 @@ class Reports:
         self.kept, self.say, self.room, self.ids = kept.store(out), say, ROOM, []
         self.looked = self.ended = False   # the run has seen to it, and for the last time
         self.again = False   # something came back at the last look
+        self.runs_was = None   # the folder of the attempts, when the run began
+        self.mine = False    # the person asked for what is gone (put_back)
         self.owed = None     # tells whether an attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
         self.begun = False   # this run has kept what was there before its first command
         self.first = []      # the folders in runs/ that held something then
         self.known = set()   # attempts of which this process knows each file that is their own
+        self.cuts = cut_again.Cuts(self.kept)   # what a person changed meanwhile, and ajx put back
         self.came = set()    # the attempts of which something came back before the end
 
     def leaves(self, aside=None):
@@ -306,12 +309,16 @@ class Reports:
     def put_back(self):
         """Brings back what left and older_beside name, and moves aside what stands in the place. It gives what look gives."""
         self.ids = left(self.kept.out)
+        self.mine = True
         return self._bring()[:2]
 
     def begin(self):
         """Keeps what is there before the first command. What a killed ajx left has done its work: all of it is there."""
         began, runs = time.monotonic(), self.kept.runs()
+        with suppress(OSError):
+            self.runs_was = os.open(runs, os.O_RDONLY)
         self.first = self._filled()
+        self.cuts.begin()
         self.leaves()
         with self.kept.lock, suppress(OSError, ValueError):
             if self._keeps() and runs != f"{self.kept.out}/runs":
@@ -378,6 +385,21 @@ class Reports:
             self._own(name)
             if self._keep_files(folder, copies, OWN_FILES, begins):
                 self.came.add(name)
+            self.cuts.hold(_grows)
+
+    def _wiped(self, copy, there):
+        """A command deleted `runs/` with all of it, as `git clean` does. Who takes a secret out deletes single files or one attempt."""
+        if self.runs_was is None:
+            return False
+        with suppress(OSError):
+            if os.path.samestat(os.stat(self.kept.runs()), os.fstat(self.runs_was)):   # it is open, so its number is not given again
+                return False
+        return _wiped(copy, there)
+
+    def goes(self, name, *files):
+        """For files that ajx made from what it had read before somebody changed the ones that they are made from."""
+        with self.kept.lock, suppress(OSError):
+            self.cuts.goes_back(name, self.kept.at(name), files, made=True)
 
     def _out_own(self):
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
@@ -389,6 +411,7 @@ class Reports:
                 continue
             if other(file, path, copy) or self.begun and file == "matrix-plan.json" and not wrote_it(os.lstat(path)) and not _same(copy, path):
                 with suppress(OSError):
+                    self.cuts.goes_back("", f"{self.kept.dir}/reports", [file])
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
                     others.append(file)
@@ -465,8 +488,11 @@ class Reports:
             if copy and (os.path.samestat(there, copy) or there.st_size == copy.st_size and _starts_as(second, path)):   # `git stash` and `pop` give the same again
                 wrote(path)
                 continue
+            uncut = _printed_note(file) and not util.words_cut(path)
             try:
-                if copy and (_printed_note(file) and not util.words_cut(path) or there.st_size < copy.st_size and _grows(file) and _starts_as(second, path)):   # or what had been printed until then
+                if copy and not uncut:   # on a full disk nothing goes back unsaid
+                    self.cuts.goes_back(name, copies, [file])
+                if copy and (uncut or there.st_size < copy.st_size and _grows(file) and _starts_as(second, path)):   # or what had been printed until then
                     os.unlink(path)
                 else:
                     self._moves(path, f"{aside}/{file}")
@@ -482,12 +508,16 @@ class Reports:
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
-        came = False
+        came, whole = False, folder == self.kept.out or self._wiped(copies, folder)
         for file in names:
             path, at, new = f"{folder}/{file}", f"{copies}/{file}", f"{self.kept.dir}/reports/next"
             there, copy = _info(path), _info(at)
             if not there and copy and file != "state.json":
                 os.makedirs(folder, exist_ok=True)
+                self.cuts.swept = self.cuts.swept or file == "matrix-plan.json"
+                if not whole:   # a person can have deleted it for what is in it
+                    with suppress(OSError):
+                        self.cuts.goes_back(os.path.basename(folder), copies, [file])
                 came = bool(_gives(at, path)) or came
                 wrote(path)
             elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
@@ -543,6 +573,9 @@ class Reports:
         """The last look: (the attempts of which something came back, {an attempt that has no reports now: where ajx still has them, as
         after a full disk or when something stands in their place; "": no copy})."""
         back, gone, stays = self._bring()
+        if self.runs_was is not None:
+            os.close(self.runs_was)
+            self.runs_was = None
         if not stays:
             self.leaves(self.owed)
         return sorted({*back, *self.came}, key=os.fsencode), gone
@@ -574,6 +607,8 @@ class Reports:
                         _ignore_stays(aside, there)
                         _made_here(there)
                         self.again = True
+                        with suppress(OSError):
+                            self.cuts.goes_back(name, there, [file for file in OWN_FILES if not _same(f"{aside}/{file}", f"{there}/{file}")])
                         self.say(f"NOTE other reports stood in the place of those of {name}: something put them there, maybe `git checkout` or `git pull`. "
                                  f"ajx put back what it wrote last, with its verdict, and moved the others to `{aside}`. If you took a secret out of them meanwhile, do it again.")
                     except OSError:
@@ -584,7 +619,11 @@ class Reports:
                 if has and (not mark or miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
                         os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
+                        self.cuts.swept = self.cuts.swept or name == "matrix-plan.json"
+                        gone_now = missing(copy, there)[:100] if mark and not self.mine and not self._wiped(copy, there) else []   # shortcut: of a whole workspace the first ones tell enough
                         made = self._second(copy, there)
+                        if made and gone_now:
+                            self.cuts.goes_back(name, there, gone_now)
                 if made and mark:
                     back.append(name)
                     self.again = True
@@ -594,6 +633,7 @@ class Reports:
                     gone[name], stays = copy, True
                 elif mark and missed:
                     gone[name] = ""
+            self.cuts.hold(_grows)
             self._strangers()
         return back, gone, stays
 
@@ -783,6 +823,12 @@ def _starts_as(longer, path):
         return True
     except OSError:
         return False
+
+
+def _wiped(copy, there):
+    """Nothing of an attempt is there but what ajx wrote since."""
+    return not any((was := _info(f"{copy}/{file}")) and (now := _info(f"{there}/{file}")) and (os.path.samestat(now, was) or (now.st_size, now.st_mtime_ns) == (was.st_size, was.st_mtime_ns))
+                   for file in OWN_FILES[1:-1])
 
 
 def _printed_note(file):

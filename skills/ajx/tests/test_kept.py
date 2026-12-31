@@ -678,6 +678,7 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
         self.run_reports()
         self.assertEqual("\n".join(self.said).count("NOTE other reports stood in the place of those of a-r1: "), 1)
+        self.assertIn("can be back: ", self.gone())
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && ! grep -q succeeded {self.out}/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
 
     def test_what_ajx_wrote_last_holds_until_the_end(self):
@@ -1206,6 +1207,33 @@ class KeptTests(unittest.TestCase):
             project_files.question(self.out)
         self.puts_back()
         self.sh(f"test -s {self.out}/matrix-plan.json && test -e state/ajx/kept/*/reports")
+
+    def test_what_was_taken_out_while_ajx_worked_stays_said(self):
+        # A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until it was done again, or the record is
+        # deleted. What a command deletes with all the rest is no cut
+        for cut, want in (("true", ""), ("sed s/river1234/x/ execute.raw.jsonl > n && mv n execute.raw.jsonl", ": execute.raw.jsonl of a-r1. "), ("rm execute.raw.jsonl", ": execute.raw.jsonl of a-r1. "),
+                          ("rm -r ../a-r1", " more of a-r1. "), ("rm -r ../../../t", "")):
+            with self.subTest(cut):
+                self.begin()
+                self.reports_trial("echo river1234", 1)
+                cut = f"cd '{self.out}/runs/a-r1' && {cut}"
+                (self.root / "cut.sh").write_text(cut)
+                path = self.root / "trial/trial.toml"
+                path.write_text(path.read_text().replace('run = "true"', f"run = 'sh {self.root}/cut.sh'"))
+                self.spec = specmod.load(str(path))
+                self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "render", "archive"])
+                self.assertEqual(self.gone() == "", want == "", self.gone())
+                self.assertIn(want, self.gone())
+                record = self.out / "cut-again.json"
+                self.assertEqual(record.exists(), want != "")
+                if want:
+                    self.sh(f"grep -q river1234 {self.out}/runs/a-r1/execute.raw.jsonl && ! grep river1234 {record}")
+                    text = record.read_bytes()
+                    record.unlink()
+                    self.assertEqual(self.gone(), "")
+                    record.write_bytes(text)
+                    self.sh(cut)
+                    self.assertNotIn("can be back", self.gone())
 
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)

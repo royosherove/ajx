@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import inputfiles, kept, kept_reports, known_values
+from . import cut_again, inputfiles, kept, kept_reports, known_values
 from . import spec as specmod
 from .owncopy import small_text
 from .spec import _inside
@@ -514,7 +514,7 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked(((spec or {}).get("task") or {}).get("fixture_dir") or "")
     said, places = _parts_of(attempts, asked)
-    said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + undone_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
     for text in later_there(spec["trial"]["output_dir"]) if spec else ():
         now = kept.Now()
         now.lines = [text]
@@ -625,6 +625,19 @@ def in_question(out):
     """The attempts that question asks about. They have no verdict until a person chose."""
     from . import runner   # it imports this module
     return [] if runner.at_work(out) else kept_reports.left(out)
+
+
+def undone_parts(out):
+    """They tell of the files that a person changed while ajx worked, and that ajx put back (cut_again.text). None, or one."""
+    now = kept.Now()
+    now.lines = [text for text in [cut_again.text(out)] if text]
+    return [_part("What was taken out can be back", "", now, [], False, False) | {"owed": True, "reports": True}] if now.lines else []
+
+
+def say_undone(out, log):
+    """For a command that hands these reports on: before it does."""
+    for part in undone_parts(out):
+        log(f"NOTE {line(part)}")
 
 
 def apart_parts(out):
