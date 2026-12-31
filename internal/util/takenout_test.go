@@ -135,15 +135,17 @@ func TestAnEditorThatWasOpenedInTheMiddleOfAWordSavesLater(t *testing.T) {
 			line := `{"data":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"` + text + `"}}}}`
 			if text == "tool" {
 				line = `{"type":"tool_use"}`
+			} else if tool, shown, _ := strings.Cut(text, ">"); shown != "" { // it is over with a point
+				line = Compact(M{"data": M{"update": M{"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": []any{M{"content": M{"text": shown}}}, "status": map[bool]string{true: "completed"}[strings.HasSuffix(shown, ".")]}}})
 			}
 			texts = append(texts, Compact(M{"at": Now(), "line": line}))
 			n.said.add([]byte(texts[len(texts)-1]))
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	write("first q7blueotter", "tool", "Again: q7blu")
+	write("first q7blueotter", "tool", "t0>whole.", "t1>a q7blu", "t2>side by side", "Again: q7blu")
 	opened, _ := os.ReadFile(StreamNote(raw))
-	write("eotter.", "tool")
+	write("eotter.", "t1>eotter.", "t2>.", "tool")
 	if err := os.WriteFile(StreamNote(raw), []byte(strings.ReplaceAll(string(opened), "q7blueotter", "taken out by the owner")), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +161,11 @@ func TestAnEditorThatWasOpenedInTheMiddleOfAWordSavesLater(t *testing.T) {
 		ev, _ := DecodeJSON([]byte(S(Get(row, "line"))))
 		said(Get(row, "at"), MapOr(ev))
 		got += "|" + S(Get(ev, "data", "update", "content", "text"))
+		for _, part := range Maps(Get(ev, "data", "update", "content")) {
+			got += S(Get(part, "content", "text"))
+		}
 	}
-	if want := "|first q7blueotter||||||||||done"; got != want {
+	if want := "|first q7blueotter||whole.|||||||||||||done"; got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
 }

@@ -274,9 +274,12 @@ class MultiResultNormalizeTest(unittest.TestCase):
 
         def calls(tool):
             return kiro(sessionUpdate="tool_call", toolCallId=tool, title=tool, kind="execute")
+
+        def over(tool):
+            return kiro(sessionUpdate="tool_call_update", toolCallId=tool, status="completed")
         streams = {
             "kiro-cli": [chunk("The key is q7bl"), {"type": "metadata", "data": {"sessionId": "s"}}, {"type": "heartbeat"}, {"type": "x", "data": None, "n": 10 ** 400}, chunk("ueotter."), calls("t1"), calls("t2"), shows("t1", "a q7b"),
-                         shows("t2", "other"), shows("t1", "lueotter z"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
+                         shows("t2", "other"), shows("t1", "lueotter z"), over("t2"), over("t1"), chunk("do"), chunk("ne"), {"type": "runFinished", "data": {"finalText": "do"}}],
             "gemini-cli": [{"type": "init", "session_id": "s"}, *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("The key is q7bl", "ueotter.")),
                            {"type": "tool_use", "tool_id": "t1", "tool_name": "sh", "parameters": {}}, {"type": "tool_result", "tool_id": "t1", "status": "success", "output": "fine"},
                            *({"type": "message", "role": "assistant", "content": text, "delta": True} for text in ("do", "ne"))]}
@@ -334,13 +337,16 @@ class MultiResultNormalizeTest(unittest.TestCase):
         """What it saves has the half of a text that was over long ago. And a change just between ajx's own looks at the file is seen."""
         def said(text):
             return json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}}})}).encode() + b"\n"
-        tool = json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t", "title": "x"}}})}).encode() + b"\n"
+
+        def shows(tool, text="", **more):
+            return json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "content": [{"content": {"text": text}}], **more}}})}).encode() + b"\n"
+        tool = b"".join(json.dumps({"at": now(), "line": json.dumps({"data": {"update": {"sessionUpdate": "tool_call", "toolCallId": name, "title": "x"}}})}).encode() + b"\n" for name in ("t0", "t1", "t2"))
         for between in (False, True):
             with self.subTest(between=between), tempfile.TemporaryDirectory() as tmp:
                 raw = Path(tmp) / "execute.raw.jsonl"
                 output = util._Recording(raw, pieces=True)
                 for text in ("first q7blueotter", None, "Again: q7blu"):
-                    output.write(said(text) if text else tool)
+                    output.write(said(text) if text else tool + shows("t0", "whole", status="completed") + shows("t1", "a q7blu") + shows("t2", "side by side"))
                     time.sleep(0.02)
                 opened = stream_note(raw).read_bytes().replace(b"q7blueotter", b"taken out by the owner")
                 if between:
@@ -355,14 +361,16 @@ class MultiResultNormalizeTest(unittest.TestCase):
                         output.write(said("eotter."))
                 else:
                     for text in ("eotter.", None):
-                        output.write(said(text) if text else tool)
+                        output.write(said(text) if text else shows("t1", "eotter", status="completed") + shows("t2", status="completed"))
                     time.sleep(0.02)
                     stream_note(raw).write_bytes(opened)
                 for text in ("go on", None, "done"):
                     output.write(said(text) if text else tool)
                     time.sleep(0.02)
                 output.close()
-                texts = [ev["text"] for ev in plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")["events"] if ev["kind"] == "text"]
+                events = plugins.get("harness", "kiro-cli")().normalize({**_ctx(tmp, {"execute": {"output_note": True}}), "run_dir": Path(tmp)}, "execute")["events"]
+                self.assertEqual({ev["tool_use_id"]: ev["output"] for ev in events if ev.get("output")}, {"t0": "whole"})
+                texts = [ev["text"] for ev in events if ev["kind"] == "text"]
                 self.assertNotIn("q7b", "".join(texts))
                 self.assertEqual((texts[0], texts[-1]), ("first taken out by the owner", "done"))
 

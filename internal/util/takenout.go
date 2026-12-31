@@ -111,14 +111,14 @@ func (w *saidWords) add(record []byte) {
 		}
 	}
 	if of != "" && of != w.of {
-		if w.of != "" && w.shown[w.of][1] >= 0 {
+		if (w.of == "said" || of == "other") && w.shown[w.of][1] > 0 { // a tool is not over when another one speaks
 			w.waits = append(w.waits, "\n[ajx: end]\n"...)
 		}
 		w.of = ""
 		delete(w.shown, "said") // each text of its own
 	}
-	for _, part := range parts {
-		if text := S(part[key]); text != "" && w.shown[of][1] >= 0 {
+	for _, part := range append(parts, M{}) { // the empty one: when a tool is over, all of its text stands before its end
+		if text := S(part[key]); w.shown[of][1] > 0 || text != "" && w.shown[of][1] == 0 {
 			if w.of == "" {
 				w.of = of
 				far := make([]byte, min(w.shown[of][1]-w.shown[of][0], 6000)) // the report has 1500 signs of it
@@ -131,7 +131,7 @@ func (w *saidWords) add(record []byte) {
 			w.shown[of] = [2]int64{w.shown[of][0], w.end()}
 		}
 	}
-	if status := Get(ev, "data", "update", "status"); status == "completed" || status == "failed" {
+	if status := Get(ev, "data", "update", "status"); w.shown[of][1] > 0 && (status == "completed" || status == "failed") {
 		w.add(textOver)
 		delete(w.shown, of)
 	}

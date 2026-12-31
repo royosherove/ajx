@@ -711,7 +711,7 @@ class _SaidWords:
 
     def over(self, of="other"):   # only a text with its end counts in the report
         if of and of != self.of:
-            self.waits += b"\n[ajx: end]\n" if self.of and self.shown.get(self.of, (0, 0))[1] >= 0 else b""
+            self.waits += b"\n[ajx: end]\n" if (self.of == "said" or of == "other") and self.shown.get(self.of, (0, 0))[1] > 0 else b""   # a tool is not over when another one speaks
             self.of = ""
             self.shown.pop("said", None)   # each text of its own
 
@@ -730,7 +730,8 @@ class _SaidWords:
                 row = json.loads(record)
                 of, parts = pieces(ev := json.loads(row["line"]))
                 self.over(of)
-                for text in (part[key] for part, key in parts if part.get(key) and isinstance(part[key], str) and self.shown.get(of, (0, 0))[1] >= 0):
+                texts = [*(part.get(key) for part, key in parts), ""]   # the empty one: when a tool is over, all of its text stands before its end
+                for text in (text for text in texts if isinstance(text, str) and (self.shown.get(of, (0, 0))[1] or len(text)) > 0):
                     if not self.of:   # another tool can come between: then a text begins again, as it stands there now
                         self.of, (start, end) = of, self.shown.get(of, (0, 0))
                         self.waits += f"\n[ajx: {row['at'] if of == 'said' else of}]\n".encode("utf-8", "surrogatepass")
@@ -738,7 +739,7 @@ class _SaidWords:
                         self.waits += os.pread(self.note.file.fileno(), min(end - start, 6000), max(start, end - 6000))   # the report has 1500 signs of it
                     self.waits += text.encode("utf-8", "surrogatepass")
                     self.shown[of] = self.shown[of][0], self.at + len(self.waits)
-                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed"):
+                if of.startswith("shown") and ev["data"]["update"].get("status") in ("completed", "failed") and self.shown.get(of, (0, 0))[1] > 0:
                     self.over()
                     self.shown.pop(of, None)
             self.flush()   # each: the next one can need what stands there
