@@ -61,7 +61,7 @@ _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   
 # What is hidden before the rules run: in quotes, in no quotes, in quotes that are escaped (then the rest of a line
 # may be the same text, and goes with it).
 _HIDDEN, _HIDDEN_BARE, _HIDDEN_ESCAPED = "\ue001", "\ue002", "\ue003"
-_ANY_HIDDEN, _OUR_SIGN = re.compile("[\ue001-\ue003]"), re.compile("[\ue001-\ue004]")
+_ANY_HIDDEN, _OUR_SIGN = re.compile("[\ue001-\ue003]"), re.compile("[\ue001-\ue005]")
 _GONE = "[\ue001\ue003][^ \\t\\n,;})\\]\\\\]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:\ue001[^ \\t\\n,;})\\]\\\\]*|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"

@@ -300,7 +300,7 @@ const nameStop = "\ue000"
 
 var (
 	anyHiddenRe = regexp.MustCompile("[\ue001-\ue003]")
-	ourSignRe   = regexp.MustCompile("[\ue001-\ue004]")
+	ourSignRe   = regexp.MustCompile("[\ue001-\ue005]")
 )
 
 const keyGone = "<private key removed>"
