@@ -776,6 +776,38 @@ def _hide_printed_keys(text, found):
     return left
 
 
+_HALF_ROW = re.compile("(?:^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@\"'%-]{1,6}){2,15}" + _S + "|" + _S + "(?:[^0-9A-Za-z\n</@\"'%-]{1,6}[0-9A-Fa-f]{2}){2,15})(?:[^0-9A-Za-z]|$)")
+
+
+def _hide_bytes(text):
+    """The text without the bytes that stand beside something hidden: they spell it once more. A dump goes whole, as a value
+    can go on in the row below."""
+    if not _MARKER.search(text):
+        return text
+    parts = _LINE_END.split(text)
+    dump, last, hidden = [], -9, False
+
+    def hide_dump():
+        for i, end, _ in dump if hidden else ():
+            parts[i] = parts[i][:end] + " " + _S
+    for i in range(0, len(parts), 2):
+        line = parts[i]
+        row, marked = issue_left.dump_row(line), bool(_MARKER.search(line))
+        goes_on = row and dump and i - last <= 4 and issue_left.next_row(dump[-1][2], row[1], parts[i - 2].strip() == "*")   # one line can stand between two rows
+        if row and not goes_on:
+            hide_dump()
+            dump, hidden = [], False
+        if row and (goes_on or row[4]):
+            dump.append((i, row[0], row[1]))
+            last, hidden = i, hidden or marked
+        elif marked:
+            for start, end in reversed(issue_left.byte_runs(line)):
+                line = line[:start] + _S + line[end:]
+            parts[i] = _HALF_ROW.sub(lambda m: m.group().replace(m.group(1), _S) if re.search("[A-Fa-f][0-9]|[0-9][A-Fa-f]", m.group(1).replace(_S, "")) else m.group(), line)
+    hide_dump()
+    return "".join(parts)
+
+
 def mask(text, counts=None, found=None, named=False, known=()):
     """Replace what the patterns find with markers; count hits per kind in `counts`, and collect the values
     taken for a secret in `found`. `named`: the text is what a command that names a secret printed.
@@ -841,6 +873,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
     for value in known:
         if value[0] == _KEY_VALUE:
             text = text.replace(value[1:], _S)
+    text = _hide_bytes(text)
     if counts is not None and text.count(_KEY_GONE) > keys:
         counts["private key"] = counts.get("private key", 0) + text.count(_KEY_GONE) - keys
     if counts is not None and text.count(_S) > before:
