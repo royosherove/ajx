@@ -480,7 +480,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 			continue // it is here, or was made anew
 		}
 		plans[of] = util.ReadMap(filepath.Join(place, "matrix-plan.json"))
-		there[of], busy[of] = isDir(of) && stands(then, of, out), busy[of] || others(place, of, out)
+		there[of], busy[of] = isDir(of) && stands(then, of, out, place), busy[of] || others(place, of, out)
 		workers[of] = append(workers[of], util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"]))
 		if waits[of] = append(waits[of], id); owes {
 			owed[of] = append(owed[of], id)
@@ -553,15 +553,15 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
 		here, there, made := spec.AttemptAt(out, id), util.ReadMap(filepath.Join(place, placeFile)), util.ReadMap(filepath.Join(place, "matrix-plan.json"))
 		token, owes, file := spec.TokenOf(copied), owesIn(copied), util.S(made["trial_file"])
-		pays := starts && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
+		pays := starts && (filepath.Base(place) == "reports" || spec.SameFolder(util.Map(there["trial"]), filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
 		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) && spec.SameFolder(there, of, filepath.Join(place, placeFile)) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
 		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
-			!(spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) && along(made, file, trial, project)) &&
+			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
 			!(sameTrial["dev"] != trialPlace(sp)["dev"] && slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) })) &&
 			!(owes && plan["output_dir"] == of && !lexists(of)) {
 			continue
@@ -611,29 +611,19 @@ func HeldElsewhere(sp M) (lines []string) {
 	return append(lines, heldThere(sp, out, true)...)
 }
 
-// along: the trial of this plan lay in the project, and went along with it to where mine is now. false: it was outside, or stands there beside mine.
-func along(made M, file, mine, project string) bool {
-	then := util.S(util.Get(made, "task_inputs", "fixture_dir"))
-	if then != "" && !filepath.IsAbs(then) {
-		then = filepath.Join(filepath.Dir(file), then)
-	}
-	now := spec.Moved(then, project, file)
-	return then == "" || holdsPath(then, file) && (now == mine || !exists(now))
-}
-
 // sameTask: the same prompt and settings, so a new attempt would be that one a second time.
 func sameTask(made, sp M) bool {
 	prompt := util.S(util.Get(sp, "task", "prompt_sha256"))
 	return (prompt == "" || made["task_prompt_sha256"] == prompt) && (sp["cells"] == nil || len(ContractChanges(util.MapOr(made["cells_contract"]), CellsContract(sp))) == 0)
 }
 
-// stands: at that path is still the very folder that place names, not another one, no link to one, and not mine under a second path.
-func stands(place M, path, mine string) bool {
+// stands: at that path is still the very folder that a record in place names, not another one that got its number, no link to one, and not mine under a second path.
+func stands(folder M, path, mine, place string) bool {
 	dev, ino := util.FileID(path)
 	if d, i := util.FileID(mine); d == dev && i == ino {
 		return false
 	}
-	return ino != "" && spec.Resolve(path) == path && (place["ino"] == nil || util.S(place["ino"]) == ino)
+	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || spec.SameFolder(folder, path, filepath.Join(place, placeFile)))
 }
 
 // othersFirst stands for the way back while others is true.
@@ -644,7 +634,7 @@ const othersFirst = "Another folder stands at that path now, and ajx still has a
 func others(place, of, mine string) bool {
 	now, trial := spec.KeptAt(of).Reports(), func(at string) M { return util.MapOr(util.ReadMap(filepath.Join(at, placeFile))["trial"]) }
 	is := trial(now)
-	return now != place && len(util.GlobIn(now, "runs/*")) > 0 && is["ino"] != trial(place)["ino"] && stands(is, util.S(is["path"]), mine)
+	return now != place && len(util.GlobIn(now, "runs/*")) > 0 && is["ino"] != trial(place)["ino"] && stands(is, util.S(is["path"]), mine, now)
 }
 
 // changeTimes: a move to another disk keeps them, and so does `cp -a`, so they count only on another disk. Whole seconds can come from an archive of a commit.

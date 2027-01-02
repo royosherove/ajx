@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // TestParityNoAttemptIsPaidAgainInSilence: an ajx was killed, its reports are gone or older ones stand there, and then folders got other names in ways that no rule
@@ -171,7 +174,7 @@ func TestParityTwoThatSwappedNamesKeepTheirOwnFiles(t *testing.T) {
 // TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord: another trial worked at the old path of a renamed project, so ajx set its copy apart. The next start of the first
 // trial says so, at the new path and back at the old one. No command brings that copy back, so none is named. Another trial of the project hears nothing.
 func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
-	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "another trial of the project"} {
+	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "its folder number given again", "another trial of the project"} {
 		t.Run(scene, func(t *testing.T) {
 			bothWays(t, func(t *testing.T, _, other string) {
 				dir := copiesTrial(t)
@@ -211,6 +214,18 @@ func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
 				copyTree(t, whole+"-new", whole)
 				put(t, whole+"/one/trial.toml", strings.Replace(text, `id = "t"`, `id = "another"`, 1))
 				runCLI(t, other, whole+"/one", "run", "trial.toml", "--runs", "a-r1", "--no-synthesis")
+				if scene == "its folder number given again" { // the disk does that now and then: here the record says it
+					places, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/apart/*/place.json")
+					for _, path := range places {
+						if place := util.ReadMap(path); util.Get(place, "trial", "path") == whole+"/one" {
+							written, _ := os.Stat(path)
+							place["dev"], place["ino"] = util.FileID(whole + "/one/own")
+							if err := errors.Join(util.WriteJSON(path, place), os.Chtimes(path, written.ModTime(), written.ModTime())); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
 				today := whole + "-new/one"
 				if scene == "back at its old path" {
 					moved(t, whole, whole+"-clone")
