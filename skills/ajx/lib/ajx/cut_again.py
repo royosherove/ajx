@@ -9,7 +9,7 @@ import stat
 from contextlib import suppress
 
 from . import inputfiles, kept
-from .util import write_json
+from .util import write_json, wrote
 
 FILE = "cut-again.json"   # that record
 ABOUT = ("Files that somebody changed or deleted while ajx worked, and that ajx put back or made from what it had read before. ajx names them until you "
@@ -44,6 +44,7 @@ class Cuts:
         if known:
             attempts[name] = {"run_token": token, "files": known}
             self.undone = {"about": ABOUT, "attempts": attempts}
+            wrote(self.path)   # the hook of util.OUTPUTS would come back here
             write_json(self.path, self.undone)
 
     def hold(self):

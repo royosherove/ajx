@@ -30,6 +30,7 @@ OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.js
 # What ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home, host-environment),
 # so only these files have a second name. ajx never takes one of them away, so they are missed at any time; only project-files goes, after
 # its second name (kept.Store.closes). The .gitignore comes back before the others: git takes in what stands there without it.
+TABLES = "index.html", "matrix.json", "matrix.md"   # made from the attempts, each time anew
 OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
     telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
     journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
@@ -72,6 +73,9 @@ def another_trials(out):
     plan, store = _record(f"{place(out)}/matrix-plan.json"), kept.store(out)
     if store.owner:
         return bool(plan) and (plan.get("trial_id"), plan.get("product")) != (store.owner["id"], store.owner["product"])
+    now = _record(f"{store.out}/matrix-plan.json")
+    if plan and now and (now.get("trial_id"), now.get("product")) != (plan.get("trial_id"), plan.get("product")):
+        return True   # two trials with one output folder
     with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         at = (_record(f"{place(out)}/{owner.PLACE}").get("trial") or {}).get("path") or os.path.dirname(plan["trial_file"])   # where it lies now
         trial = tomllib.loads(Path(at, os.path.basename(plan["trial_file"])).read_text(encoding="utf-8"))["trial"]
@@ -109,17 +113,6 @@ def drop_copy(copy):
         kept._drop(folder)
         store = os.path.dirname(folder)
         kept._drop_empty(os.path.dirname(store) if os.path.basename(store) == "apart" else store)
-
-
-def settle(copy):
-    """Drops the copy of an attempt that the folder itself has, from a store that no run takes up any more, and with the last one what was kept of the project for it."""
-    drop_copy(copy)
-    store = store_around(copy)
-    if not os.path.lexists(f"{store}/reports") and not os.path.lexists(f"{store}/apart"):
-        for name in kept._alls(store):
-            if not os.path.lexists(f"{store}/{name}/held"):
-                kept._drop(f"{store}/{name}")
-        kept._drop_empty(store)
 
 
 def store_around(path):
@@ -330,6 +323,8 @@ class Reports:
             self.trial = os.open(self.kept.owner["path"], os.O_RDONLY) if self.kept.owner else None
         self.first = self._filled()
         self.cuts.begin()
+        for file in TABLES:
+            wrote(f"{self.kept.out}/{file}")   # of this folder: only what comes later is another one's
         self.leaves()
         with self.kept.lock, suppress(OSError, ValueError):
             if self._keeps() and runs != f"{self.kept.out}/runs":
@@ -426,7 +421,7 @@ class Reports:
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
                     others.append(file)
-        for file in ("index.html", "matrix.json", "matrix.md") if "matrix-plan.json" in others else ():   # of the same attempts as that plan
+        for file in TABLES if "matrix-plan.json" in others else ():   # of the same attempts as that plan
             path = f"{self.kept.out}/{file}"
             with suppress(OSError):
                 if not wrote_it(os.lstat(path)):
@@ -903,6 +898,7 @@ def _made_here(folder, asked):
         state = read_json(f"{folder}/state.json")
         if state["place"]["run_dir"] == folder or asked:
             state["place"].update({key: owner.folder(folder).get(key) for key in ("dev", "ino", "born")})
+            wrote(f"{folder}/state.json")   # in its place already
             write_json(f"{folder}/state.json", state)
 
 

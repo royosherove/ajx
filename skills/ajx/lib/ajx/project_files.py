@@ -994,7 +994,7 @@ def settles(out):
     """Drops the copies of attempts that this folder holds and looked after from the stores that nobody can tell to be its own: it was made anew, and went on with them."""
     for copy, _ in kept_reports.elsewhere(out):
         if os.path.basename(os.path.dirname(os.path.dirname(copy))) == "reports" and all(_holds(out, copy)[1:]) and not os.path.lexists(kept.store(out).at(os.path.basename(copy)) + f"/{FILE}"):
-            kept_reports.settle(copy)
+            kept_reports.drop_copy(copy)   # and no copy of a file of the project: the first folder can stand elsewhere
 
 
 def attempts_of(out):
@@ -1351,6 +1351,7 @@ class Watch:
                 self.kept.drop_run(folder)
             if not left:
                 self.kept.closes(self.run.run_id)
+                own.closes(self.run.run_id)   # another one when ajx's copy of the reports was looked at
                 self.path.unlink(missing_ok=True)
             elif before and not self.path.exists():
                 save(before, self.path)   # a command of the trial removed it

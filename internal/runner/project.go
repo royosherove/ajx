@@ -232,6 +232,7 @@ func (r *Run) projectCloses() {
 		}
 		if !left {
 			store.Closes(r.RunID)
+			spec.KeptFor(r.OutDir).Closes(r.RunID) // another one when ajx's copy of the reports was looked at
 			_ = os.Remove(path)
 		} else if before != nil && !exists(path) {
 			_ = before.Save(path) // a command of the trial removed it
@@ -674,7 +675,7 @@ func holds(out, copied string) (token string, whole, own bool) {
 func settles(out string) {
 	for copied := range spec.Elsewhere(out) {
 		if _, whole, own := holds(out, copied); whole && own && filepath.Base(filepath.Dir(filepath.Dir(copied))) == "reports" && !lexists(filepath.Join(spec.AttemptAt(out, filepath.Base(copied)), projectFile)) {
-			spec.Settle(copied)
+			spec.DropCopy(copied) // and no copy of a file of the project: the first folder can stand elsewhere
 		}
 	}
 }

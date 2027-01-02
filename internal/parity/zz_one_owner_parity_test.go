@@ -703,6 +703,32 @@ func TestParityTheWordOfAPersonHoldsForOddNames(t *testing.T) {
 	})
 }
 
+// TestParityFilesOfARenamedFolderOutliveACloneThatFinishesItsAttempt: the worker deleted files of the project, ajx was killed, the project was renamed, and a clone took
+// its path and the results. It finishes the attempt there. The first folder still hears where its files are.
+func TestParityFilesOfARenamedFolderOutliveACloneThatFinishesItsAttempt(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir, beside := ownFilesLost(t, first, false)
+		kept := regexp.MustCompile(`lie in .([^ ]+/all-[0-9a-f]+/f)`)
+		moved(t, dir, beside+"/before")
+		copyTree(t, beside+"/before", beside+"/clone")
+		moved(t, beside+"/clone", dir)
+		gone(t, dir+"own")
+		moved(t, beside+"/before/own", dir+"own")
+		for range 2 { // the commands of both are the same
+			for _, line := range regexp.MustCompile("`(touch [^`]+)`").FindAllStringSubmatch(says(runCLI(t, other, dir, runTrial...)), -1) {
+				typed(t, other, dir, line[1])
+			}
+		}
+		if state := util.ReadMap(dir + "own/runs/a-r1/state.json"); util.Get(state, "stages", "archive", "status") != "done" {
+			t.Fatal(state["stages"])
+		}
+		said := says(runCLI(t, first, beside+"/before/", "status", "trial.toml"))
+		if way := kept.FindStringSubmatch(said); way == nil || readFile(way[1]+"/fixture/.env")+readFile(way[1]+"/.env") != "K=1\n" {
+			t.Fatal(way, said)
+		}
+	})
+}
+
 // bytesOf: the sums of all files in these folders, each with one of its names.
 func bytesOf(folders ...string) map[string]string {
 	sums := map[string]string{}

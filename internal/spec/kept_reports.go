@@ -52,6 +52,9 @@ var holdsSignIns = regexp.MustCompile(`/(?:[a-z]+\.reporter|host-environment)$`)
 // outFiles stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json"}
 
+// tables are made from the attempts, each time anew.
+var tables = []string{"index.html", "matrix.json", "matrix.md"}
+
 // ReportsOf is how a run begins.
 func ReportsOf(out string, say func(string)) *Reports {
 	return &Reports{kept: KeptFor(out), say: say, room: reportsRoom}
@@ -94,6 +97,9 @@ func AnotherTrials(out string) bool {
 	plan := util.ReadMap(k.Reports() + "/matrix-plan.json")
 	if k.owner != nil {
 		return len(plan) > 0 && (plan["trial_id"] != k.owner["id"] || plan["product"] != k.owner["product"])
+	}
+	if now := util.ReadMap(k.out + "/matrix-plan.json"); len(plan) > 0 && len(now) > 0 && (now["trial_id"] != plan["trial_id"] || now["product"] != plan["product"]) {
+		return true // two trials with one output folder
 	}
 	var doc struct{ Trial M }
 	trial := util.S(plan["trial_file"])
@@ -174,21 +180,6 @@ func DropCopy(copied string) {
 		}
 		dropEmptyKept(place)
 	}
-}
-
-// Settle drops the copy of an attempt that the folder itself has, from a store that no run takes up any more, and with the last one what was kept of the project for it.
-func Settle(copied string) {
-	DropCopy(copied)
-	store := StoreOf(copied)
-	if lexistsThere(store+"/reports") || lexistsThere(store+"/apart") {
-		return
-	}
-	for _, name := range allsIn(store) {
-		if !lexistsThere(store + "/" + name + "/held") {
-			dropKept(store + "/" + name)
-		}
-	}
-	dropEmptyKept(store)
 }
 
 // StoreOf is the folder of the store that path lies in.
@@ -345,7 +336,7 @@ func (r *Reports) outOwn() {
 			older = append(older, name)
 		}
 	}
-	for _, name := range []string{"index.html", "matrix.json", "matrix.md"} { // of the same attempts as that plan
+	for _, name := range tables { // of the same attempts as that plan
 		if path := r.kept.out + "/" + name; slices.Contains(older, "matrix-plan.json") && lexistsThere(path) && !wroteNow(path) && r.moves(path, aside+"/"+name) == nil {
 			older = append(older, name)
 		}
@@ -687,6 +678,9 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
 	r.undone = r.cuts()
+	for _, name := range tables {
+		util.Wrote(r.kept.out+"/"+name, false) // of this folder: only what comes later is another one's
+	}
 	at := r.kept.runs()
 	r.runsWas, _ = os.Open(at)
 	r.trial, _ = os.Open(util.S(util.MapOr(r.kept.owner)["path"]))

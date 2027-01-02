@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import kept, kept_reports, project_files, report_ui, runner, spec as specmod  # noqa: E402
+from ajx import kept, kept_reports, project_files, report_ui, runner, spec as specmod, util  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "kept.json").read_text())
 
@@ -51,6 +51,21 @@ class KeptTests(unittest.TestCase):
         self.addCleanup(home.stop)
         self.said, self.ws = [], self.root / "ws"
         (self.root / "p").mkdir()
+
+    def test_a_record_from_before_hangs_no_report(self):
+        """The record of what came back lies in the folder whose hook writes it: an older one there, and an older plan."""
+        out = self.root / "p"
+        plan = lambda at: (out / "matrix-plan.json").write_text(json.dumps({"trial_id": "t", "output_dir": str(out), "at": at}))
+        plan("2027-01-01T00:00:00Z")
+        (out / "cut-again.json").write_text('{"attempts": {"a-r1": {"files": {}}}}')
+        reports = kept_reports.Reports(out, self.said.append)
+        reports.begin()
+        with mock.patch.dict(util.OUTPUTS, {str(out): reports.hold}):
+            (out / "matrix-plan.json").unlink()
+            plan("2019-01-01T00:00:00Z")
+            (out / "matrix.json").write_text("{}")
+            util.write_json(out / "matrix.json", {})
+        self.assertIn("2027-01-01", (out / "matrix-plan.json").read_text())
 
     def sh(self, command, check=True):
         return subprocess.run(["/bin/sh", "-c", command], cwd=self.root, check=check, capture_output=True, text=True)
