@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import inputfiles, kept, kept_reports, known_values
+from . import cut_again, inputfiles, kept, kept_reports, known_values
 from . import spec as specmod
 from .owncopy import small_text
 from .spec import _inside
@@ -514,7 +514,7 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked(((spec or {}).get("task") or {}).get("fixture_dir") or "")
     said, places = _parts_of(attempts, asked)
-    said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
+    said += gone_reports(spec["trial"]["output_dir"]) + apart_parts(spec["trial"]["output_dir"]) + undone_parts(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
     for text in held_there(spec, spec["trial"]["output_dir"]) if spec else ():
         now = kept.Now()
         now.lines = [text]
@@ -625,6 +625,19 @@ def in_question(out):
     """The attempts that question asks about. They have no verdict until a person chose."""
     from . import runner   # it imports this module
     return [] if runner.at_work(out) else kept_reports.left(out)
+
+
+def undone_parts(out, hands_on=False):
+    """They tell of the files that a person changed while ajx worked, and that ajx put back (cut_again.text). None, or one."""
+    now = kept.Now()
+    now.lines = [text for text in [cut_again.text(out, hands_on)] if text]
+    return [_part("What was taken out can be back", "", now, [], False, False) | {"owed": True, "reports": True}] if now.lines else []
+
+
+def say_undone(out, log, hands_on=False):
+    """For a command that makes pages or a file of these reports: before it does."""
+    for part in undone_parts(out, hands_on):
+        log(f"NOTE {line(part)}")
 
 
 def apart_parts(out):
@@ -833,7 +846,7 @@ def held_there(spec, out, starts=True):
         name, place, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy)), kept.store(out).at(os.path.basename(copy))
         here, there, made = kept_reports._record(f"{folder}/state.json"), kept_reports._record(f"{place}/{PLACE}"), kept_reports._record(f"{place}/matrix-plan.json")
         token, owed, file = kept_reports.token_of(copy), owes_in(place, name, Path(copy)), str(made.get("trial_file") or "")
-        pays = starts and (os.path.basename(place) == "reports" or trial != file and kept.same_folder(there.get("trial"), os.path.dirname(trial), f"{place}/{PLACE}")) and ((kept_reports._record(f"{copy}/state.json").get("stages") or {}).get("execute") or {}).get("status") and _same_task(made, spec) and ((here.get("stages") or {}).get("execute") or {}).get("status") not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
+        pays = starts and (os.path.basename(place) == "reports" or trial != file and kept.same_folder(there.get("trial"), os.path.dirname(trial), f"{place}/{PLACE}")) and _worker_status(kept_reports._record(f"{copy}/state.json")) and _same_task(made, spec) and _worker_status(here) not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
         if not token or token == here.get("run_token") or not pays and not owed or os.path.realpath(of) != os.path.realpath(out) and runner.at_work(of) or any((f"{name} in " in text or f"{name}," in text) and of in text and (asked or not pays) for text, asked in told):
             continue   # the cleanup alone is told, or also that ajx has the reports
         if (made.get("trial_id"), made.get("product")) != (mine.get("id") or plan.get("trial_id"), mine.get("product") or plan.get("product")):
@@ -859,7 +872,8 @@ def held_there(spec, out, starts=True):
         elif comes and folder and (trial != file or kept.same_folder(there, out, written)):
             if (now := kept.moved(file, trial, of)) not in (of, os.path.realpath(out)):
                 way = f"To go on with it, set output_dir to `{now}` again. {way}"
-            way = (f"If this folder is the one that stood there, let no ajx work here, {_taken(was, f"move what stands at `{was}` now aside, then ")}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
+            aside = _taken(was, f"move what stands at `{was}` now aside, then ")
+            way = (f"If this folder is the one that stood there, let no ajx work here, {aside}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
                    f"do what it says of {name}, and move the folder here again. {way}")
         elif trial == file and os.path.isdir(os.path.dirname(of)):
             way = f"To go on with it, type `ajx status {shlex.quote(of)}`, do what it says of {name}, and set output_dir to that folder again. {way}"
@@ -876,11 +890,20 @@ def held_elsewhere(spec):
     return [line(part) for part in _owed_elsewhere(spec)] + held_there(spec, spec["trial"]["output_dir"])
 
 
+def _worker_status(state):
+    """None also for a damaged record: one of another project stops no command."""
+    with suppress(KeyError, TypeError, AttributeError):
+        return state["stages"]["execute"].get("status")
+
+
 def _same_task(made, spec):
     """The same prompt and settings, so a new attempt would be that one a second time."""
     from . import runner   # it imports this module
     prompt = spec["task"].get("prompt_sha256")
-    return (not prompt or made.get("task_prompt_sha256") == prompt) and ("cells" not in spec or not runner.contract_changes(made.get("cells_contract") or {}, runner.cells_contract(spec)))
+    try:
+        return (not prompt or made.get("task_prompt_sha256") == prompt) and ("cells" not in spec or not runner.contract_changes(made.get("cells_contract") or {}, runner.cells_contract(spec)))
+    except (AttributeError, TypeError):   # a damaged record, maybe of another project, stops no command
+        return False
 
 
 def _stands(place, path, mine):
@@ -1012,7 +1035,8 @@ def _owed_after_rename(trial, out, name, folder, was):
     today, old = _way_back(kept_reports._record(f"{out}/matrix-plan.json"), was, out, trial)
     owed = f"its cleanup is not confirmed: {why}. It was made in `{was}`, and ajx cannot name one move that brings all back. Its reports lie in `{folder}`."
     if today:
-        owed = (f"its cleanup is not confirmed: {why}. It was made in `{was}`. {_taken(old, f"Move what stands at `{old}` now aside. ")}Move `{today}` back to `{old}`, "
+        aside = _taken(old, f"Move what stands at `{old}` now aside. ")
+        owed = (f"its cleanup is not confirmed: {why}. It was made in `{was}`. {aside}Move `{today}` back to `{old}`, "
                 f"type `{again or f'ajx status {shlex.quote(was)}'}`, and give the folder its new name again.")
     return specmod.name_output({"trial": {"output_dir": was}, "_own_output_dir": "?"}, owed).replace("<trial>", shlex.quote(kept.moved(os.path.realpath(out), was, trial)))
 

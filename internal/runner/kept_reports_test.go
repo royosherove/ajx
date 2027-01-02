@@ -68,7 +68,7 @@ func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
 	path := k.trial("[ -e n ] && { cp -r "+out+"/runs/a-r1 old; sed -i.b s/succeeded/failed/ old/verify.json; sed -i.b s/20[2-9][0-9]-/2009-/g old/state.json; rm -rf "+out+"/runs/a-r1; mv old "+out+"/runs/a-r1; }; touch n", 2)
 	k.run(path, false, withArchive...)
 	k.run(path, false, "render")
-	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE other reports stood in the place of those of a-r1: ") != 1 {
+	if said := strings.Join(k.said, "\n") + k.gone(out); strings.Count(said, "NOTE other reports stood in the place of those of a-r1: ") != 1 || !strings.Contains(said, "can be back: ") {
 		t.Fatal(said)
 	}
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && ! grep -q succeeded " + out + "/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
@@ -881,4 +881,49 @@ func (k *keptTrial) putsBack(out string) string {
 		k.t.Fatal(said, err)
 	}
 	return said
+}
+
+// A person takes a secret out while ajx works, and ajx puts its own file back. That stays said until the person deletes the record. What a command
+// deletes with all the rest is no cut.
+func TestWhatWasTakenOutWhileAjxWorkedStaysSaid(t *testing.T) {
+	for cut, want := range map[string]string{
+		"true": "",
+		"sed s/river1234/x/ execute.raw.jsonl > n && mv n execute.raw.jsonl": ": execute.raw.jsonl of a-r1. ",
+		"rm execute.raw.jsonl": ": execute.raw.jsonl of a-r1. ",
+		"rm -r ../a-r1":        " more of a-r1. ",
+		"rm -r ../../../t":     "",
+	} {
+		t.Run(cut, func(t *testing.T) {
+			k := newKeptTrial(t)
+			out := k.root + "/trial/ajx-reports/p/t"
+			cut := "cd '" + out + "/runs/a-r1' && " + cut
+			path := k.trial("echo river1234", 1)
+			k.sh("echo \"" + cut + "\" > cut.sh; sed -i.b \"s|run = .true.|run = 'sh " + k.root + "/cut.sh'|\" trial/trial.toml")
+			k.run(path, false, "prepare", "execute", "verify", "teardown", "normalize", "render", "archive")
+			said := k.gone(out)
+			if (said == "") != (want == "") || !strings.Contains(said, want) {
+				t.Fatal(said)
+			}
+			if want == "" {
+				if said := spec.CutAgain(out, true); (said == "") != (cut == "cd '"+out+"/runs/a-r1' && true") {
+					t.Fatal("what is handed on:", said)
+				}
+				return
+			}
+			k.sh("grep -q river1234 " + out + "/runs/a-r1/execute.raw.jsonl && ! grep river1234 " + out + "/cut-again.json")
+			r := spec.ReportsOf(out, func(string) {})
+			k.sh("mv " + out + "/runs/a-r1 aside") // the attempt is elsewhere for one run, and a command of that run deletes the record
+			r.Begin()
+			k.sh("rm " + out + "/cut-again.json")
+			r.End()
+			k.sh("mv aside " + out + "/runs/a-r1")
+			if said := k.gone(out); !strings.Contains(said, want) {
+				t.Fatal("lost:", said)
+			}
+			k.sh("rm " + out + "/cut-again.json") // as the line says, when the person is done
+			if said := k.gone(out); said != "" {
+				t.Fatal("done:", said)
+			}
+		})
+	}
 }
