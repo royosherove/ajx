@@ -842,18 +842,19 @@ def held_there(spec, out, starts=True):
     plan, mine, said = kept_reports._record(f"{out}/matrix-plan.json"), spec["trial"], []
     trial, project = str(spec.get("path") or plan.get("trial_file") or ""), spec["task"].get("fixture_dir") or ""
     told = [(line(part), "left" in part) for part in _owed_elsewhere(spec)]
-    for copy, of in sorted(kept_reports.elsewhere(out)):
+    apart = [(copy, os.path.realpath(out)) for copy in glob.glob(f"{glob.escape(kept.store(out).dir)}/apart/*/runs/*")]   # another trial worked here in between
+    for copy, of in sorted(kept_reports.elsewhere(out) + apart):
         name, place, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy)), kept.store(out).at(os.path.basename(copy))
         here, there, made = kept_reports._record(f"{folder}/state.json"), kept_reports._record(f"{place}/{PLACE}"), kept_reports._record(f"{place}/matrix-plan.json")
         token, owed, file = kept_reports.token_of(copy), owes_in(place, name, Path(copy)), str(made.get("trial_file") or "")
-        pays = starts and (os.path.basename(place) == "reports" or trial != file and kept.same_folder(there.get("trial"), os.path.dirname(trial), f"{place}/{PLACE}")) and _worker_status(kept_reports._record(f"{copy}/state.json")) and _same_task(made, spec) and _worker_status(here) not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
+        pays = starts and _worker_status(kept_reports._record(f"{copy}/state.json")) and _same_task(made, spec) and _worker_status(here) not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
         if not token or token == here.get("run_token") or not pays and not owed or os.path.realpath(of) != os.path.realpath(out) and runner.at_work(of) or any((f"{name} in " in text or f"{name}," in text) and of in text and (asked or not pays) for text, asked in told):
             continue   # the cleanup alone is told, or also that ajx has the reports
         if (made.get("trial_id"), made.get("product")) != (mine.get("id") or plan.get("trial_id"), mine.get("product") or plan.get("product")):
             continue
         same = there.get("trial") if isinstance(there.get("trial"), dict) else {}
         other = os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
-        if _stands(there, of, out) and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
+        if _stands(there, of, out) and kept.same_folder(there, of, f"{place}/{PLACE}") and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other or _besides(made, file, trial, project)) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
             continue   # the folder or the trial that it is of stands, or holds it
         written = f"{place}/{PLACE}"
         if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
@@ -875,7 +876,7 @@ def held_there(spec, out, starts=True):
             aside = _taken(was, f"move what stands at `{was}` now aside, then ")
             way = (f"If this folder is the one that stood there, let no ajx work here, {aside}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
                    f"do what it says of {name}, and move the folder here again. {way}")
-        elif trial == file and os.path.isdir(os.path.dirname(of)):
+        elif comes and trial == file and os.path.isdir(os.path.dirname(of)):
             way = f"To go on with it, type `ajx status {shlex.quote(of)}`, do what it says of {name}, and set output_dir to that folder again. {way}"
         else:
             way = f"If this folder is not the one that stood there, there{way.removeprefix('Else there')}"
@@ -888,6 +889,16 @@ def held_there(spec, out, starts=True):
 def held_elsewhere(spec):
     """All that a start would say of what ajx holds from another place, for who only looks."""
     return [line(part) for part in _owed_elsewhere(spec)] + held_there(spec, spec["trial"]["output_dir"])
+
+
+def _besides(made, file, mine, project):
+    """The trial of this plan went along with the project under its new name, and is another one than mine."""
+    inputs = made.get("task_inputs")
+    then = inputs.get("fixture_dir") if isinstance(inputs, dict) else None
+    if not then or not isinstance(then, str) or not project:
+        return False
+    now = kept.moved(os.path.normpath(os.path.join(os.path.dirname(file), then)), project, file)
+    return now != mine and os.path.exists(now)
 
 
 def _worker_status(state):
