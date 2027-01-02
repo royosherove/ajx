@@ -395,6 +395,15 @@ class InputFilesTest(unittest.TestCase):
                 self.run_matrix(began=time.time())
         self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/s.txt (another output of ajx)"]))
 
+    def test_status_of_an_emptied_output_folder_names_the_cleanup_that_is_owed(self):
+        self.edit('[[teardown]]\nrun = "true"', '[[teardown]]\nrun = "false"')
+        self.run_matrix()
+        shutil.rmtree(self.out)
+        self.out.mkdir()
+        said = self.cli("status", str(self.out))
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn("its cleanup is not confirmed", said.stdout)
+
     def test_a_check_can_read_a_saved_output(self):
         """An output that was there before the attempts: another one is named, a person's words are a change."""
         self.run_matrix()

@@ -170,6 +170,9 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         self.assertEqual(self._run_cli("status", str(unrelated)), refused)
         (unrelated / "matrix.json").write_text("{}")   # not a plan
         self.assertEqual(self._run_cli("status", str(unrelated)), refused)
+        (unrelated / ".lock").write_text("no record")
+        self.assertIn(".lock", self._status_lines(str(unrelated))[0])
+        (unrelated / ".lock").unlink()
         (unrelated / "matrix-plan.json").write_text("{}")
         self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
 
