@@ -559,20 +559,23 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
 		here, there, made := spec.AttemptAt(out, id), util.ReadMap(filepath.Join(place, placeFile)), util.ReadMap(filepath.Join(place, "matrix-plan.json"))
 		token, owes, file := spec.TokenOf(copied), owesIn(copied), util.S(made["trial_file"])
-		pays := starts && (filepath.Base(place) == "reports" || spec.SameFolder(util.Map(there["trial"]), filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
-		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
+		dev, _ := util.FileID(filepath.Dir(trial)) // a disk can get another number
+		apart := filepath.Base(place) != "reports"
+		pays := starts && (!apart || spec.SameFolder(M{"dev": dev, "ino": util.Get(there, "trial", "ino")}, filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
+		sure := apart && pays // this is the very folder of its trial, whoever works at the old path now
+		if token == "" || token == spec.TokenOf(here) || !pays && (!owes || of == spec.Resolve(out)) || named(id, of, pays) || !sure && spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || !sure && exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
-		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
+		} else if written := filepath.Join(place, placeFile); !sure && !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
 			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
 			!(sameTrial["dev"] != trialPlace(sp)["dev"] && slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) })) &&
 			!(owes && plan["output_dir"] == of && !lexists(of)) {
 			continue
 		}
-		when, what, way, comes := "", "its cleanup is not confirmed", "Else there is nothing to do here.", owes || filepath.Base(place) == "reports" // no command brings back what was set apart
+		when, what, way, comes := "", "its cleanup is not confirmed", "Else there is nothing to do here.", owes || !apart // no command brings back what was set apart
 		if exists(filepath.Join(here, "state.json")) {
 			if when = "earlier "; spec.OlderAttempt(here, copied) {
 				when = "later "
@@ -628,7 +631,8 @@ func stands(folder M, path, mine, place string) bool {
 	if d, i := util.FileID(mine); d == dev && i == ino {
 		return false
 	}
-	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || spec.SameFolder(M{"dev": dev, "ino": folder["ino"]}, path, filepath.Join(place, placeFile))) // a disk can get another number
+	written, err := os.Stat(filepath.Join(place, placeFile)) // where the disk tells no time of birth, the number alone counts
+	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || util.S(folder["ino"]) == ino && (err != nil || !util.Born(path).After(written.ModTime())))
 }
 
 // othersFirst stands for the way back while others is true.
