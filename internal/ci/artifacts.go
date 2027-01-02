@@ -126,7 +126,7 @@ func (s *Session) keepLocked(name, text string, own func([]byte) bool) error {
 // result, never part of the decision: failing to write it is said, not fatal.
 // kept: whether the words of a person in the one that is there are safe.
 func (s *Session) writeSummaryLocked(kept error) {
-	if s.paths.out == "" || s.lock == nil {
+	if s.paths.out == "" || s.lock == nil || s.others {
 		return
 	}
 	path := filepath.Join(s.paths.out, SummaryFile)
@@ -145,6 +145,11 @@ func (s *Session) writeSummaryLocked(kept error) {
 		return
 	}
 	s.written.summary = path
+}
+
+// mine: a refusal may be written there (anothers).
+func (s *Session) mine(path string) bool {
+	return !s.others || existing(path) == nil || path == s.written.result || path == s.written.junit || !strings.HasPrefix(filepath.Clean(path), filepath.Clean(s.paths.out)+"/")
 }
 
 // writeLocked writes JUnit first and JSON last. The JSON decision is the commit
@@ -166,7 +171,7 @@ func (s *Session) writeLocked(failureCode int) error {
 	if s.lock == nil && s.written.result == "" {
 		resultOwn = nil
 	}
-	if s.paths.junit != "" {
+	if s.paths.junit != "" && s.mine(s.paths.junit) {
 		err := writeArtifact(s.paths.junit, []byte(JUnit(s.result)), junitOwn)
 		if err != nil {
 			s.written.junit = ""
@@ -179,10 +184,10 @@ func (s *Session) writeLocked(failureCode int) error {
 			art["junit"] = s.paths.junit
 		}
 	}
-	if s.paths.result != "" {
+	if s.paths.result != "" && s.mine(s.paths.result) {
 		art["result"] = s.paths.result
 		var kept error
-		if s.paths.out != "" && s.lock != nil {
+		if s.paths.out != "" && s.lock != nil && !s.others {
 			kept = s.keepLocked(SummaryFile, SummaryMarkdown(s.result), ownSummary)
 			s.result["pages"] = s.pages
 		}

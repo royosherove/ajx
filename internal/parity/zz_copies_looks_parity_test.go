@@ -173,7 +173,7 @@ func TestParityOneCleanupIsNamedOnce(t *testing.T) {
 		put(t, dir+"trial.toml", strings.Replace(trial, `"own"`, `"own2"`, 1)) // and from another output folder
 		for _, which := range []string{first, other} {
 			if _, said := toStart(t, which, dir); strings.Count(said, "a-r1 --stages ") != 2 { // in the headline and in the list
-				t.Fatal(which, said)
+				t.Fatal(which, strings.Count(said, "a-r1 --stages "), said)
 			}
 		}
 		put(t, dir+"trial.toml", trial)
@@ -468,9 +468,9 @@ func TestParityARefusedRunAgainLeavesTheTrial(t *testing.T) {
 }
 
 // ownFilesLost: the worker deletes files of the person's own in the project, and then it and ajx are killed. twice: the folder was renamed before that.
-func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
+func ownFilesLost(t *testing.T, first string, twice bool, id ...string) (dir, beside string) {
 	t.Helper()
-	dir, beside, worker := ownFilesLostAtWork(t, first, twice)
+	dir, beside, worker := ownFilesLostAtWork(t, first, twice, id...)
 	if _ = syscall.Kill(worker, syscall.SIGKILL); !ended(worker) {
 		t.Fatal("the worker runs on")
 	}
@@ -478,13 +478,16 @@ func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
 }
 
 // ownFilesLostAtWork is the same, and the worker lives on.
-func ownFilesLostAtWork(t *testing.T, first string, twice bool) (dir, beside string, worker int) {
+func ownFilesLostAtWork(t *testing.T, first string, twice bool, id ...string) (dir, beside string, worker int) {
 	t.Helper()
 	dir = copiesTrial(t)
 	beside = filepath.Dir(filepath.Clean(dir))
 	note := notes(dir)
 	trial := strings.NewReplacer("test -e good", "test -e good; [ ! -e "+note+"slow ] || { echo $$ > "+note+"worker.pid; exec sleep 300; }", dir+"ws", note+"ws",
 		"cp "+note+"good good", "rm -rf "+note+"project/fixture/.env "+note+"project/fixture/sub; cp "+note+"good good").Replace(readFile(dir + "trial.toml"))
+	for _, name := range id {
+		trial = strings.Replace(trial, `id = "t"`, `id = "`+name+`"`, 1)
+	}
 	put(t, dir+"trial.toml", strings.Replace(trial, "repetitions = 2", "repetitions = 1", 1))
 	put(t, dir+"fixture/.env", "K=1\n")
 	put(t, dir+"fixture/sub/b", "b\n")
@@ -1016,7 +1019,7 @@ func TestParityAHealthyRenameOrCopyHearsNothing(t *testing.T) {
 		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"again"`, 1))
 		killedAtTheSecond(t, first, dir, runTrial...)
 		moved(t, dir, beside+"/moved/")
-		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "the reports are gone") || strings.Contains(r.stdout+r.stderr, "first move") {
+		if r := runCLI(t, other, beside+"/moved/", "status", "again"); strings.Contains(r.stdout+r.stderr, "its reports are not there") || strings.Contains(r.stdout+r.stderr, "first move") {
 			t.Fatal(r.stdout, r.stderr)
 		}
 	})

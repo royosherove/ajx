@@ -882,8 +882,8 @@ The condition skips pull requests from forks, where the token cannot comment;
 the step summary still works there. Dependabot pull requests also get a
 read-only token. The file names local paths and whatever the checks and asks say. Review what a
 public comment would show before you turn the step on. An invocation that is
-refused because the output folder is busy, holds another tool's file, or holds
-attempts and `--allow-reuse` was not given, leaves an earlier `ci-result.json`,
+refused because the output folder is busy, holds another tool's file, holds
+attempts and `--allow-reuse` was not given, or holds the attempts of another trial, leaves an earlier `ci-result.json`,
 `junit.xml` and `ci-summary.md` as they are, says so, and still appends its
 refusal to the step summary. If the summary cannot be written,
 `ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and

@@ -766,7 +766,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
-		for _, line := range laterThere(out) {
+		for _, line := range heldThere(sp, out, !o.Anew && !util.Truthy(sp["_cleanup_only"])) {
 			log("NOTE " + line)
 		}
 		reports = spec.ReportsOf(out, log)

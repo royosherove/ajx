@@ -442,6 +442,11 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 				if err == nil {
 					err = runner.Question(path, false)
 				}
+				if err == nil {
+					for _, line := range runner.HeldElsewhere(sp) {
+						r.line("    NOTE %s", line)
+					}
+				}
 				if call != "" {
 					r.line("    NOTE %s", call)
 				}

@@ -719,6 +719,8 @@ def cmd_doctor(args):
                 try:
                     if not problem:
                         project_files.question(spec["trial"][key])
+                        for line in project_files.held_elsewhere(spec):
+                            print(f"    NOTE {line}")
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
                         _lost_outside(whole)
@@ -1582,7 +1584,7 @@ def _starts(args, spec, stages, only_runs, log):
         for warning in warnings:
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+        for note in project_files.held_elsewhere(spec) + calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1593,7 +1595,7 @@ def _starts(args, spec, stages, only_runs, log):
 
 def cmd_status(args):
     path = _trial_in(Path(args.trial))
-    if not path.exists():
+    if not path.is_dir() and not path.is_file() and not project_files.unsettled(path):   # else the folder is gone, and ajx still has something of it
         raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory{kept_reports.way_back(path)}")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path

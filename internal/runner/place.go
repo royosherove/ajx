@@ -196,7 +196,8 @@ func (r *Run) workspaceMoved() bool {
 
 // wasIn is the run folder in which the first look at the project was taken, when it is not this one: since then a folder was renamed. madeIn: as locate says.
 func wasIn(runDir string, state M, madeIn string) string {
-	if was := util.OrStr(util.S(util.Get(state, "place", "was")), madeIn); was != "" && resolvePath(was) != resolvePath(runDir) {
+	was := util.OrStr(util.OrStr(util.S(util.Get(state, "place", "was")), madeIn), util.S(util.Get(state, "place", "run_dir")))
+	if was != "" && was != resolvePath(runDir) && !ajxsCopy(runDir) { // on record without links: one can stand there now
 		return was
 	}
 	return ""

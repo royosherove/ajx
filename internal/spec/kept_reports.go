@@ -742,7 +742,7 @@ func (r *Reports) keep(id string, copies bool) {
 // ReportsHeld renews the second names of an attempt that no run works on; nil when ajx has none.
 func ReportsHeld(out, id string) *Reports {
 	r := &Reports{kept: KeptFor(out), say: func(string) {}, room: reportsRoom}
-	if !r.StillHas(id, "state.json") {
+	if !r.StillHas(id, "state.json") || OtherReports(r.kept.at(id), r.kept.Reports()+"/runs/"+id) { // of a folder that had this path before: ajx has no second copy of that one
 		return nil
 	}
 	return r

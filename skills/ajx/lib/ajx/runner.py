@@ -1813,8 +1813,9 @@ def _copy_of(place, folder):
 def was_in(run_dir, state, made):
     """The run folder in which the first look at the project was taken, "" when it is this one: since then a folder was renamed. made: as _locate says."""
     place = state.get("place")
-    was = str(place.get("was") or "" if isinstance(place, dict) else "") or made
-    return was if was and os.path.realpath(was) != os.path.realpath(run_dir) else ""
+    place = place if isinstance(place, dict) else {}
+    was = str(place.get("was") or made or place.get("run_dir") or "")   # on record without links: one can stand there now
+    return was if was != os.path.realpath(run_dir) and not _ajxs_copy(run_dir) else ""
 
 
 def _made_in(run_dir, state, spec=None):
@@ -6302,7 +6303,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
-            for line in project_files.later_there(out):
+            for line in project_files.held_there(spec, out, not recovery):
                 log(f"NOTE {line}")
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
