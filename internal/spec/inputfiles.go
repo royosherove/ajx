@@ -1970,7 +1970,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 					}
 				}
 			}
-			return slices.ContainsFunc(fullPath.FindAllStringSubmatch(rest, -1), func(m []string) bool {
+			return slices.ContainsFunc(pathOrHome.FindAllStringSubmatch(rest, -1), func(m []string) bool {
 				if len(m[2]) > 4096 { // a picture in base64
 					return false
 				}
@@ -1996,7 +1996,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
-	fullPath      = regexp.MustCompile(`(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x{80}-\x{10FFFF}-]*)`)
+	pathOrHome    = regexp.MustCompile(`(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x{80}-\x{10FFFF}-]*)`)
 	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
 	gitTop        = regexp.MustCompile(`--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
