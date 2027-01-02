@@ -66,6 +66,7 @@ func TestAnAddressOfDockerWithoutItsPassword(t *testing.T) {
 	for address, want := range map[string]string{
 		"tcp://bob:a:p%40w@far:2376": "tcp://bob@far:2376", "ssh://bob:apw@far": "ssh://bob@far", "tcp://:apw@far:1": "tcp://@far:1",
 		"tcp://bob:a@b@far:1": "tcp://bob@far:1", "ssh://bob@far:22": "ssh://bob@far:22", "tcp://far:2376": "tcp://far:2376", "tcp://[::1]:1": "tcp://[::1]:1", "unix:///run/a b.sock": "unix:///run/a b.sock", "": "",
+		"bob:apw@far:1": "bob@far:1", "far:2376": "far:2376", "bob@far:1": "bob@far:1", "/run/a:b@sock": "/run/a:b@sock", "tcp://bob:a*[p]$w@[::1]:1": "tcp://bob@[::1]:1",
 		"tcp://bob@example.com:apw@far:1": "tcp://bob@example.com@far:1", "tcp://bob:apw@far:1/p@x": "tcp://bob@far:1/p@x", "unix:///run/a:b@sock": "unix:///run/a:b@sock", "tcp://far:1/path@x": "tcp://far:1/path@x", "ssh://far:22/run/u@1/d.sock": "ssh://far:22/run/u@1/d.sock",
 	} {
 		if got := WithoutPassword(address); got != want {

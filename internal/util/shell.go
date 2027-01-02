@@ -29,7 +29,7 @@ func ShellJoin(argv []string) string {
 	return strings.Join(out, " ")
 }
 
-var passwordInAddress = regexp.MustCompile(`(://[^/?#:\s]*):[^/?#\s]*@`)
+var passwordInAddress = regexp.MustCompile(`((?:^|://)[^/?#:\s]*):[^/?#\s]*@`) // docker takes one without tcp:// too
 
 // WithoutPassword is an address of docker, or docker's words with one, without the password in it: docker does not use one, and refuses
 // it for ssh. Its user stays.

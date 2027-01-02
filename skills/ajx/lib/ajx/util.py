@@ -429,7 +429,7 @@ ENDED = "the worker and every process it started have ended"
 
 def without_password(address):
     """An address of docker, or docker's words with one, without the password in it: docker does not use one, and refuses it for ssh. Its user stays."""
-    return re.sub(r"(://[^/?#:\s]*):[^/?#\s]*@", r"\1@", address)
+    return re.sub(r"((?:^|://)[^/?#:\s]*):[^/?#\s]*@", r"\1@", address)   # docker takes one without tcp:// too
 
 
 def docker_place(env):
