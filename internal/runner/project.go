@@ -549,7 +549,7 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
 		here, there, made := spec.AttemptAt(out, id), util.ReadMap(filepath.Join(place, placeFile)), util.ReadMap(filepath.Join(place, "matrix-plan.json"))
 		token, owes, file := spec.TokenOf(copied), owesIn(copied), util.S(made["trial_file"])
-		pays := starts && (filepath.Base(place) == "reports" || trial != file) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
+		pays := starts && (filepath.Base(place) == "reports" || trial != file && spec.SameFolder(util.Map(there["trial"]), filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
 		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
