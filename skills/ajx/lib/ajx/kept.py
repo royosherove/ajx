@@ -2180,22 +2180,26 @@ def of_project(project):
 
 def orphans(project):
     """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
-    [(the store, the output folder, where the copies lie, what to say when they came from another folder)]"""
+    [(the store, the output folder, where the copies lie, what to say when they came from another folder, whether the reports are there: a folder that nobody can
+    tell to be the first one went on with the attempt (project_files.settles))]"""
     from . import kept_reports   # it imports this module
     found = []
     for place, out in _outputs():
-        if not os.path.isdir(f"{out}/runs") and (not glob.glob(f"{glob.escape(place)}/reports/runs/*") or store_in(out, place).looks()):   # else it was looked at since
+        went = os.path.isdir(f"{out}/runs") and not os.path.lexists(f"{place}/reports") and not store_in(out, place).looks()
+        if (went or not os.path.isdir(f"{out}/runs")) and (not glob.glob(f"{glob.escape(place)}/reports/runs/*") or store_in(out, place).looks()):   # else it was looked at since
             of, away, today, project = [], "", out, os.path.realpath(project)
             for name in sorted(_alls(place)):
+                if went and os.path.lexists(f"{place}/{name}/held"):
+                    continue   # the attempt tells of these
                 with suppress(OSError, ValueError, TypeError, IndexError):
                     was = os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1]))
                     file = f"{place}/{name}/{FOLDER_FILE}"
                     if (was == project or _of_folder(f"{place}/{name}", project)) and not owner.surely_another(json.loads(Path(file).read_text()) if os.path.exists(file) else {}, project, file):
                         of.append(f"`{place}/{name}/f`")
                         away, today = away or in_another(f"{place}/{name}", project, "f"), moved(was, project, out)
-            if today != out:   # what went along with the project is looked at there
+            if today != out and not went:   # what went along with the project is looked at there
                 left = [path for path in store_in(out, place).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
                 if not left and (os.path.isdir(f"{today}/runs") or glob.glob(f"{glob.escape(place)}/reports/runs/*")):
                     continue
-            found += [(place, out, of, away)] if of else []
+            found += [(place, out, of, away, went)] if of else []
     return found

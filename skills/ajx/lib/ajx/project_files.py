@@ -542,14 +542,14 @@ def not_back(spec, attempts, asked=None):
             record = _record(json.loads((path.parent / "state.json").read_text()))
             if record.get("not_looked") == STOPPED:
                 said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
-    for store, out, places, away in kept.orphans(project):
+    for store, out, places, away, went in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
             now.left = [] if kept_reports.left(out) or kept_reports.apart_of(out) or os.path.realpath(out) != out and any(glob.glob(f"{glob.escape(store)}/{them}/*") for them in ("reports/runs", "apart")) else [store]   # nobody may delete these reports; `ajx status` of that trial asks, or, with a link at the old path, a line of its own tells
             lie = f" Your files as they were before lie in {', '.join(places)}."
             if away:
                 now.left, now.lines, lie = [], [away], ""
-            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and its reports are not there any more.{lie}", now, [], True, True))
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and {'another folder went on with it, or this one after it was made anew' if went else 'its reports are not there any more'}.{lie}", now, [], True, True))
     return said
 
 
@@ -690,7 +690,7 @@ def put_back_reports(folder):
     if folder != kept_reports.place(out):
         return "", f"nothing was put back: ajx made the reports in `{folder}` in another folder than the one that stands at `{os.path.dirname(out)}` now. If that one was renamed, type `ajx status <its trial file>` there, and this command again"
     if kept_reports.another_trials(out):
-        return "", f"the reports in `{folder}` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command"
+        return "", f"the reports in `{folder}` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, or, when another trial's results stand in `{out}`, move that folder aside. Then repeat this command"
     os.makedirs(out, exist_ok=True)
     lock = runner.acquire_lock(Path(out))
     try:
@@ -1286,7 +1286,7 @@ class Watch:
         if not before and not self.path.exists():   # the first look failed, and the record says why
             self.open = False
             return
-        files, quiet, why, copies, no_copy, stays, own, made, aside = [], 0, "", "", [], "", self.kept, "", []
+        files, quiet, why, copies, no_copy, stays, own, made, aside, another = [], 0, "", "", [], "", self.kept, "", [], False
         try:
             fresh, before = before, before or read(self.path)
             before.dev, before.ino, before.born = before.dev or record.get("dev") or "", before.ino or record.get("ino") or "", before.born or record.get("born")
@@ -1295,7 +1295,7 @@ class Watch:
                 self.kept = kept.store(of)
             if not fresh and before.folder != today and owner.same_folder(record, today, self.path):
                 before.folder = today   # that very project has another path now
-            elif not fresh and before.folder == today and kept.is_another(record, today, self.path):
+            elif another := not fresh and before.folder == today and kept.is_another(record, today, self.path):
                 raise ValueError(f"another folder stands at {today} now")
             if os.path.realpath(before.folder) != before.folder or not os.path.isdir(before.folder):   # a link is in its place, or nothing
                 why, found = f"{before.folder} is not there", Look(before.folder, now(), {})
@@ -1319,7 +1319,7 @@ class Watch:
                 stays = f"Commits, or files in them, are gone from {inputfiles.listing([_plain(name) for name in found.lacks])}"
         except (OSError, ValueError, RecursionError) as exc:
             why = stays = known_values.message(exc)
-        stays = stays and not left and self.kept.hold() and {"why": stays, "in": self.kept.dir}
+        stays = stays and not left and not another and self.kept.hold() and {"why": stays, "in": self.kept.dir}
         if left:
             why = "something that its worker started still runs, so ajx looks again when it goes on with this attempt"
         earlier = record.get("earlier") or {}

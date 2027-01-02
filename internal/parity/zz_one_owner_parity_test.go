@@ -722,6 +722,9 @@ func TestParityFilesOfARenamedFolderOutliveACloneThatFinishesItsAttempt(t *testi
 		if state := util.ReadMap(dir + "own/runs/a-r1/state.json"); util.Get(state, "stages", "archive", "status") != "done" {
 			t.Fatal(state["stages"])
 		}
+		if said := says(runCLI(t, first, dir, "status", "trial.toml")); !strings.Contains(said, "another folder went on with it") || !strings.Contains(said, "/all-") {
+			t.Fatal("the clone: ", said)
+		}
 		said := says(runCLI(t, first, beside+"/before/", "status", "trial.toml"))
 		if way := kept.FindStringSubmatch(said); way == nil || readFile(way[1]+"/fixture/.env")+readFile(way[1]+"/.env") != "K=1\n" {
 			t.Fatal(way, said)

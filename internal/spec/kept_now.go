@@ -284,13 +284,18 @@ type Orphan struct {
 	Store, Out string
 	Places     []string // where the copies lie
 	Away       string   // what to say when they came from another folder
+	Went       bool     // the reports are there: a folder that nobody can tell to be the first one went on with the attempt (runner.settles)
 }
 
 // Orphans of this project.
 func Orphans(project string) (found []Orphan) {
 	eachStore(func(store, out string) {
-		one, now := Orphan{Store: store, Out: out}, out
+		looks := keptAt(out, store).looks()
+		one, now := Orphan{Store: store, Out: out, Went: isDir(out+"/runs") && !lexistsThere(store+"/reports") && len(looks) == 0}, out
 		for _, name := range allsIn(store) {
+			if one.Went && lexistsThere(store+"/"+name+"/held") {
+				continue // the attempt tells of these
+			}
 			head, _, err := readRecords(store + "/" + name + "/marks")
 			at := store + "/" + name + "/" + folderFile
 			if of, ok := storedPath(head, 1); err == nil && ok && !surelyAnother(util.ReadMap(at), project, at) && (of == Resolve(project) || isOfFolder(store+"/"+name, Resolve(project))) {
@@ -299,13 +304,12 @@ func Orphans(project string) (found []Orphan) {
 				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, Resolve(project), "f"))
 			}
 		}
-		looks := keptAt(out, store).looks()
 		if now != out { // what went along with the project is looked at there
 			looks = slices.DeleteFunc(looks, func(path string) bool {
 				return TokenOf(filepath.Dir(path)) == TokenOf(now+"/runs/"+filepath.Base(filepath.Dir(path)))
 			})
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (len(util.GlobIn(store, "reports/runs/*")) == 0 || len(looks) > 0) { // else it was looked at since
+		if len(one.Places) > 0 && (one.Went || !isDir(out+"/runs")) && (one.Went || now == out || len(looks) > 0 || !isDir(now+"/runs")) && (len(util.GlobIn(store, "reports/runs/*")) == 0 || len(looks) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})

@@ -112,7 +112,7 @@ func (r *Run) projectCloses() {
 	var files, unread, noCopy, aside []string
 	var now *spec.ProjectFiles
 	var err error
-	copies, why, stays, in, quiet := "", "", "", "", 0
+	copies, why, stays, in, quiet, another := "", "", "", "", 0, false
 	if before == nil {
 		if before, err = spec.ReadProjectFiles(path); err == nil {
 			before.Dev, before.Ino, before.Born = util.S(record["dev"]), util.S(record["ino"]), record["born"]
@@ -125,7 +125,7 @@ func (r *Run) projectCloses() {
 	if err == nil && r.projectBefore == nil {
 		if before.Folder != today && spec.SameFolder(record, today, path) {
 			before.Folder = today // that very project has another path now
-		} else if before.Folder == today && spec.IsAnother(record, today, path) {
+		} else if another = before.Folder == today && spec.IsAnother(record, today, path); another {
 			err = spec.Errorf("another folder stands at %s now", today)
 		}
 	}
@@ -210,7 +210,7 @@ func (r *Run) projectCloses() {
 	if earlier["stays"] != nil {
 		record["stays"] = earlier["stays"]
 	}
-	if stays != "" && !left {
+	if stays != "" && !left && !another { // else these copies are not those of the first look
 		if in := store.Hold(); in != "" {
 			record["stays"] = M{"why": stays, "in": in}
 		}
@@ -368,7 +368,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 			if len(spec.ReportsLeft(one.Out))+len(spec.ApartOf(one.Out)) > 0 || spec.Resolve(one.Out) != one.Out && len(util.GlobIn(one.Store, "reports/runs/*"))+len(util.GlobIn(one.Store, "apart/*")) > 0 {
 				done.Left = nil // nobody may delete these; `ajx status` of that trial asks, or, with a link at the old path, a line of its own tells
 			}
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and its reports are not there any more."+lie,
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and "+map[bool]string{true: "another folder went on with it, or this one after it was made anew.", false: "its reports are not there any more."}[one.Went]+lie,
 				done, nil, true, true))
 		}
 	}
@@ -970,7 +970,7 @@ func PutBackReports(folder string) (said string, err error) {
 	} else if folder != spec.KeptFor(out).Reports() {
 		return "", spec.Errorf("nothing was put back: ajx made the reports in `%s` in another folder than the one that stands at `%s` now. If that one was renamed, type `ajx status <its trial file>` there, and this command again", folder, filepath.Dir(out))
 	} else if spec.AnotherTrials(out) {
-		return "", spec.Errorf("the reports in `%s` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, and repeat this command", folder)
+		return "", spec.Errorf("the reports in `%s` are of another trial than the one that its trial file names now. Put trial.id and trial.product back as they were, or, when another trial's results stand in `%s`, move that folder aside. Then repeat this command", folder, out)
 	}
 	lock, err := AcquireMatrixLock(out)
 	if err != nil {
