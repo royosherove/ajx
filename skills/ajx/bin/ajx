@@ -1610,10 +1610,12 @@ def cmd_status(args):
         else:
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
-    print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     live = runner.live_record(out, spec and spec["_output_name"]) or {}
     others = "\n".join(f"A{runner.trial_run_text(run)[1:]}." for run in (runner.trial_runs(out, spec["_output_name"]) if spec else ()))
     left_alone = " ".join(filter(None, left_worker.problems_of(spec, consolemod.CLI) if spec else left_worker.texts(out, cli=consolemod.CLI)))
+    if not (spec or live or left_alone or (out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
+        raise specmod.SpecError(f"not a trial or matrix output directory: {path}; pass the trial.toml for a trial that has not started")
+    print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
               "Stop it or wait before you start another.")
