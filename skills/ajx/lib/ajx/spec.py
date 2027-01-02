@@ -416,13 +416,14 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
               and all(isinstance(saved_profiles.get(key), dict)
                       for key in ("environments", "agent_configurations")),
               "saved profile contract is invalid; cleanup requires the original matrix plan")
-        _need(saved_plan.get("trial_file") == str(path)
+        here = os.path.realpath(str(saved_plan.get("trial_file") or "")) == str(path)   # also by a link that was left at its old name
+        _need(here
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
               "saved profile contract belongs to a different trial: its attempts were made with "
               f"{saved_plan.get('trial_file')} (id {saved_plan.get('trial_id')!r}, product {saved_plan.get('product')!r}). "
               + ("Put trial.id and trial.product back as they were, and repeat this command"
-                 if saved_plan.get("trial_file") == str(path) else "Use that folder; when this one was only renamed, move it back"))
+                 if here else "Use that folder; when this one was only renamed, move it back"))
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")

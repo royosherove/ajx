@@ -294,3 +294,29 @@ func TestParityALinkToAFolderThatIsGone(t *testing.T) {
 		}
 	}
 }
+
+// TestParityWhatWasTakenOutStaysSaid: a file that somebody changed while ajx worked is put back. Whatever a person types next in either CLI says it, in the same words.
+func TestParityWhatWasTakenOutStaysSaid(t *testing.T) {
+	line := regexp.MustCompile("(?m)^(?:NOTE )?(What was taken out can be back: .*)$")
+	for _, first := range []string{"py", "go"} {
+		t.Run(first, func(t *testing.T) {
+			dir := printedTrial(t, "echo river1234", "cd HERE/own/runs/a-r1; sed s/river1234/x/ execute.raw.jsonl > n; mv n execute.raw.jsonl", "true", "")
+			ran := runCLI(t, first, dir, "run", "trial.toml", "--no-synthesis")
+			want := line.FindStringSubmatch(ran.stdout)
+			if want == nil || strings.Contains(readFile(dir+"own/cut-again.json"), "river1234") {
+				t.Fatal(ran.stdout, ran.stderr)
+			}
+			for _, args := range [][]string{{"status", "trial.toml"}, {"report", "trial.toml", "--no-synthesis"}, {"export", "own", "--run", "a-r1"}, {"run", "trial.toml", "--no-synthesis"}, {"ci", "trial.toml", "--output", "own", "--no-synthesis", "--skip-doctor", "--allow-reuse"}} {
+				for _, cli := range []string{"py", "go"} {
+					if args[0] == "ci" && cli == "py" {
+						continue // only the Go CLI has it
+					}
+					r := runCLI(t, cli, dir, args...)
+					if said := line.FindStringSubmatch(strings.ReplaceAll(r.stdout+r.stderr, "ci: ", "")); said == nil || said[1] != want[1] {
+						t.Error(cli, args, said, r.stdout, r.stderr)
+					}
+				}
+			}
+		})
+	}
+}

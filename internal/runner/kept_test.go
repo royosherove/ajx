@@ -401,7 +401,7 @@ func TestCopiesWithoutAReportAndBehindANewLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, part := range NotBack(sp, nil, nil, false) {
-		if strings.Contains(ProjectLine(part), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in `") {
+		if strings.Contains(ProjectLine(part), "ajx was stopped before it looked again, and its reports are not there any more. Your files as they were before lie in `") {
 			return
 		}
 	}

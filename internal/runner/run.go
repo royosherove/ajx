@@ -2782,6 +2782,7 @@ func (r *Run) stageNormalize() error {
 	}
 	if file := util.OutputChanged(r.RunDir, r.State); still != "" && file != "" {
 		r.Log(fmt.Sprintf("[%s] NOTE %s%s. So the events and the digest have only what stands there now%s", r.RunID, file, util.WasChanged, still))
+		r.reports.Goes(r.RunID, "journey.md", "asks.json")
 	}
 	var b strings.Builder
 	for _, ev := range util.Maps(tel["events"]) {
@@ -2961,6 +2962,7 @@ func (r *Run) stageNarrate() error {
 			if file := util.OutputChanged(r.RunDir, r.State); file != "" {
 				r.Log(fmt.Sprintf("[%s] NOTE %s was changed while the agent told its journey, and its session still had all of it%s", r.RunID, file,
 					r.canHaveIt("The journey, the pages made from it, and %s can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json")))
+				r.reports.Goes(r.RunID, "narrate.raw.jsonl", "telemetry.narrate.json")
 			}
 		}
 	}
@@ -3246,6 +3248,7 @@ func (r *Run) stageRender() error {
 	for _, name := range []string{"execute.raw.jsonl", "runner.printed.execute.json"} {
 		if is, no := os.Lstat(filepath.Join(r.RunDir, name)); err == nil && no == nil && is.ModTime().After(made.ModTime()) && util.OutputChanged(r.RunDir, r.State) == name {
 			r.Log(fmt.Sprintf("[%s] NOTE %s%s, after the events were made from it%s", r.RunID, name, util.WasChanged, r.canHaveIt("report.html and pretty-journey.html, which are made now, and %s can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json")))
+			r.reports.Goes(r.RunID, "events.jsonl", "journey.md", "asks.json")
 		}
 	}
 	return render.RunReport(r.RunDir)

@@ -72,13 +72,27 @@ func (s *Session) claimOutput(out string) error {
 	if !s.done {
 		// From here on a refusal is written too: the files that are there can say
 		// "passed", and a job that posts or keeps them would take that for this call's.
-		s.suppressWrites = false
+		s.suppressWrites, s.others = false, s.anothers(out)
 	}
 	s.mu.Unlock()
 	if s.o.AllowReuse { // else new attempts are ordered
 		return runner.Question(out, true)
 	}
 	return nil
+}
+
+// anothers: the attempts in out were made there with another trial file, which still stands. Its result files are none of a refusal of this trial.
+func (s *Session) anothers(out string) bool {
+	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+	theirs, err := os.Stat(util.S(plan["trial_file"]))
+	if err != nil || spec.Resolve(util.S(plan["output_dir"])) != spec.Resolve(out) {
+		return false
+	}
+	ours, err := os.Stat(s.o.Trial)
+	if err == nil && ours.IsDir() {
+		ours, err = os.Stat(filepath.Join(s.o.Trial, "trial.toml"))
+	}
+	return err == nil && !os.SameFile(ours, theirs)
 }
 
 // foreignFiles are the files this evaluation would replace and ajx did not

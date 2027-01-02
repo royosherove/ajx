@@ -95,6 +95,7 @@ type Session struct {
 	pages          util.M // digests of the text files that ajx ci wrote last
 	lock           *runner.MatrixLock
 	suppressWrites bool
+	others         bool // the output folder holds the results of another trial
 	sp             util.M
 	policy         Policy
 	plan           []spec.PlanItem
@@ -401,30 +402,36 @@ func (s *Session) run(ctx context.Context) int {
 	// Result files a person keeps beside the trial are ajx's own, not inputs of a check.
 	sp["_ajx_files"] = []any{s.paths.result, s.paths.junit}
 	matrixOpts := runner.MatrixOpts{Anew: !o.AllowReuse, OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
-	s.mu.Lock()
-	if s.done {
-		code := util.Int(s.result["exit_code"], ExitInterrupted)
+	unfinished := func() (code int, ended bool) {
+		s.mu.Lock()
+		if s.done {
+			code := util.Int(s.result["exit_code"], ExitInterrupted)
+			s.mu.Unlock()
+			return code, true
+		}
+		// The files of the last call can say "passed", and asking for the versions takes time: a kill in it must not leave them.
+		s.suppressWrites = false
+		s.result["reasons"] = []any{reason("incomplete", SevInconclusive,
+			"the evaluation has not finished; this file is replaced when it does", nil)}
+		doctorKey := s.pageKey(DoctorFile)
+		doctorSums := s.pagesLocked()[doctorKey]
+		delete(s.pages, doctorKey) // it is written before the next result: a kill in between must not make it a changed one
+		if err := s.writeLocked(ExitInvalid); err != nil {
+			s.done = true
+			code := util.Int(s.result["exit_code"], ExitInvalid)
+			s.mu.Unlock()
+			return code, true
+		}
+		s.result["reasons"] = []any{}
+		if doctorSums != nil {
+			s.pages[doctorKey] = doctorSums
+		}
 		s.mu.Unlock()
+		return 0, false
+	}
+	if code, ended := unfinished(); ended {
 		return code
 	}
-	// The files of the last call can say "passed", and asking for the versions takes time: a kill in it must not leave them.
-	s.suppressWrites = false
-	s.result["reasons"] = []any{reason("incomplete", SevInconclusive,
-		"the evaluation has not finished; this file is replaced when it does", nil)}
-	doctorKey := s.pageKey(DoctorFile)
-	doctorSums := s.pagesLocked()[doctorKey]
-	delete(s.pages, doctorKey) // it is written before the next result: a kill in between must not make it a changed one
-	if err := s.writeLocked(ExitInvalid); err != nil {
-		s.done = true
-		code := util.Int(s.result["exit_code"], ExitInvalid)
-		s.mu.Unlock()
-		return code
-	}
-	s.result["reasons"] = []any{}
-	if doctorSums != nil {
-		s.pages[doctorKey] = doctorSums
-	}
-	s.mu.Unlock()
 	// Refuse incompatible or damaged saved attempts before anything starts.
 	// The same held lock covers this read-only check, execution and final writes.
 	// A worker that may still run is no fault of the settings: the run below says it, and the result names it.
@@ -446,6 +453,14 @@ func (s *Session) run(ctx context.Context) int {
 	sp["_version_asked"] = true                        // the run does not ask again
 	for _, line := range spec.TextWarnings(sp, plan) { // before doctor: a preflight that needs the value stops there. The caller says it beside the decision
 		unsure = append(unsure, reason("env_taken_as_text", SevWarning, line, nil))
+	}
+	if s.others { // no refusal comes any more: from here on the files are this trial's
+		s.mu.Lock()
+		s.others = false
+		s.mu.Unlock()
+		if code, ended := unfinished(); ended {
+			return code
+		}
 	}
 	s.set("reasons", unsure)
 	id := "plan " + util.Clip(planSha, 12)
@@ -577,7 +592,7 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
 	for _, r := range reasons { // else only the result files have it
-		if r["code"] == "project_folder_changed" || r["code"] == "earlier_attempt" {
+		if r["code"] == "project_folder_changed" || r["code"] == "earlier_attempt" || r["code"] == "taken_out_is_back" {
 			s.o.Say("ci: " + util.S(r["message"]))
 		}
 	}
@@ -1011,6 +1026,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 	}
 	for _, part := range runner.ApartParts(s.paths.out) {
 		reasons = append(reasons, reason("earlier_attempt", SevWarning, runner.ProjectLine(part), nil))
+	}
+	for _, part := range runner.UndoneParts(s.paths.out, false) {
+		reasons = append(reasons, reason("taken_out_is_back", SevWarning, runner.ProjectLine(part), nil))
 	}
 	for _, line := range runner.ProjectLines(nil, ids, looks, false) {
 		reasons = append(reasons, reason("project_folder_changed", SevWarning, line, nil))

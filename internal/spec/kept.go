@@ -88,8 +88,10 @@ type Kept struct {
 }
 
 // KeptFor is the store of an output folder.
-func KeptFor(out string) *Kept {
-	out = Resolve(out)
+func KeptFor(out string) *Kept { return KeptAt(Resolve(out)) }
+
+// KeptAt is KeptFor for the path that a store or an attempt has on record: a link can stand there now, and lead to the renamed folder.
+func KeptAt(out string) *Kept {
 	k, _ := keptStores.LoadOrStore(KeptHome()+"\x00"+out, newKept(out))
 	return k.(*Kept)
 }

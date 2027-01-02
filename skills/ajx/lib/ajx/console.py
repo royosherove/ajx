@@ -1702,7 +1702,7 @@ def _own_files(spec, out):
     attempts = [(d.name, _run_state(d), live) for d in specmod.attempts_in(out, spec)] if folder.is_dir() else []
     each, listed = {}, []
     with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
-        asked = project_files.kept.Asked()
+        asked = project_files.kept.Asked(((spec or {}).get("task") or {}).get("fixture_dir") or "")
         each = {attempt[0]: said[0] for attempt in attempts if (said := project_files.not_back(None, [attempt], asked))}
         listed = [part for part in project_files.not_back(spec, attempts, asked) if part["kept"] or part["unseen"]]
     _OWN_FILES.clear()

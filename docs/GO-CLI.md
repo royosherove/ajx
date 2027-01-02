@@ -882,8 +882,8 @@ The condition skips pull requests from forks, where the token cannot comment;
 the step summary still works there. Dependabot pull requests also get a
 read-only token. The file names local paths and whatever the checks and asks say. Review what a
 public comment would show before you turn the step on. An invocation that is
-refused because the output folder is busy, holds another tool's file, or holds
-attempts and `--allow-reuse` was not given, leaves an earlier `ci-result.json`,
+refused because the output folder is busy, holds another tool's file, holds
+attempts and `--allow-reuse` was not given, or holds the attempts of another trial, leaves an earlier `ci-result.json`,
 `junit.xml` and `ci-summary.md` as they are, says so, and still appends its
 refusal to the step summary. If the summary cannot be written,
 `ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and
@@ -1374,8 +1374,15 @@ alone, which ends the worker and cleans up first.) Without its reports the clean
 a worker cannot run, so look by hand for what it made. When docker gave no answer to an
 earlier stop, it names the container and the command that removes it instead (exit 1): only
 docker's own word ends a worker in a container. When you only moved the reports, put them back instead:
-`ajx run` then ends the worker and finishes that attempt. No process is ended by
-its number alone. When ajx cannot reach the worker (after a restart, in a new
+`ajx run` then ends the worker and finishes that attempt.
+
+A worker is ended only from the folder that started it. ajx knows that folder by its
+number on the disk and by when it was made, not by its path: a renamed folder ends its own
+worker under the new name, and never that of a folder that has its old name now. Where ajx
+has no proof (a clone or a fresh checkout at the same path, a folder moved to another disk,
+a worker that an older ajx started and whose reports are gone), it ends nothing, says so and names
+the process, so that you can end it by hand. `ajx put-back` brings no reports back while such a worker runs, for a run
+of them would end it. No process is ended by its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.
 
 The model call that compares the attempts goes on too when `ajx report` is killed, or

@@ -217,17 +217,19 @@ func cmdCI(ns *Namespace) (int, error) {
 			num(cov["planned"]), num(cov["passed"]), num(cov["failed"]), num(cov["unknown"]), num(cov["cleanup_confirmed"]), doubtful))
 	}
 	resultPath, junitPath := sess.Paths()
+	older, claimed := "", sess.Claimed()
+	if claimed[0] != "" {
+		claimed[0] = filepath.Join(claimed[0], ci.SummaryFile)
+	}
+	there := slices.DeleteFunc([]string{claimed[1], claimed[2], claimed[0]}, func(at string) bool {
+		return !isFile(at) || at == resultPath || at == junitPath || at == sess.SummaryPath()
+	})
+	if len(there) > 0 {
+		older = ". Not the answer of this call: " + strings.Join(there, ", ")
+	}
 	if resultPath != "" {
-		say("ci: result " + resultPath)
+		say("ci: result " + resultPath + older)
 	} else {
-		older, claimed := "", sess.Claimed()
-		if claimed[0] != "" {
-			claimed[0] = filepath.Join(claimed[0], ci.SummaryFile)
-		}
-		there := slices.DeleteFunc([]string{claimed[1], claimed[2], claimed[0]}, func(at string) bool { return !isFile(at) || at == junitPath || at == sess.SummaryPath() })
-		if len(there) > 0 {
-			older = ". Not the answer of this call: " + strings.Join(there, ", ")
-		}
 		say("ci: result not written (output unavailable, invocation refused, or artifact write failed; see the reasons above)" + older)
 	}
 	if junitPath != "" {

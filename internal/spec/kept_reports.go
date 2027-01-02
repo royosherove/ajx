@@ -32,11 +32,14 @@ type Reports struct {
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 
-	Again bool              // something came back at the last look
-	begun bool              // this run has kept what was there before its first command
-	first []string          // the folders in runs/ that held something then
-	known map[string]bool   // attempts of which this process knows each file that is their own
-	Owed  func(string) bool // this attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
+	Again   bool              // something came back at the last look
+	begun   bool              // this run has kept what was there before its first command
+	first   []string          // the folders in runs/ that held something then
+	known   map[string]bool   // attempts of which this process knows each file that is their own
+	mine    bool              // the person asked for what is gone (PutBack)
+	runsWas *os.File          // the folder of the attempts, when the run began
+	undone  M                 // CutFile as this process knows it
+	Owed    func(string) bool // this attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
@@ -218,7 +221,7 @@ func ApartFrom(place string) (of string) {
 
 // PutBack brings back what ReportsLeft and OlderBeside name, and moves aside what stands in the place.
 func (r *Reports) PutBack() (back []string, gone map[string]string) {
-	r.ids = ReportsLeft(r.kept.out)
+	r.ids, r.mine = ReportsLeft(r.kept.out), true
 	back, gone, _ = r.bring()
 	return back, gone
 }
@@ -312,7 +315,7 @@ func (r *Reports) outOwn() {
 		if KeptHome() == "" || !lexistsThere(path) || !lexistsThere(copied) || !otherThan(name, path, copied) && !(r.begun && name == "matrix-plan.json" && !wroteNow(path) && !sameBytes(copied, path)) {
 			continue
 		}
-		if r.moves(path, aside+"/"+name) == nil {
+		if r.goesBack("", r.kept.Reports(), false, name) == nil && r.moves(path, aside+"/"+name) == nil {
 			give(copied, path, true)
 			older = append(older, name)
 		}
@@ -383,6 +386,7 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	if r.keepFiles(from, to, ownFiles, begins) {
 		r.back = append(r.back, id)
 	}
+	r.cutsHold()
 }
 
 // OutOfGit: the .gitignore of the output folder and of this attempt are there, when they were there before.
@@ -487,11 +491,16 @@ func (r *Reports) own(id string) {
 			continue
 		}
 		was, none := os.Lstat(second)
-		switch {
-		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
+		if none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)) { // `git stash` and `pop` give the same again
 			util.Wrote(path, false)
 			continue
-		case none == nil && (isPrintedNote(name) && !util.WordsCut(path) || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
+		}
+		uncut := isPrintedNote(name) && !util.WordsCut(path)
+		if none == nil && !uncut && r.goesBack(id, to, false, name) != nil {
+			continue // a full disk: nothing goes back unsaid
+		}
+		switch {
+		case none == nil && (uncut || is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size())): // or what had been printed until then
 			err = os.Remove(path)
 		default:
 			err = r.moves(path, aside+"/"+name)
@@ -536,6 +545,17 @@ func give(source, target string, room bool) (linked, copied bool) {
 	return false, err == nil
 }
 
+// cleaned: a command deleted `runs/` with all that is in it since the run began, as `git clean` does. What is gone after that is most likely its act, and
+// ajx cannot tell a person's cut from it any more. The same when the person asked for what is gone.
+func (r *Reports) cleaned() bool {
+	if r.runsWas == nil {
+		return r.mine
+	}
+	was, _ := r.runsWas.Stat() // it is open, so its number is not given again
+	is, err := os.Stat(r.kept.runs())
+	return err != nil || was == nil || !os.SameFile(is, was)
+}
+
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
 	for _, name := range names {
@@ -543,6 +563,9 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 		was, none := os.Lstat(to + "/" + name)
 		switch {
 		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
+			if from != r.kept.out { // a person can have deleted it for what is in it
+				_ = r.goesBack(filepath.Base(from), to, r.cleaned(), name)
+			}
 			linked, copied := give(to+"/"+name, from+"/"+name, true)
 			came = came || linked || copied
 			util.Wrote(from+"/"+name, false)
@@ -599,8 +622,11 @@ func (k *Kept) noteRuns(runs string) {
 	}
 }
 
-// at is where the reports of an attempt lie, or one of outFiles.
+// at is where the reports of an attempt lie, or one of outFiles, or the output folder ("").
 func (k *Kept) at(id string) string {
+	if id == "" {
+		return k.out
+	}
 	if at := reportsAt(id); at == "/"+id {
 		return k.out + at
 	}
@@ -613,7 +639,9 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 // Begin keeps what is there before the first command. What a killed ajx left has done its work: all of it is there.
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
+	r.undone = r.cuts()
 	at := r.kept.runs()
+	r.runsWas, _ = os.Open(at)
 	r.first = r.filled()
 	r.Leaves(nil)
 	if at != r.kept.out+"/runs" && r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
@@ -714,7 +742,7 @@ func (r *Reports) keep(id string, copies bool) {
 // ReportsHeld renews the second names of an attempt that no run works on; nil when ajx has none.
 func ReportsHeld(out, id string) *Reports {
 	r := &Reports{kept: KeptFor(out), say: func(string) {}, room: reportsRoom}
-	if !r.StillHas(id, "state.json") {
+	if !r.StillHas(id, "state.json") || OtherReports(r.kept.at(id), r.kept.Reports()+"/runs/"+id) { // of a folder that had this path before: ajx has no second copy of that one
 		return nil
 	}
 	return r
@@ -731,6 +759,9 @@ func (r *Reports) Look() (back []string, gone map[string]string) {
 // something stands in their place; "": no copy.
 func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
+	if r.runsWas != nil {
+		_ = r.runsWas.Close()
+	}
 	if !stays {
 		r.Leaves(r.Owed)
 	}
@@ -750,6 +781,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	r.room, r.Again, gone = reportsRoom, false, map[string]string{}
 	r.outOwn()
 	defer r.strangers()
+	defer r.cutsHold()
 	for _, id := range slices.Concat(outFiles[:1], r.ids, outFiles[1:]) { // the .gitignore first, as in ownFiles
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
@@ -788,6 +820,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			}
 			madeHere()
 			r.Again = true
+			_ = r.goesBack(id, there, false, slices.DeleteFunc(slices.Clone(ownFiles), func(name string) bool { return sameBytes(aside+"/"+name, there+"/"+name) })...)
 			r.say(fmt.Sprintf("NOTE other reports stood in the place of those of %s: something put them there, maybe `git checkout` or `git pull`. ajx put back what it wrote last, with its verdict, and moved the others to `%s`. If you took a secret out of them meanwhile, do it again.", id, aside))
 			continue
 		}
@@ -796,7 +829,14 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		}
 		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
-			made, err = r.second(copied, there)
+			missing := []string(nil)
+			if mark != "" {
+				missing = Missing(copied, there)
+				missing = missing[:min(len(missing), 100)] // shortcut: of a whole workspace the first ones tell enough
+			}
+			if made, err = r.second(copied, there); len(missing) > 0 && made > 0 && err == nil {
+				_ = r.goesBack(id, there, r.cleaned(), missing...)
+			}
 		}
 		switch {
 		case mark == "":

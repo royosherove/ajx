@@ -34,10 +34,13 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 	defer func() { _ = stranger.Process.Kill(); <-gone }()
 	host, _ := os.Hostname()
 	started, _ := util.ProcessStart(stranger.Process.Pid)
-	out := filepath.Join(t.TempDir(), "out")
-	name := spec.OutputName("/t/trial.toml", out)
+	folder := t.TempDir()
+	out, trial := filepath.Join(folder, "out"), filepath.Join(folder, "trial.toml")
+	name := spec.OutputName(trial, out)
+	dev, ino := util.FileID(folder)
+	time.Sleep(50 * time.Millisecond) // a disk counts time in steps
 	record := M{"version": 1, "pid": stranger.Process.Pid, "host": host, "started": "another start", "token": strings.Repeat("a", 64),
-		"socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": false, "output": out, "trial": "/t/trial.toml", "run": "c-r1", "stage": "execute", "at": "2026-01-01T00:00:00Z"}
+		"socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": false, "output": out, "trial": trial, "trial_folder": M{"dev": dev, "ino": ino}, "run": "c-r1", "stage": "execute", "at": "2026-01-01T00:00:00Z"}
 	path := ""
 	keep := func(more M) {
 		t.Helper()
@@ -62,7 +65,7 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 		keep(more)
 		text := LeftText(LeftWorkers(out, name), "", true)
 		if !strings.Contains(text, " MAY STILL RUN, ") || !strings.Contains(text, "delete "+filepath.Join(filepath.Dir(path), "*-"+path[strings.LastIndex(path, "-")+1:])+" and go on.") ||
-			!strings.Contains(text, "ajx run '/t/trial.toml' --end-left-worker") {
+			!strings.Contains(text, "ajx run '"+trial+"' --end-left-worker") {
 			t.Errorf("%s: %s", what, text)
 		}
 		if other := LeftText(LeftWorkers(out, name), "", false); !strings.Contains(other, "--end-left-worker --output '"+out+"'") {
@@ -251,4 +254,70 @@ func TestReportCalls(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A path is no proof of whose worker it is. The same table in skills/ajx/tests/test_left_worker.py.
+func TestOnlyTheFolderThatStartedAWorkerEndsIt(t *testing.T) {
+	root := t.TempDir()
+	record := filepath.Join(root, "left.json")
+	mine, other := filepath.Join(root, "mine"), filepath.Join(root, "other")
+	for _, dir := range []string{mine, other} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // a disk counts time in steps
+	if err := os.WriteFile(record, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := filepath.Join(root, "later")
+	for util.Born(later).IsZero() || !util.Born(later).After(modTime(t, record)) { // one that was made after the start
+		_ = os.Remove(later)
+		if err := os.Mkdir(later, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	number := func(dir string) M { dev, ino := util.FileID(dir); return M{"dev": dev, "ino": ino} }
+	disk := number(mine)
+	disk["dev"] = "another"
+	defer func() { bornAt = util.Born }()
+	for what, c := range map[string]struct {
+		folder      any
+		at, trial   string
+		silent      bool // the disk does not tell when a folder was made
+		own, proven bool
+	}{
+		"the folder itself":                        {number(mine), mine, mine, false, true, true},
+		"renamed since":                            {number(mine), filepath.Join(root, "gone"), mine, false, true, true},
+		"renamed since, no trial named":            {number(mine), other, "", false, false, true},
+		"no trial named, it stands":                {number(mine), mine, "", false, true, true},
+		"another folder at its path":               {number(other), mine, mine, false, false, true},
+		"a later one with the number of a deleted": {number(later), later, later, false, false, true},
+		"another disk":                             {disk, mine, mine, false, false, true},
+		"a disk that does not tell":                {number(mine), mine, mine, true, false, false},
+		"an older ajx":                             {nil, mine, mine, false, false, false},
+		"a damaged note":                           {[]any{1}, mine, mine, false, false, false},
+	} {
+		bornAt = util.Born
+		if c.silent {
+			bornAt = func(string) time.Time { return time.Time{} }
+		}
+		trial := c.trial
+		if trial != "" {
+			trial = filepath.Join(trial, "trial.toml")
+		}
+		own, proven := LeftWorker{LeftRecord: util.LeftRecord{Trial: filepath.Join(c.at, "trial.toml"), TrialFolder: c.folder}, Path: record}.startedBy(trial)
+		if own != c.own || proven != c.proven {
+			t.Errorf("%s: own %v, proven %v", what, own, proven)
+		}
+	}
+}
+
+func modTime(t *testing.T, path string) time.Time {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.ModTime()
 }
