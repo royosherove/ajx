@@ -102,6 +102,7 @@ type Store struct {
 	Dir, Of string
 	Owner   M
 	written string
+	here    string // hereFile
 	plain   bool // by the hash of its path, as an older ajx finds it
 }
 
@@ -119,6 +120,8 @@ func Stores() (all []Store) {
 				s.Owner, s.written = util.ReadMap(file), file
 			}
 		}
+		here, _ := os.ReadFile(s.Dir + "/" + hereFile)
+		s.here = strings.TrimRight(string(here), "\r\n")
 		if s.plain = e.Name() == keptID(of); s.plain || lexistsThere(s.Dir+"/"+ownerFile) {
 			all = append(all, s)
 		}
@@ -126,20 +129,10 @@ func Stores() (all []Store) {
 	return all
 }
 
-// folder is that of a trial that this process works for when the store is of it, else nil.
-func (s Store) folder() M {
-	trials.Lock()
-	defer trials.Unlock()
-	for _, now := range trials.at {
-		if sameRecord(util.MapOr(util.Get(s.Owner, "trial")), now, s.written) {
-			return now
-		}
-	}
-	return nil
+// Mine: the store is of the folder of the trial that this output folder is of. A page works for more trials than one.
+func (s Store) Mine(out *Kept) bool {
+	return out.owner != nil && sameRecord(util.MapOr(util.Get(s.Owner, "trial")), out.owner, s.written)
 }
-
-// Mine: the store is of the folder of a trial that this process works for.
-func (s Store) Mine() bool { return s.folder() != nil }
 
 // Strangers are the stores for this very path of which nobody can tell whether they are of the folder that stands there now: a clone looks the same as a folder that
 // git made anew. Surely another one is the folder of another trial, or one that stands where it was.
@@ -147,7 +140,7 @@ func Strangers(out string) (found []Store) {
 	mine, out := KeptFor(out), Resolve(out)
 	for _, s := range Stores() {
 		then, plan := util.MapOr(util.Get(s.Owner, "trial")), util.ReadMap(s.Dir+"/reports/matrix-plan.json")
-		if s.Of != out || s.Dir == mine.dir || s.Mine() || s.Anothers() || mine.owner != nil && (plan["trial_id"] != mine.owner["id"] || plan["product"] != mine.owner["product"]) ||
+		if s.Of != out || s.Dir == mine.dir || s.Mine(mine) || s.Anothers(mine) || mine.owner != nil && (plan["trial_id"] != mine.owner["id"] || plan["product"] != mine.owner["product"]) ||
 			SameFolder(then, util.S(then["path"]), s.written) && isFile(util.S(plan["trial_file"])) {
 			continue
 		}
@@ -156,27 +149,21 @@ func Strangers(out string) (found []Store) {
 	return found
 }
 
-// At is where the output folder of the store lies now: it moved along with that folder.
+// At is where the output folder of the store lies now: it moved along with the folder of a trial that this process works for.
 func (s Store) At() string {
-	if now := s.folder(); now != nil {
-		return Moved(util.S(util.Get(s.Owner, "trial", "path")), util.S(now["path"]), s.Of)
+	trials.Lock()
+	defer trials.Unlock()
+	for _, now := range trials.at {
+		if then := util.MapOr(util.Get(s.Owner, "trial")); sameRecord(then, now, s.written) {
+			return Moved(util.S(then["path"]), util.S(now["path"]), s.Of)
+		}
 	}
 	return s.Of
 }
 
-// Anothers: surely of another trial's folder (surelyAnother).
-func (s Store) Anothers() bool {
-	if s.Mine() {
-		return false
-	}
-	trials.Lock()
-	defer trials.Unlock()
-	for _, now := range trials.at {
-		if !olderThan(now, s.written) {
-			return false
-		}
-	}
-	return len(trials.at) > 0
+// Anothers: surely of another folder than that of this output folder's trial (surelyAnother).
+func (s Store) Anothers(out *Kept) bool {
+	return out.owner != nil && !s.Mine(out) && olderThan(out.owner, s.written)
 }
 
 // surelyAnother: the folder is not the one of this record, and it was there when ajx wrote that. Else nobody can tell: a clone looks the same as a folder that git
@@ -212,7 +199,7 @@ func (s Store) fits(out string, now M) int {
 	outs, _ := now["outs"].(map[string]bool)
 	if s.Owner == nil {
 		return map[bool]int{true: 1}[s.plain && s.Of == out]
-	} else if here, _ := os.ReadFile(s.Dir + "/" + hereFile); strings.TrimRight(string(here), "\r\n") != now["path"] && !sameRecord(then, now, s.written) {
+	} else if s.here != now["path"] && !sameRecord(then, now, s.written) {
 		return 0
 	} else if util.S(s.Owner["ino"]) != "" && SameFolder(M{"dev": s.Owner["dev"], "ino": s.Owner["ino"], "born": s.Owner["born"], "path": s.Of}, out, s.written) {
 		return 4
@@ -238,6 +225,11 @@ func KeptFor(out string) *Kept {
 	for _, now := range trials.at {
 		if outs, _ := now["outs"].(map[string]bool); outs[out] {
 			owner, known = now, true
+		}
+	}
+	for _, now := range trials.at {
+		if outs, _ := now["outs"].(map[string]bool); known && !outs[out] {
+			continue // a page works for more trials than one
 		}
 		for _, s := range all {
 			if fits := 2 * s.fits(out, now); fits > 0 {

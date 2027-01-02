@@ -385,14 +385,14 @@ func KilledElsewhere(trial, here string) (outs []string) {
 
 // killedElsewhere are their stores, each Of the path that it has now.
 func killedElsewhere(trial, here string) (found []spec.Store) {
-	mine := filepath.Dir(spec.KeptFor(here).Reports())
+	mine := spec.KeptFor(here)
 	for _, s := range spec.Stores() {
 		out, asked := s.At(), false
 		for _, plan := range append(util.GlobIn(s.Dir, "apart/*/matrix-plan.json"), s.Dir+"/reports/matrix-plan.json") {
 			made := util.S(util.ReadMap(plan)["trial_file"])
-			asked = asked || made != "" && (made == trial || s.Mine() && filepath.Base(made) == filepath.Base(trial))
+			asked = asked || made != "" && (made == trial || s.Mine(mine) && filepath.Base(made) == filepath.Base(trial))
 		}
-		if asked && s.Dir != mine && !s.Anothers() && LockError(s.Of) == nil && LockError(out) == nil {
+		if asked && s.Dir+"/reports" != mine.Reports() && !s.Anothers(mine) && LockError(s.Of) == nil && LockError(out) == nil {
 			s.Of = out
 			found = append(found, s)
 		}
@@ -729,7 +729,7 @@ func RenamedFrom(out string) string {
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, s := range killedElsewhere(trial, here) {
 		out, then := s.Of, util.MapOr(util.Get(s.Owner, "trial"))
-		another := then["path"] == filepath.Dir(trial) && !s.Mine()
+		another := then["path"] == filepath.Dir(trial) && !s.Mine(spec.KeptFor(here))
 		tell := func(id, folder string) {
 			if owed := cleanupOwed(trial, folder, id); owed != "" {
 				if was := RenamedFrom(folder); another { // no command of this trial reaches into the attempt of that one

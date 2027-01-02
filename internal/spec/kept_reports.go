@@ -210,9 +210,9 @@ func Elsewhere(out string) map[string]string {
 	if ApartFrom(out) != "" {
 		return copies
 	}
-	mine := KeptFor(out).dir
+	mine := KeptFor(out)
 	for _, s := range Stores() {
-		if s.Dir != mine && !s.Anothers() {
+		if s.Dir != mine.dir && !s.Anothers(mine) {
 			for _, copied := range append(util.GlobIn(s.Dir, "reports/runs/*"), util.GlobIn(s.Dir, "apart/*/runs/*")...) {
 				copies[copied] = s.At()
 			}

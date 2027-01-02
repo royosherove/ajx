@@ -137,8 +137,8 @@ def elsewhere(out):
     here = os.path.realpath(out)
     if apart_from(here):
         return []
-    mine = kept.store(out).dir
-    return [(copy, at) for one in owner.stores() if one.dir != mine and not one.anothers() for at in [one.at()] for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(one.dir)}/{part}/runs/*")]
+    mine = kept.store(out)
+    return [(copy, at) for one in owner.stores() if one.dir != mine.dir and not one.anothers(mine) for at in [one.at()] for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(one.dir)}/{part}/runs/*")]
 
 
 def run_tokens(plan):

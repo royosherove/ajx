@@ -766,10 +766,10 @@ def killed_elsewhere(trial, here):
 def _killed_elsewhere(trial, here):
     """[(that folder, its store)]"""
     from . import runner   # it imports this module
-    found, mine = [], kept.store(here).dir
+    found, mine = [], kept.store(here)
     for one in owner.stores() if trial else ():
         made = {_trial_file(place) for place in (*glob.glob(f"{glob.escape(one.dir)}/apart/*"), f"{one.dir}/reports")} - {""}
-        if one.dir != mine and not one.anothers() and (str(trial) in made or one.mine() and os.path.basename(trial) in map(os.path.basename, made)) and not runner.at_work(one.of) and not runner.at_work(one.at()):
+        if one.dir != mine.dir and not one.anothers(mine) and (str(trial) in made or one.mine(mine) and os.path.basename(trial) in map(os.path.basename, made)) and not runner.at_work(one.of) and not runner.at_work(one.at()):
             found.append((one.at(), one))
     return found
 
@@ -1070,7 +1070,7 @@ def _owed_elsewhere(spec):
     trial, said = str(spec.get("path") or ""), []
     for out, one in _killed_elsewhere(trial, spec["trial"]["output_dir"]):
         was, store, here = renamed_from(out), kept_reports.place(out), os.path.dirname(trial)
-        if one.trial.get("path") == here and not one.mine():   # no command of this trial reaches into the attempt of that one
+        if one.trial.get("path") == here and not one.mine(kept.store(spec["trial"]["output_dir"])):   # no command of this trial reaches into the attempt of that one
             for copy in sorted(glob.glob(f"{glob.escape(one.dir)}/reports/runs/*")) + sorted(glob.glob(f"{glob.escape(one.dir)}/apart/*/runs/*")):
                 name, base = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
                 if cleanup_owed(trial, base, name, Path(copy)):
