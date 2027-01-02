@@ -220,9 +220,12 @@ func (s *cursedRenderer) start() {
 }
 
 // close implements renderer.
-func (s *cursedRenderer) close() (err error) {
+func (s *cursedRenderer) close(done bool) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// What start wrote goes before the resets, which skip the screen's buffer.
+	_ = s.scr.Flush()
 
 	// Exit the altScreen and show cursor before closing. It's important that
 	// we don't change the [cursedRenderer] altScreen and cursorHidden states
@@ -251,11 +254,19 @@ func (s *cursedRenderer) close() (err error) {
 		// we're in alt screen mode or not to avoid leaving the cursor in the
 		// middle in terminals that don't support alt screen mode.
 		s.scr.MoveTo(0, s.cellbuf.Height()-1)
+		// Without the alt screen, the last frame stays once the program is
+		// done. If its last line has text, keep that too and go below it.
+		if done && !lv.AltScreen {
+			if !blankLine(s.cellbuf.Line(s.cellbuf.Height() - 1)) {
+				_, _ = s.scr.WriteString("\r\n")
+			}
+			s.scr.SetPosition(0, 0) // another Run draws below this frame
+		}
+		// Clear the bottom line regardless of the mode to keep the prompt line clean.
+		_, _ = s.scr.WriteString(ansi.EraseScreenBelow)
 		_ = s.scr.Flush() // we need to flush to write the cursor movement
 		if lv.AltScreen {
 			enableAltScreen(s, false, true)
-		} else {
-			_, _ = s.scr.WriteString(ansi.EraseScreenBelow)
 		}
 		if lv.Cursor == nil {
 			enableTextCursor(s, true)
@@ -300,11 +311,14 @@ func (s *cursedRenderer) close() (err error) {
 		if lv.ProgressBar != nil && lv.ProgressBar.State != ProgressBarNone {
 			_, _ = s.scr.WriteString(ansi.ResetProgressBar)
 		}
-		// Unlike the progress bar, the program status is left in place: done
-		// and error reports should outlive the program, and terminals drop
-		// working and blocked records when the process exits. So is the
-		// resume command: a closing terminal needs it, and terminals drop it
-		// when the process exits.
+		// Done and error should outlive the program. Anything else would go
+		// stale, as terminals only drop it when the process exits, which it
+		// doesn't on suspend and exec. start sends the status again.
+		if ps := lv.ProgramStatus; ps != nil && ps.State != ProgramStateDone && ps.State != ProgramStateError {
+			_, _ = s.scr.WriteString(ansi.ClearProgramStatusID(ps.ID))
+		}
+		// The resume command is left in place: a closing terminal needs it,
+		// and terminals drop it when the process exits.
 	}
 
 	if s.cellbuf.Method == ansi.GraphemeWidth {
@@ -363,12 +377,12 @@ func (s *cursedRenderer) flush(closing bool) (bool, error) {
 }
 
 // changed implements renderer. It is what makes flushLocked draw: a first
-// frame, an erase, or a view other than the one drawn last.
+// frame, an erase, images to draw again, or a view other than the last one.
 func (s *cursedRenderer) changed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.starting || s.pendingErase || s.keysOwed || !viewEquals(s.lastView, &s.view)
+	return s.starting || s.pendingErase || s.imgDirty || s.keysOwed || !viewEquals(s.lastView, &s.view)
 }
 
 // flushLocked is [cursedRenderer.flush] for callers that hold s.mu.
@@ -710,7 +724,8 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	if cur := view.Cursor; cur != nil {
 		// MoveTo must come after [uv.TerminalRenderer.Render] because the
 		// cursor position might get updated during rendering.
-		s.scr.MoveTo(view.Cursor.X, view.Cursor.Y)
+		// It is relative to the frame, whose first rows may not fit.
+		s.scr.MoveTo(cur.X, max(cur.Y-top, 0))
 	} else if !view.AltScreen {
 		// We don't want the cursor to be dangling at the end of the line in
 		// inline mode because it can cause unwanted line wraps in some
@@ -843,9 +858,20 @@ func (s *cursedRenderer) render(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	v.ForegroundColor = snapshotColor(v.ForegroundColor)
+	v.BackgroundColor = snapshotColor(v.BackgroundColor)
 	if v.Cursor != nil {
 		c := *v.Cursor
+		c.Color = snapshotColor(c.Color)
 		v.Cursor = &c
+	}
+	if v.ProgressBar != nil {
+		pb := *v.ProgressBar
+		v.ProgressBar = &pb
+	}
+	if v.ProgramStatus != nil {
+		ps := *v.ProgramStatus
+		v.ProgramStatus = &ps
 	}
 	// Keep our own copy of the arguments, so a model that reuses its slice
 	// can't change what we last reported.
@@ -858,6 +884,12 @@ func (s *cursedRenderer) render(v View) {
 			c := *im.Clip
 			v.Images[i].Clip = &c
 		}
+	}
+	v.Content = expandTabs(v.Content, s.cellbuf.Method)
+	if viewEquals(s.lastView, &v) {
+		// There may be no flush for an unchanged view, but its handler can
+		// have captured newer model state.
+		s.lastView.OnMouse = v.OnMouse
 	}
 	s.view = v
 	s.viewStale = false
@@ -890,9 +922,19 @@ func reset(s *cursedRenderer) {
 // setColorProfile implements renderer.
 func (s *cursedRenderer) setColorProfile(p colorprofile.Profile) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.profile == p {
+		return
+	}
 	s.profile = p
 	s.scr.SetColorProfile(p)
-	s.mu.Unlock()
+	// What is on screen was downsampled with the previous profile, so draw it
+	// again even if the view is unchanged.
+	if s.lastView != nil {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 }
 
 // resize implements renderer.
@@ -905,6 +947,11 @@ func (s *cursedRenderer) resize(w, h int) {
 	// alt screen mode, we always want to redraw because some terminals
 	// would scroll the screen and our content would be lost.
 	s.scr.Erase()
+	// A terminal that gets wider may have no tab stops in the new columns, so
+	// set them again.
+	if s.hardTabs && w != s.width {
+		_, _ = s.scr.WriteString(ansi.SetTabEvery8Columns)
+	}
 	s.width, s.height = w, h
 	s.scr.Resize(s.width, s.height)
 	s.pendingErase = true
@@ -1023,6 +1070,17 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		}
 	}
 
+	// There is nothing above a view on the alt screen: writing there would
+	// only overwrite it.
+	if s.lastView != nil && s.lastView.AltScreen {
+		return nil
+	}
+
+	if s.profile != colorprofile.TrueColor {
+		// Views are downsampled when they're drawn, but this is written as is.
+		str = downsample(str, s.profile)
+	}
+
 	var sb strings.Builder
 	w, h := s.cellbuf.Width(), s.cellbuf.Height()
 	_, y := s.scr.Position()
@@ -1037,15 +1095,27 @@ func (s *cursedRenderer) insertAbove(str string) error {
 
 	lines := strings.Split(str, "\n")
 	offset := len(lines)
-	for _, line := range lines {
-		// Measure with the active screen buffer's width method: when the
-		// terminal doesn't enable Unicode-core mode the buffer stays on
-		// WcWidth, and grapheme semantics would count a different number of
-		// wrapped lines than the renderer. See
-		// https://github.com/charmbracelet/bubbletea/issues/1802.
-		lineWidth := s.cellbuf.WidthMethod().StringWidth(line)
-		if w > 0 && lineWidth > w {
-			offset += (lineWidth - 1) / w
+	for i, line := range lines {
+		// Write tabs as spaces, as in a view, so their columns can be counted.
+		// Tabs after the last text show nothing, but as spaces they could wrap.
+		if strings.Contains(line, "\t") {
+			line = expandTabs(trimTabs(line, s.cellbuf.Method), s.cellbuf.Method)
+			lines[i] = line
+		}
+		// Count the rows the terminal uses for the line, measured with the
+		// active width method (#1802); a wide character that does not fit in
+		// the last column wraps early, so the total width alone under-counts.
+		// Hardwrap starts a new row for a control character after a full row,
+		// but the terminal doesn't, so count without them. A line is never wider
+		// than its number of bytes, so most don't need counting.
+		if w > 0 && len(line) > w {
+			text := strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return -1
+				}
+				return r
+			}, ansi.Strip(line))
+			offset += strings.Count(s.cellbuf.Method.Hardwrap(text, w, true), "\n")
 		}
 	}
 
@@ -1054,7 +1124,7 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	// screen with it. Then the frame is erased instead, the lines are written
 	// where it was, and it's drawn again below them, so the lines that don't
 	// fit above it go into the scrollback.
-	redraw := offset+h > s.height && (s.lastView == nil || !s.lastView.AltScreen)
+	redraw := offset+h > s.height
 
 	sb.WriteByte('\r')
 	if redraw {
@@ -1214,6 +1284,14 @@ func (s *cursedRenderer) reportsProgramResume() bool {
 	return s.resumeToken != "" && s.lastView != nil && s.lastView.ProgramResume != nil
 }
 
+// snapshotColor keeps a model from changing a previous frame by reusing a color.
+func snapshotColor(c color.Color) color.Color {
+	if c == nil {
+		return nil
+	}
+	return color.RGBA64Model.Convert(c)
+}
+
 // colorEqual reports whether two colors are equal. Colors are compared by
 // their RGBA values, which is all the terminal ever sees, rather than with ==,
 // which panics on [color.Color] implementations whose dynamic type is
@@ -1226,6 +1304,113 @@ func colorEqual(a, b color.Color) bool {
 	ar, ag, ab, aa := a.RGBA()
 	br, bg, bb, ba := b.RGBA()
 	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
+// downsample converts the colors in str to ones that the profile has. It reads
+// styles as a view does, so broken ones are left out.
+func downsample(str string, profile colorprofile.Profile) string {
+	if profile <= colorprofile.NoTTY {
+		return ansi.Strip(str)
+	}
+
+	var b strings.Builder
+	var pen, last uv.Style
+	var state byte
+	p := ansi.GetParser()
+	defer ansi.PutParser(p)
+	for len(str) > 0 {
+		p.Reset() // a sequence that is cut off leaves the last command in place
+		seq, _, n, newState := ansi.DecodeSequence(str, state, p)
+		if ansi.HasCsiPrefix(seq) && p.Command() == 'm' {
+			uv.ReadStyle(p.Params(), &pen)
+			style := uv.ConvertStyle(pen, profile)
+			diff := style.Diff(&last)
+			if diff == "" {
+				// Repeat the style instead of writing nothing: a sequence cut
+				// off before this one would take the next text with it.
+				diff = style.String()
+			}
+			if style.IsZero() {
+				diff = ansi.ResetStyle // also ends a style of an earlier print
+			}
+			b.WriteString(diff)
+			last = style
+		} else {
+			b.WriteString(seq)
+		}
+		str, state = str[n:], newState
+	}
+	return b.String()
+}
+
+// tabWidth is the number of columns between the tab stops of a view.
+const tabWidth = 8
+
+// expandTabs replaces each tab in str with spaces up to the next tab stop. The
+// cell buffer has no cell for a tab, so drawing one would drop it. Tabs inside
+// escape sequences are left alone.
+func expandTabs(str string, method ansi.Method) string {
+	if !strings.Contains(str, "\t") {
+		return str
+	}
+
+	var b strings.Builder
+	var state byte
+	var prev string
+	var start, col int // the text not written yet, and the column it starts at
+	for i := 0; i < len(str); {
+		seq, _, n, newState := method.DecodeSequenceInString(str[i:], state, nil)
+		switch seq {
+		case "\n", "\r":
+			b.WriteString(str[start : i+n])
+			start, col = i+n, 0
+		case "\t":
+			text := str[start:i]
+			col += method.StringWidth(text)
+			b.WriteString(text)
+			// A tab ends an escape sequence that was cut off, but a space can
+			// continue it and take the text after it along. Cancel it instead.
+			if _, _, m, _ := method.DecodeSequenceInString(prev+" ", 0, nil); prev != "" && m > len(prev) {
+				b.WriteByte(ansi.CAN)
+			}
+			spaces := tabWidth - col%tabWidth
+			b.WriteString(strings.Repeat(" ", spaces))
+			start, col = i+n, col+spaces
+		}
+		prev, state = seq, newState
+		i += n
+	}
+	b.WriteString(str[start:])
+	return b.String()
+}
+
+// trimTabs removes the tabs after the last text in line, and keeps the escape
+// sequences between them.
+func trimTabs(line string, method ansi.Method) string {
+	var tail strings.Builder
+	var state byte
+	var end int // the end of the last text
+	for i := 0; i < len(line); {
+		seq, width, n, newState := method.DecodeSequenceInString(line[i:], state, nil)
+		i, state = i+n, newState
+		if width > 0 {
+			end = i
+			tail.Reset()
+		} else if seq != "\t" {
+			tail.WriteString(seq)
+		}
+	}
+	return line[:end] + tail.String()
+}
+
+// blankLine reports whether nothing is drawn on a line.
+func blankLine(line uv.Line) bool {
+	for i := range line {
+		if !line[i].Equal(&uv.EmptyCell) {
+			return false
+		}
+	}
+	return true
 }
 
 func viewEquals(a, b *View) bool {

@@ -33,7 +33,7 @@ func Exec(c ExecCommand, fn ExecCallback) Cmd {
 }
 
 // ExecProcess runs the given *exec.Cmd in a blocking fashion, effectively
-// pausing the Program while the command is running. After the *exec.Cmd exists
+// pausing the Program while the command is running. After the *exec.Cmd exits
 // the Program resumes. It's useful for spawning other interactive applications
 // such as editors and shells from within a Program.
 //
@@ -86,6 +86,39 @@ func wrapExecCommand(c *exec.Cmd) ExecCommand {
 // interface.
 type osExecCommand struct{ *exec.Cmd }
 
+// Run runs the underlying exec.Cmd.
+func (c *osExecCommand) Run() error {
+	in, ok := c.Stdin.(*sharedInputReader)
+	if !ok {
+		return c.Cmd.Run() //nolint:wrapcheck
+	}
+
+	// [exec.Cmd.Wait] waits for the copying of Stdin, which only ends with the
+	// next input after the command exits. Copy it here to stop right away.
+	c.Stdin = nil
+	stdin, err := c.StdinPipe()
+	if err != nil {
+		return err //nolint:wrapcheck
+	}
+	if err := c.Start(); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	copied := make(chan error, 1)
+	go func() {
+		err := in.copyTo(stdin)
+		_ = stdin.Close()
+		copied <- err
+	}()
+
+	err = c.Wait()
+	in.Cancel()
+	if copyErr := <-copied; err == nil {
+		err = copyErr
+	}
+	return err
+}
+
 // SetStdin sets stdin on underlying exec.Cmd to the given io.Reader.
 func (c *osExecCommand) SetStdin(r io.Reader) {
 	// If unset, have the command use the same input as the terminal.
@@ -130,7 +163,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 		p.renderer.clearView()
 	}
 
-	if err := p.releaseTerminal(false); err != nil {
+	if err := p.handOffTerminal(false); err != nil {
 		// If we can't release input, abort.
 		if fn != nil {
 			go p.Send(fn(err))
@@ -138,7 +171,13 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 		return
 	}
 
-	c.SetStdin(p.input)
+	if in := p.shareInput(); in != nil {
+		stdin := in.newReader()
+		defer stdin.Cancel()
+		c.SetStdin(stdin)
+	} else {
+		c.SetStdin(p.input)
+	}
 	c.SetStdout(p.output)
 	c.SetStderr(os.Stderr)
 
@@ -152,7 +191,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 
 	// Execute system command.
 	if err := c.Run(); err != nil {
-		_ = p.RestoreTerminal() // also try to restore the terminal.
+		_ = p.takeBackTerminal() // also try to restore the terminal.
 		if fn != nil {
 			go p.Send(fn(err))
 		}
@@ -160,7 +199,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 	}
 
 	// Have the program re-capture input.
-	err := p.RestoreTerminal()
+	err := p.takeBackTerminal()
 	if fn != nil {
 		go p.Send(fn(err))
 	}
