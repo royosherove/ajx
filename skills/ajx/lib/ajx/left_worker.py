@@ -143,8 +143,7 @@ def then(of, trial, workers, only=False):
 
 def of_another(path, trial):
     """leave() for the worker whose launch record lies at path, when it may still run and is of another folder than this trial; else ""."""
-    token = (_read(path) or {}).get("token")
-    for copy in worker_owner.left_files(token=token) if token else ():
+    for copy in launch_notes(path):
         if record := _read(copy):
             one = _one(copy, record, _state(copy, record), "" if runner._ajxs_copy(Path(path).parent) else str(path))
             if one["state"] != worker_owner.HAS_ENDED and not _started_by(one, trial)[0]:

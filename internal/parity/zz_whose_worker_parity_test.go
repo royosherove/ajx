@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // TestParityEndLeftWorkerEndsOnlyItsOwn: two trial folders changed names, or a new one stands at the old path of a renamed one. The command that ends a left
@@ -72,11 +74,21 @@ func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
 				if text := r.stdout + r.stderr; !strings.Contains(text, "so ajx does not end it from here") || strings.Contains(text, "nothing to end") || !swap && r.code != 1 {
 					t.Errorf("%d %s", r.code, text)
 				}
-				if back := regexp.MustCompile("`ajx put-back ([^`]+)`").FindStringSubmatch(said.stdout); back != nil { // a run would end the worker of what it brings
-					if r := runCLI(t, c.which, a, "put-back", back[1]); r.code == 0 || !strings.Contains(r.stdout+r.stderr, "nothing was put back: the worker of a-r1") {
+				back := regexp.MustCompile("`ajx put-back ([^`]+)`").FindStringSubmatch(said.stdout)
+				if store := theOne.FindStringSubmatch(said.stdout); c.scene == "new one" { // what ajx has is of the first folder: a run would end its worker
+					if back != nil || store == nil {
+						t.Fatal(said.stdout)
+					}
+					at := strings.TrimSuffix(strings.Fields(store[1])[3], "/here") + "/reports"
+					if r := runCLI(t, c.which, a, "put-back", at); r.code == 0 || !strings.Contains(r.stdout+r.stderr, "nothing was put back") || here(a+"own/runs/a-r1") {
 						t.Errorf("%d %s", r.code, r.stdout+r.stderr)
 					}
-				} else if c.scene == "new one" {
+				} else if back != nil { // its own, and its worker was ended now
+					token := util.ReadMap(back[1] + "/runs/a-r1/execute.process.json")["token"]
+					if r := runCLI(t, c.which, a, "put-back", back[1]); r.code != 0 || token == nil || util.ReadMap(a + "own/runs/a-r1/execute.process.json")["token"] != token {
+						t.Errorf("%d %s", r.code, r.stdout+r.stderr)
+					}
+				} else if c.scene == "swap without reports" {
 					t.Error("no way back is printed: this test looks at nothing")
 				}
 				if syscall.Kill(mine, 0) != nil {
@@ -87,12 +99,8 @@ func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
 				}
 			}
 			args := []string{"run", "trial.toml", "--end-left-worker"}
-			if strings.Contains(c.scene, "without reports") { // the printed line names the path of then
-				printed := regexp.MustCompile(`--end-left-worker --output '([^']+)'`).FindStringSubmatch(runCLI(t, c.which, b, "status", "trial.toml").stdout)
-				if printed == nil {
-					t.Fatal("no command for its own worker")
-				}
-				args = append(args, "--output", printed[1])
+			if said := runCLI(t, c.which, b, "status", "trial.toml").stdout; strings.Contains(c.scene, "without reports") && !strings.Contains(said, "trial.toml' --end-left-worker (or put") { // the reports count as here
+				t.Fatal("no command for its own worker", said)
 			}
 			r := runCLI(t, c.which, b, args...)
 			if !ended(mine) || !strings.Contains(r.stdout, "ended execute of a-r1") {
