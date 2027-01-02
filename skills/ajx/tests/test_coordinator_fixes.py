@@ -236,6 +236,52 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             self.assertEqual((code, out, err), (
                 2, "", f"trial file error: cannot read trial file {resolved}: open {resolved}: permission denied\n"))
 
+    def test_a_value_of_the_wrong_kind_is_refused_by_its_name_before_a_start(self):
+        (self.root / "prompt.md").write_text("do it\n", encoding="utf-8")
+        path = self.root / "trial.toml"
+        tables = {"trial": 'id = "t"\nproduct = "p"', "task": 'prompt_file = "prompt.md"', "reporter": 'harness = "codex"',
+                  "adapters.fake": 'execute = ["true"]', "auth.key": 'type = "anthropic-api"',
+                  "[verify]": 'run = "true"', "[cells]": 'id = "c"\nharness = "fake"'}
+        text, strings = "must be a string without NUL characters", "must be a list of strings"
+        env = "must be a table of scalar environment values"
+        cases = [
+            ("task", 'materials = "orders --help"', f"task.materials {strings}"),
+            ("task", "materials = [1]", f"task.materials {strings} without NUL characters"),
+            ("reporter", 'model = ["a"]', f"reporter.model {text}"),
+            ("adapters.fake", 'version = "fake --version"', f"adapters.fake.version {strings}"),
+            ("adapters.fake", "env = 5", f"adapters.fake.env {env}"),
+            ("auth.key", 'args = "--flag"', f"auth.key.args {strings}"),
+            ("auth.key", "env = []", f"auth.key.env {env}"),
+            ("[cells]", "model = 5", f"cells[0].model {text}"),
+            ("[cells]", "env = 5", f"cells[0].env {env}"),
+            ("[cells]", "env = {A = [1]}", "cells[0].env.A must be a scalar environment value with a valid name"),
+            ("[cells]", "env = {A = nan}", "cells[0].env.A must be a scalar environment value with a valid name"),
+            ("[verify]", 'expect_exit = "none"', "verify[0].expect_exit must be an integer"),
+            ("[verify]", "expect_stdout = 5", f"verify[0].expect_stdout {text}"),
+            ("[verify]", "timeout = 0", "verify[0].timeout must be >= 1 second"),
+        ]
+
+        def write(table="", line=""):
+            path.write_text("".join(f"[{name}]\n{body}\n{line if name == table else ''}\n" for name, body in tables.items()),
+                            encoding="utf-8")
+        write()
+        self.assertEqual(self._run_cli("validate", str(path))[::2], (0, ""))
+        write("[verify]", 'expect_stdout = "("')
+        self.assertIn("verify[0].expect_stdout is not a valid regular expression: ", self._run_cli("validate", str(path))[2])
+        write("[cells]", 'env = {A = "x", B = 1, C = true, D = 1.5}')
+        self.assertEqual(self._run_cli("validate", str(path))[0], 0)
+        for table, line, problem in cases:
+            write(table, line)
+            for command in ("validate", "status"):
+                with self.subTest(line=line, command=command):
+                    self.assertEqual(self._run_cli(command, str(path)), (2, "", f"trial file error: {problem}\n"))
+        for run in ('["true"]', "{a = 1}", '" "'):
+            tables["[verify]"] = f"run = {run}"
+            write()
+            with self.subTest(run=run):
+                self.assertEqual(self._run_cli("status", str(path)),
+                                 (2, "", "trial file error: verify[0].run must be a non-empty command string\n"))
+
     def test_a_spend_cap_that_is_no_amount_is_refused_before_a_start_but_not_for_reading_or_cleanup(self):
         path = self.root / "trial.toml"
         (self.root / "task.md").write_text("Do the task.\n")

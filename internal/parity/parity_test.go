@@ -705,6 +705,10 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		{"no-table", write([]byte("trial = 5\n")), true},
 		{"task-text", write([]byte("task = \"x\"\n[trial]\nid = \"x\"\nproduct = \"p\"\n")), true},
 		{"endless", write([]byte(strings.Replace(string(good), "[trial]", "[trial]\norder_seed = inf", 1))), true},
+		{"materials-text", write([]byte(strings.Replace(string(good), `materials = ["orders-cli --help"]`, `materials = "orders-cli --help"`, 1))), true},
+		{"check-list", write([]byte(strings.Replace(string(good), "run = ", "run = [\"true\"]\nname2 = ", 1))), true},
+		{"cell-env", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nenv = 5", 1))), true},
+		{"model-list", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nmodel = [\"a\"]", 1))), true},
 		{"prompt-not-text", func(trial string) error {
 			os.WriteFile(filepath.Join(filepath.Dir(trial), "task-prompt.md"), []byte("caf\xe9"), 0o644)
 			return os.WriteFile(trial, good, 0o644)

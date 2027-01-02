@@ -3,6 +3,7 @@
 import contextlib
 import functools
 import json
+import math
 import os
 import random
 import re
@@ -42,6 +43,47 @@ class RunHarnessError(Exception):
 def _need(cond, msg):
     if not cond:
         raise SpecError(msg)
+
+
+# The kind of each value that reaches a worker, a check or a report: the rules and the words of the Go CLI (internal/spec/schema.go).
+
+def _need_strings(table, field, *keys):
+    for key in keys:
+        value = table.get(key)
+        _need(value is None or isinstance(value, str) and "\0" not in value, f"{field}.{key} must be a string without NUL characters")
+
+
+def _need_string_lists(table, field, *keys):
+    for key in keys:
+        value = table.get(key, [])
+        _need(isinstance(value, list), f"{field}.{key} must be a list of strings")
+        _need(all(isinstance(item, str) and "\0" not in item for item in value),
+              f"{field}.{key} must be a list of strings without NUL characters")
+
+
+def _need_env(table, field, *keys):
+    for key in keys:
+        env = table.get(key, {})
+        _need(isinstance(env, dict), f"{field}.{key} must be a table of scalar environment values")
+        for name, value in env.items():
+            good = "\0" not in value if isinstance(value, str) else isinstance(value, (int, float)) and math.isfinite(value)
+            _need(good and name and "=" not in name and "\0" not in name,
+                  f"{field}.{key}.{name} must be a scalar environment value with a valid name")
+
+
+def _need_expectations(check, field):
+    """What a check expects, asked before a worker is paid: a bad pattern would stop the check after it."""
+    for key in {"shell": ("expect_stdout",), "file_exists": ("contains",), "http": ("expect_body",)}.get(check["type"], ()):
+        _need_strings(check, field, key)
+        try:
+            re.compile(check.get(key) or "")
+        except re.error as exc:
+            raise SpecError(f"{field}.{key} is not a valid regular expression: {exc}") from None
+    for key in ("expect_exit", "expect_status"):
+        try:
+            int(check.get(key, 0))
+        except (TypeError, ValueError, OverflowError):
+            raise SpecError(f"{field}.{key} must be an integer") from None
 
 
 def _read(path, what):
@@ -422,10 +464,13 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
                 entry["timeout"] = int(item.get("timeout", 600))
             except (TypeError, ValueError, OverflowError):
                 raise SpecError(f"{key}[{i}].timeout must be an integer") from None
+            _need(entry["timeout"] >= 1, f"{key}[{i}].timeout must be >= 1 second")
             if key != "verify":
                 _need(entry["type"] == "shell", f"{key}[{i}].type must be shell (only [[verify]] has other check types)")
             if entry["type"] == "shell":
                 _need(item.get("run"), f"{key}[{i}].run is required for type=shell")
+                _need(isinstance(item["run"], str) and item["run"].strip() and "\0" not in item["run"],
+                      f"{key}[{i}].run must be a non-empty command string")
             # credential-error scanning opt-out, for a command that expects access to be denied
             entry["allow_auth_errors"] = bool(item.get("allow_auth_errors", False))
             entry.setdefault("name", item.get("run", entry["type"])[:60] if item.get("run") else entry["type"])
@@ -437,6 +482,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
                     _need(isinstance(pattern, str) and bool(pattern) and "\x00" not in pattern
                           and not Path(pattern).is_absolute() and ".." not in Path(pattern).parts,
                           f"verify[{i}].path must be a non-empty glob beneath the workspace, without '..'")
+            _need_expectations(entry, f"{key}[{i}]")
             if key in ("setup", "preflight"):
                 _need("signs_in" not in item or (names := item["signs_in"] if isinstance(item["signs_in"], list) else [item["signs_in"]])
                       and all(isinstance(name, str) and name for name in names),
@@ -453,10 +499,17 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     for name, conf in adapters.items():
         _need(isinstance(conf.get("execute"), list) and conf["execute"],
               f"adapters.{name}.execute must be a non-empty argv list")
+        _need_string_lists(conf, f"adapters.{name}", "execute", "resume", "report", "version", "model_args", "effort_args",
+                           "clean_args", "no_tools_args", "report_args", "strip_env")
+        _need(conf["execute"][0].strip(), f"adapters.{name}.execute must start with an executable")
+        _need_env(conf, f"adapters.{name}", "env", "clean_env")
     auth_profiles = {str(k): dict(v) for k, v in (raw.get("auth") or {}).items()}
     for name, conf in auth_profiles.items():
         _need(conf.get("type") in plugins.names("auth"),
               f"auth.{name}.type must be one of {plugins.names('auth')}")
+        if plugins.is_builtin("auth", conf["type"]):   # a plugin reads its own keys
+            _need_env(conf, f"auth.{name}", "env")
+            _need_string_lists(conf, f"auth.{name}", "args", "unset", "required_env", "model_env", "identity_cmd")
     runner = dict(raw.get("runner") or {"type": "local"})
     from . import agent_configuration, environments
     profiles = {}
@@ -474,6 +527,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     reporter.setdefault("model", None)
     reporter.setdefault("effort", None)
     reporter.setdefault("auth", None)
+    _need_strings(reporter, "reporter", "model", "effort")
+    _need_string_lists(task, "task", "materials")
 
     spec = {
         "path": str(path), "sha256": sha256_file(path), "trial": trial, "task": task,
@@ -504,6 +559,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
                      "agent_configuration": trial["agent_configuration"],
                      "shell_startup": trial["shell_startup"]}.items():
             cell.setdefault(k, v)
+        _need_strings(cell, f"cells[{i}]", "model", "effort")
+        _need_env(cell, f"cells[{i}]", "env")
         _need(cell["config"] in CONFIGS, f"cells[{i}].config must be clean|user")
         _need(cell["shell_startup"] in SHELL_STARTUP, f"cells[{i}].shell_startup must be inherit|skip")
         _need(isinstance(cell["args"], list) and all(isinstance(a, str) for a in cell["args"]),
