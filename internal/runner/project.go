@@ -685,13 +685,18 @@ func taken(path, words string) string {
 }
 
 // LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing. named: as
-// spec.OutputName says. At this path another trial's folder can stand now, and nobody here is told how to end its worker.
-func LeftElsewhere(out, named string) string {
+// spec.OutputName says. At this path another trial's folder can stand now, and nobody here is told how to end its worker: when nothing was
+// ended, for it can be of this trial under another name, only that it runs.
+func LeftElsewhere(out, named string, ended bool) string {
 	var left []string
 	_, mine := trialPath([]string{named})
 	for _, part := range askElsewhere(out) {
+		words := util.S(part["left"])
 		if trial := util.S(part["trial"]); trial == "" || spec.Resolve(trial) == mine {
-			left = append(left, util.S(part["left"]))
+			left = append(left, words)
+		} else if !ended {
+			words, _, _ = strings.Cut(words, " End it with: ")
+			left = append(left, words)
 		}
 	}
 	return strings.TrimSpace(strings.Join(left, "\n"))

@@ -963,11 +963,12 @@ def _taken(path, words):
     return words if os.path.lexists(path) else ""
 
 
-def left_elsewhere(out, named):
+def left_elsewhere(out, named, ended):
     """What a killed ajx left at work for this folder under another path, "" for nothing. named: as spec.output_name says. At this path another trial's folder can
-    stand now, and nobody here is told how to end its worker."""
+    stand now, and nobody here is told how to end its worker: when nothing was ended, for it can be of this trial under another name, only that it runs."""
     mine = named.partition("\0")[2]
-    return "\n".join(part["left"] for part in _asks_elsewhere(out) if not part["trial"] or os.path.realpath(part["trial"]) == mine).strip()
+    return "\n".join(part["left"] if own else part["left"].partition(" End it with: ")[0] for part in _asks_elsewhere(out)
+                     if (own := not part["trial"] or os.path.realpath(part["trial"]) == mine) or not ended).strip()
 
 
 def _holds(out, copy):
