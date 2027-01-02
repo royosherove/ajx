@@ -33,6 +33,7 @@ func cleanupsLeft(trial, out string) []any {
 			if sp == nil {
 				if sp, _ = spec.Load(trial, spec.LoadOpts{CleanupOnly: true}); sp != nil {
 					util.MapOr(sp["trial"])["output_dir"] = out
+					spec.NoteTrial(sp)
 				}
 			}
 			if sp != nil { // else the command says what is wrong with the trial file

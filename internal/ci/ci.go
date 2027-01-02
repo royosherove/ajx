@@ -338,6 +338,7 @@ func (s *Session) run(ctx context.Context) int {
 		out = util.S(util.Get(sp, "trial", "output_dir"))
 	}
 	util.MapOr(sp["trial"])["output_dir"] = out
+	spec.NoteTrial(sp)
 	if o.Output != "" {
 		if problem := spec.OutputDirProblem(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")), out); problem != "" {
 			return s.refuseOutput(spec.Errorf("--output %s", problem))

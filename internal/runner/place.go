@@ -19,18 +19,14 @@ import (
 // placeOf is the place record of the run folder dir.
 func placeOf(dir string) M {
 	place := M{"run_dir": resolvePath(dir)}
-	if dev, ino := util.FileID(dir); ino != "" {
-		place["dev"], place["ino"] = dev, ino
+	if now := spec.Folder(dir); now["ino"] != "" {
+		place["dev"], place["ino"], place["born"] = now["dev"], now["ino"], now["born"]
 	}
 	return place
 }
 
-// copyOf: dir is a copy of the folder that place was written in, not that
-// folder. The device number of an unmoved folder may change with a restart.
-func copyOf(place M, dir string) bool {
-	dev, ino := util.FileID(dir)
-	return util.S(place["ino"]) != ino || place["dev"] != dev && util.S(place["run_dir"]) != resolvePath(dir)
-}
+// copyOf: dir is a copy of the folder that place was written in, not that folder.
+func copyOf(place M, dir string) bool { return !spec.SameFolder(place, dir) }
 
 // madeIn is the run folder an attempt's state was made in, for a state without
 // a place record (an older ajx); "" when it does not say. sp may be nil.
@@ -131,16 +127,33 @@ func (r *Run) settlePlace() {
 // placeProblem is why these stages (none: a plain run) must not run on an
 // attempt that was made in another folder, or whose folder was moved; nil: they may.
 func (r *Run) placeProblem(stages []string) error {
-	if ajxsCopy(r.RunDir) { // a cleanup of it ends its worker first
+	if err := r.tiedElsewhere(stages); err != nil {
+		return err
+	}
+	if record := filepath.Join(r.RunDir, "execute.process.json"); exists(record) { // what goes on here ends its worker first
+		if ajxsCopy(r.RunDir) {
+			record = ""
+		}
 		token := util.S(util.ReadMap(filepath.Join(r.RunDir, "execute.process.json"))["token"])
 		for _, path := range util.LeftFiles("", token) {
 			if rec, ok := readLeft(path); ok && token != "" {
-				l := LeftWorker{LeftRecord: rec, Path: path}
+				l := LeftWorker{LeftRecord: rec, Path: path, OnRecord: record}
 				l.State = l.state()
 				if own, _ := l.startedBy(util.S(r.Spec["path"])); l.State != util.WorkerHasEnded && !own {
 					return spec.Errorf("nothing was run: %s", LeaveText([]LeftWorker{l}))
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func (r *Run) tiedElsewhere(stages []string) error {
+	if from := spec.ApartFrom(r.OutDir); from != "" { // its cleanup runs commands of this trial, for a folder that has to be this one, at the path of then
+		if !strings.HasPrefix(r.OutDir, spec.StoreOf(spec.KeptFor(from).Reports())+"/") {
+			return spec.Errorf("nothing was run: ajx made this copy of %s in another folder than the one of `%s`", r.RunID, util.S(r.Spec["path"]))
+		} else if was := util.S(util.Get(r.State, "place", "run_dir")); was != "" && was != filepath.Join(from, "runs", r.RunID) && r.madeIn == "" {
+			r.madeIn = was
 		}
 	}
 	if r.madeIn == "" {
@@ -215,7 +228,7 @@ func wasIn(runDir string, state M, madeIn string) string {
 	return ""
 }
 
-// placeFile lies beside the copies of the reports of an output folder, and says which folder that was.
+// placeFile lies beside the copies of the reports of an output folder, and says which folder that was (spec/owner.go).
 const placeFile = "place.json"
 
 // ownFolder makes sure the run folder is there, so that its place can be told.

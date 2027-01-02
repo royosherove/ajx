@@ -122,11 +122,12 @@ func NoteLaunches(output string, named ...string) (done func()) {
 
 // numberOf is the folder of a trial file by its number on the disk; nil: there is none.
 func numberOf(trial string) any {
-	dev, ino := util.FileID(filepath.Dir(trial))
-	if trial == "" || ino == "" {
+	now := spec.Folder(filepath.Dir(trial))
+	if trial == "" || now["ino"] == "" {
 		return nil
 	}
-	return M{"dev": dev, "ino": ino}
+	delete(now, "path")
+	return now
 }
 
 // FromAnotherFolder: the run with this lock was started when another folder stood where that of the trial file stands now.

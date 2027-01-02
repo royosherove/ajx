@@ -46,7 +46,7 @@ func TestTheConsoleOfACopyLeavesTheFirstFoldersRunAlone(t *testing.T) {
 	for made, want := range map[string]int{filepath.Join(t.TempDir(), "demo-r1"): 0, run: 1} {
 		asked = nil
 		writeJSONFile(t, filepath.Join(run, "state.json"), M{"execute": M{"process_record": filepath.Join(made, "execute.process.json")}})
-		if releaseAbandoned(out); len(asked) != want {
+		if releaseAbandoned("", out); len(asked) != want {
 			t.Fatalf("made in %s: asked %v", made, asked)
 		}
 	}

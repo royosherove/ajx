@@ -75,7 +75,7 @@ func OfPerson(out string, sp M, id string) bool {
 func InPlan(out string, sp M, id string) bool {
 	plan := util.ReadMap(out + "/matrix-plan.json")
 	if sp == nil {
-		sp, _ = Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true})
+		sp, _ = Load(TrialOfPlan(out, out), LoadOpts{CleanupOnly: true})
 	}
 	if sp["cells"] == nil {
 		return plan["order"] == nil || slices.Contains(util.List(plan["order"]), any(id))

@@ -18,8 +18,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import cut_again, inputfiles, kept, util
-from .util import edited_page, file_id, keep_page, kept_pages, page_marked, own_folder, read_json, write_json, write_text, wrote, wrote_it
+from . import cut_again, inputfiles, kept, owner, util
+from .util import edited_page, keep_page, kept_pages, page_marked, own_folder, read_json, write_json, write_text, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -69,9 +69,12 @@ def older_beside(out):
 def another_trials(out):
     """These copies are of another trial than the one that its file holds now."""
     import tomllib
-    plan = _record(f"{place(out)}/matrix-plan.json")
-    with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
-        trial = tomllib.loads(Path(plan["trial_file"]).read_text(encoding="utf-8"))["trial"]
+    plan, store = _record(f"{place(out)}/matrix-plan.json"), kept.store(out)
+    if store.owner:
+        return bool(plan) and (plan.get("trial_id"), plan.get("product")) != (store.owner["id"], store.owner["product"])
+    with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        at = (_record(f"{place(out)}/{owner.PLACE}").get("trial") or {}).get("path") or os.path.dirname(plan["trial_file"])   # where it lies now
+        trial = tomllib.loads(Path(at, os.path.basename(plan["trial_file"])).read_text(encoding="utf-8"))["trial"]
         return (trial.get("id"), trial.get("product")) != (plan.get("trial_id"), plan.get("product"))
     return False
 
@@ -97,18 +100,6 @@ def drop_apart(token):
             drop_copy(copy)
 
 
-def settle(copy):
-    """Drops one that its folder has under a new name. When its first look at the project is owed, that stays: with it the copies of the person's own
-    files are found."""
-    for name in sorted(os.listdir(copy), key="state.json".__ne__):   # first: a stop half way leaves nothing that counts
-        if os.path.isdir(path := f"{copy}/{name}") and not os.path.islink(path):
-            kept._drop(path)
-        elif name != "project-files":
-            os.unlink(path)
-    if not os.path.lexists(f"{copy}/project-files"):
-        drop_copy(copy)
-
-
 def drop_copy(copy):
     """Drops one, and what lies beside the last one."""
     kept._drop(copy)
@@ -118,6 +109,11 @@ def drop_copy(copy):
         kept._drop(folder)
         store = os.path.dirname(folder)
         kept._drop_empty(os.path.dirname(store) if os.path.basename(store) == "apart" else store)
+
+
+def store_around(path):
+    """The folder of the store that path lies in."""
+    return f"{kept.home()}/{str(path).removeprefix(kept.home() + '/').partition('/')[0]}"
 
 
 def all_apart():
@@ -130,7 +126,8 @@ def elsewhere(out):
     here = os.path.realpath(out)
     if apart_from(here):
         return []
-    return [(copy, of) for store, of in kept._outputs() if of != here for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(store)}/{part}/runs/*")]
+    mine = kept.store(out).dir
+    return [(copy, at) for one in owner.stores() if one.dir != mine and not one.anothers() for at in [one.at()] for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(one.dir)}/{part}/runs/*")]
 
 
 def run_tokens(plan):
@@ -142,7 +139,7 @@ def run_tokens(plan):
 def apart_from(folder):
     """The output folder of a copy that has the shape of one, "" for any other folder."""
     folder = os.path.realpath(folder)
-    return next((out for store, out in kept._outputs() if store in (os.path.dirname(folder), os.path.dirname(os.path.dirname(folder)))), "")
+    return next((one.at() for one in (owner.stores() if folder.startswith(f"{kept.home()}/") else ()) if one.dir in (os.path.dirname(folder), os.path.dirname(os.path.dirname(folder)))), "")
 
 
 def _same_state(copy, there):
@@ -257,7 +254,7 @@ def miss(copy, there):
     """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
     if other_reports(there, copy):
         return True
-    if not os.path.lexists(f"{copy}/state.json") or _archived(copy) and os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
+    if not os.path.lexists(f"{copy}/state.json") or os.path.lexists(f"{there}/state.json") and (_archived(copy) and not _same_state(copy, there) or last_time(there) > last_time(copy)):
         return False
     return not os.path.lexists(there) or bool(missing(copy, there))
 
@@ -275,6 +272,7 @@ class Reports:
         self.looked = self.ended = False   # the run has seen to it, and for the last time
         self.again = False   # something came back at the last look
         self.runs_was = None   # the folder of the attempts, when the run began
+        self.trial = None      # and that of the trial
         self.mine = False    # the person asked for what is gone (put_back)
         self.owed = None     # tells whether an attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
         self.begun = False   # this run has kept what was there before its first command
@@ -317,6 +315,8 @@ class Reports:
         began, runs = time.monotonic(), self.kept.runs()
         with suppress(OSError):
             self.runs_was = os.open(runs, os.O_RDONLY)
+        with suppress(OSError):
+            self.trial = os.open(self.kept.owner["path"], os.O_RDONLY) if self.kept.owner else None
         self.first = self._filled()
         self.cuts.begin()
         self.leaves()
@@ -342,8 +342,8 @@ class Reports:
         self.begun = True
 
     def _keeps(self):
-        """There is a place for copies, and out is no copy itself."""
-        return bool(kept.home()) and not self.kept.out.startswith(f"{kept.home()}/")
+        """There is a place for copies, and out is no copy itself and where it was."""
+        return bool(kept.home()) and not self.kept.out.startswith(f"{kept.home()}/") and not self._away()
 
     def _filled(self):
         """The folders in runs/ that hold something now."""
@@ -405,7 +405,7 @@ class Reports:
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
         does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read."""
         others, aside = [], f"{self.kept.out}/replaced/{secrets.token_hex(4)}"
-        for file in OUT_FILES[1:] if self.begun or self.kept.holds_attempts() else ():
+        for file in OUT_FILES[1:] if not self._away() and (self.begun or self.kept.holds_attempts()) else ():
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
@@ -474,7 +474,7 @@ class Reports:
 
     def _own(self, name):
         folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports/runs/{name}"
-        if name not in self.known or os.path.realpath(folder) != folder:
+        if name not in self.known or os.path.realpath(folder) != folder or self._away():
             return
         if kept.home() and os.path.isdir(copies):
             with suppress(OSError):
@@ -506,10 +506,19 @@ class Reports:
             self.say(f"NOTE other files stood in the place of those of {name} while ajx worked on it: something put them there, maybe `git checkout`. "
                      f"ajx put back what it has of its own, and moved the others to `{aside}`. If you took a secret out of them meanwhile, do it again.")
 
+    def _away(self):
+        """The trial's folder has another name since the run began. What stands at its path is another one: nothing of this trial comes back into that, and nothing
+        there is kept as its own. One that was removed has no name, so what is there was made anew for it."""
+        was = self.trial is not None and os.fstat(self.trial)
+        with suppress(OSError):
+            if was and os.path.samestat(was, os.stat(self.kept.owner["path"])):
+                return False
+        return bool(was) and was.st_nlink > 0
+
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
         came = False
-        for file in names:
+        for file in names if not self._away() else ():
             path, at, new = f"{folder}/{file}", f"{copies}/{file}", f"{self.kept.dir}/reports/next"
             there, copy = _info(path), _info(at)
             if not there and copy and file != "state.json":
@@ -575,6 +584,9 @@ class Reports:
         if self.runs_was is not None:
             os.close(self.runs_was)
             self.runs_was = None
+        if self.trial is not None:
+            os.close(self.trial)
+            self.trial = None
         if not stays:
             self.leaves(self.owed)
         return sorted({*back, *self.came}, key=os.fsencode), gone
@@ -584,6 +596,8 @@ class Reports:
         back, gone, stays = [], {}, False
         with self.kept.lock:
             self.room, self.again = ROOM, False
+            if self._away():
+                return back, gone, True
             self._out_own()
             for name in (*OUT_FILES[:1], *self.ids, *OUT_FILES[1:]):   # the .gitignore first, as in OWN_FILES
                 mark = "" if name in OUT_FILES else "/state.json"
@@ -593,7 +607,7 @@ class Reports:
                 if stale and not _archived(copy):
                     self.known.add(name)   # of what an ajx that was killed wrote, only the second names tell
                     self._own(name)   # what is not there at all comes back below
-                    _made_here(there)
+                    _made_here(there, self.mine)
                 elif stale:
                     aside = self._aside(name)   # nobody's file is written over
                     try:
@@ -604,7 +618,7 @@ class Reports:
                             kept.move_over(aside, there)
                             raise
                         _ignore_stays(aside, there)
-                        _made_here(there)
+                        _made_here(there, self.mine)
                         self.again = True
                         with suppress(OSError):
                             self.cuts.goes_back(name, there, [file for file in OWN_FILES if not _same(f"{aside}/{file}", f"{there}/{file}")])
@@ -626,7 +640,7 @@ class Reports:
                     back.append(name)
                     self.again = True
                     if missed:
-                        _made_here(there)
+                        _made_here(there, self.mine)
                 elif mark and has and miss(copy, there):
                     gone[name], stays = copy, True
                 elif mark and missed:
@@ -865,12 +879,13 @@ def _info(path):
         return None
 
 
-def _made_here(folder):
-    """The state says which folder the attempt was made in, by its inode; not of a copy of one that was made elsewhere."""
+def _made_here(folder, asked):
+    """The state says which folder the attempt was made in, by its inode; not of a copy of one that was made elsewhere. asked: the person had it put back. The path
+    of then stays: the folder was renamed."""
     with suppress(ValueError, AttributeError, TypeError, KeyError, RecursionError):   # an older ajx wrote no place
         state = read_json(f"{folder}/state.json")
-        if state["place"]["run_dir"] == folder:
-            state["place"]["dev"], state["place"]["ino"] = file_id(folder)
+        if state["place"]["run_dir"] == folder or asked:
+            state["place"].update({key: owner.folder(folder).get(key) for key in ("dev", "ino", "born")})
             write_json(f"{folder}/state.json", state)
 
 

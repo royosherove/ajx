@@ -429,7 +429,7 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	checked["plan"] = next
 	_ = writePrivate(readinessPath(trial), checked)
 	if edit.kind == "fresh_output" {
-		releaseAbandoned(out)
+		releaseAbandoned(trial, out)
 		tellOldLogs(trial, out)
 	}
 	return cmd, entry, nil

@@ -341,8 +341,7 @@ func NameOutputOf(out, text string) string {
 	if !namesAttempts.MatchString(text) {
 		return text
 	}
-	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
-	sp, err := Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true})
+	sp, err := Load(TrialOfPlan(out, out), LoadOpts{CleanupOnly: true})
 	if err != nil {
 		sp = M{"_own_output_dir": "?"}
 	}
@@ -619,6 +618,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	}
 	outputDir := Resolve(written)
 	trial["output_dir"] = outputDir
+	NoteTrial(M{"path": path, "trial": trial})
 	if _, err := os.Stat(filepath.Join(outputDir, InputsFile)); err == nil { // a run compares the trial's files: what is printed from now on is noted
 		util.KeepPrinted(filepath.Join(base, consoleState))
 	}

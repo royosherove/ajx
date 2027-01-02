@@ -65,6 +65,12 @@ func HoldOutput(held HeldOutput, paths ...string) (done func()) {
 	}
 }
 
+// HoldsOutput: this process works in an output folder.
+func HoldsOutput() (holds bool) {
+	heldOutputs.Range(func(_, _ any) bool { holds = true; return false })
+	return holds
+}
+
 // LeftFiles are the copies for one name of an output folder, or those of one
 // launch; "": of any.
 func LeftFiles(name, token string) []string {

@@ -68,23 +68,21 @@ func ownLeft(left []LeftWorker, trial string, named ...string) (own, others []Le
 }
 
 // startedBy: this trial file lies in the very folder that the worker was started from, whatever path it has now. trial: ""
-// when nobody named one: then the folder has to be still at its path, or nothing is there. proven: when not, it is surely another one.
+// when nobody named one: then the folder has to be still at its path. proven: when not, it is surely another one.
 func (l LeftWorker) startedBy(trial string) (own, proven bool) {
 	onRecord := l.OnRecord != "" && madeHere(l.OnRecord)
 	if trial == "" {
-		if trial = l.Trial; onRecord || !lexists(filepath.Dir(trial)) {
+		if trial = l.Trial; onRecord {
 			return true, true
 		}
 	}
-	folder, then := filepath.Dir(trial), util.Map(l.TrialFolder)
-	dev, ino := util.FileID(folder)
-	if len(then) > 0 && (dev != then["dev"] || ino != then["ino"]) {
-		// A person says so (see placeProblem), or only the trial's folder was made anew: what lies in the output folder is at its place, and a run ends it.
-		return onRecord && (util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here" ||
-			trial == l.Trial && strings.HasPrefix(resolvePath(l.OnRecord), l.Output+"/")), true
+	folder, then := filepath.Dir(trial), util.Copy(util.MapOr(l.TrialFolder))
+	if now := spec.Folder(folder); len(then) > 0 && (then["dev"] != now["dev"] || then["ino"] != now["ino"]) {
+		return onRecord && util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here", true // a person says so: see placeProblem
 	} else if len(then) == 0 || bornAt(folder).IsZero() { // of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
 		return onRecord, onRecord
 	}
+	then["path"] = resolvePath(filepath.Dir(l.Trial))
 	return spec.SameFolder(then, folder, l.Path), true
 }
 
@@ -128,8 +126,10 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 	for _, name := range outputNames(output, named) {
 		paths = append(paths, util.LeftFiles(name, "")...)
 	}
-	if _, trial := trialPath(named); every && trial != "" { // the folder can have had another name when they were started
+	if _, trial := trialPath(named); trial != "" { // the folder can have had another name when they were started
 		paths = append(paths, leftBefore(output, trial)...)
+	}
+	if every {
 		for token, path := range known {
 			if token != "" && (madeHere(path) || !util.CopiedRecord(path)) {
 				paths = append(paths, util.LeftFiles("", token)...)

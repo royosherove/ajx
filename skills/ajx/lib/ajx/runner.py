@@ -47,7 +47,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import kept, kept_reports, other_shell, project_files
+from . import kept, kept_reports, other_shell, owner, project_files
 from . import agent_configuration, cargo_folder, closed_folder, compose_left, compose_name, cut_docker, docker_guard, docker_notes, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -940,8 +940,8 @@ def note_launches(out, named=None):
 
 def number_of(trial):
     """The folder of a trial file by its number on the disk, or None."""
-    dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
-    return {"dev": dev, "ino": ino} if ino else None
+    here = owner.folder(os.path.dirname(trial)) if trial else {}
+    return {key: here[key] for key in ("dev", "ino", "born") if key in here} if here.get("ino") else None
 
 
 def from_another_folder(lock, trial):
@@ -1816,15 +1816,13 @@ def environment_fixture(spec, workspace):
 
 def _place_of(folder):
     """The place record of a folder. (realpath: before Python 3.13, resolve() raises on a link that leads to itself.)"""
-    dev, ino = util.file_id(folder)
-    return {"run_dir": os.path.realpath(folder), "dev": dev, "ino": ino}
+    here = owner.folder(folder)
+    return {"run_dir": here.pop("path"), **here}
 
 
 def _copy_of(place, folder):
-    """`folder` is a copy of the one that `place` was written in, not that folder. The device number of an
-    unmoved folder may change with a restart."""
-    here = _place_of(folder)
-    return place.get("ino") != here["ino"] or place.get("dev") != here["dev"] and place.get("run_dir") != here["run_dir"]
+    """`folder` is a copy of the one that `place` was written in, not that folder."""
+    return not owner.same_folder(place, folder)
 
 
 def was_in(run_dir, state, made):
@@ -2085,18 +2083,25 @@ class Run(held_sign_in.Holder):
     def refuse_place(self, stages):
         """Raise when these stages (none: a plain run) must not run on an attempt that was made in another
         folder, or whose folder was moved."""
-        if _ajxs_copy(self.run_dir):   # a cleanup of it ends its worker first
-            from . import left_worker   # it imports this module
-            if words := left_worker.of_another(self.process_record, self.spec["path"]):
-                raise specmod.SpecError(f"nothing was run: {words}")
+        from . import left_worker   # it imports this module
+        self._tied_elsewhere(stages)
+        if words := left_worker.of_another(self.process_record, self.spec["path"]):   # what goes on here ends its worker first
+            raise specmod.SpecError(f"nothing was run: {words}")
+
+    def _tied_elsewhere(self, stages):
+        if of := kept_reports.apart_from(self.out_dir):   # its cleanup runs commands of this trial, for a folder that has to be this one, at the path of then
+            if not str(self.run_dir).startswith(f"{kept.store(of).dir}/"):
+                raise specmod.SpecError(f"nothing was run: ajx made this copy of {self.run_id} in another folder than the one of `{self.spec['path']}`")
+            was = (self.state["place"] if isinstance(self.state.get("place"), dict) else {}).get("run_dir")
+            self.made_in = self.made_in or (was if was and was != f"{of}/runs/{self.run_id}" else "")
         if not self.made_in:
             return
-        kept = bool(self.state.get("paths")) and not self.done("archive")
+        stays = bool(self.state.get("paths")) and not self.done("archive")
         environment = bool(self.state.get("environment")) \
             and (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
         ended = self.status("execute") in TERMINAL
         if self.copied:
-            if kept or environment or self._teardown_runs(stages) or "release" in (stages or ()):
+            if stays or environment or self._teardown_runs(stages) or "release" in (stages or ()):
                 same = os.path.realpath(self.made_in) == os.path.realpath(self.run_dir)
                 gone = "Only if that folder is gone and this one took its place"
                 if not os.path.lexists(self.made_in):
@@ -2106,7 +2111,7 @@ class Run(held_sign_in.Holder):
                     "Its workspace, its worker and what its setup made belong to that folder, so nothing was run here. "
                     "Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. "
                     f'{gone}: set "place" to "here" in {self.state_path} and run again')
-        elif environment or kept and self._workspace_moved():
+        elif environment or stays and self._workspace_moved():
             advice = "Move the folder back, finish the attempt there, then move it"
             if os.path.lexists(self.made_in):
                 advice = ("There is a new folder at the old path: a run that goes on while its folder is renamed finishes "
@@ -6058,7 +6063,7 @@ def _how_back(spec, out):
     for path, state in zip(paths, states):
         was = os.path.dirname(os.path.dirname(was_in(path.parent, state, _locate(path.parent, state, spec)[0]) or path.parent))
         if project_files._record(state).get("not_looked") == project_files.STOPPED and (left := left_worker.texts(was, None, str(spec.get("path") or ""), False)[0]) \
-                and any(os.path.isdir(f"{kept.store(was).dir}/{name}/f") for name in kept._alls(kept.store(was).dir)):
+                and any(os.path.isdir(f"{kept.store(out).dir}/{name}/f") for name in kept._alls(kept.store(out).dir)):
             return (f". ajx has a copy of your project from before {path.parent.name}, and can look what is gone only when nothing of that attempt runs any more: {left} "
                     "Then type this command again")
     if not any(part["kept"] and not part.get("reports") for part in project_files.not_back(spec, [("", state, False) for state in states])):
@@ -6339,6 +6344,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
+            owner.follow(kept.store(out), at_work)
             for line in project_files.held_there(spec, out, not recovery):
                 log(f"NOTE {line}")
             reports = kept_reports.Reports(out, log)
@@ -6521,9 +6527,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 look()
 
         reports.begin()
-        if os.path.isdir(store := kept_reports.place(out)):   # not in the plan: `cp` over that one writes into its copy too
-            write_json(Path(store) / project_files.PLACE, {**_place_of(out), "trial": project_files.trial_place(spec)})
-        project_files.settles(out)
+        owner.note_owner(out, changed=project_files._change_times(spec["path"], spec["task"].get("prompt_path")))
         try:
             if parallel == 1:
                 for run in runs:

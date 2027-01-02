@@ -81,7 +81,7 @@ func outputOf(path string) (string, util.M, error) {
 // recorded in the folder; nil when that trial file is gone or has an error.
 func trialOf(out string, sp util.M) util.M {
 	if sp == nil {
-		path := util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+		path := spec.TrialOfPlan(out, out)
 		if path == "" || !isFile(path) {
 			return nil
 		}
@@ -90,6 +90,7 @@ func trialOf(out string, sp util.M) util.M {
 			return nil
 		}
 		util.MapOr(sp["trial"])["output_dir"] = out
+		spec.NoteTrial(sp)
 	}
 	return sp
 }

@@ -27,7 +27,8 @@ import (
 // are kept by kept.go.
 type ProjectFiles struct {
 	Folder    string
-	Dev, Ino  string // its number on the disk: another folder can come to that path, and it can get another path
+	Dev, Ino  string // its number on the disk, and its birth: another folder can come to that path, and it can get another path
+	Born      any
 	At        string
 	marks     map[string]string
 	real      map[string]string             // where each link that leads out leads to
@@ -61,7 +62,8 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	if !isDir(p.Folder) {
 		return nil, Errorf("%s is not there", p.Folder)
 	}
-	p.Dev, p.Ino = util.FileID(p.Folder)
+	now := Folder(p.Folder)
+	p.Dev, p.Ino, p.Born = util.S(now["dev"]), util.S(now["ino"]), now["born"]
 	leaveOut, seen := FixtureLeavesOut(sp), map[string]bool{p.Folder: true}
 	gitdirs := map[string]string{} // of files here, for repositories that lie elsewhere
 	var visit func(path, name string, all bool)
@@ -405,7 +407,9 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 	hidden := func(name string) bool { // or ajx's own
 		return slices.ContainsFunc(unread, func(dir string) bool { return dir == "." || inside(name, dir) && name != dir }) ||
 			slices.ContainsFunc(own, func(dir string) bool { return inside(name, dir) || inside(dir, name) }) ||
-			slices.ContainsFunc(outs, func(dir string) bool { return inside(dir, name) || inside(name, dir) && passing.MatchString(filepath.Base(name)) })
+			slices.ContainsFunc(outs, func(dir string) bool {
+				return inside(dir, name) || inside(name, dir) && passing.MatchString(filepath.Base(name))
+			})
 	}
 	say := func(name, what string) {
 		if name == "." {

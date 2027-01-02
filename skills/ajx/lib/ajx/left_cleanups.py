@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import leftover, project_files, spec as specmod, util
+from . import leftover, owner, project_files, spec as specmod, util
 
 
 def in_folder(trial, out, state_of):
@@ -36,6 +36,7 @@ def in_folder(trial, out, state_of):
                 if spec is None:
                     spec = specmod.load(trial, cleanup_only=True)
                     spec["trial"]["output_dir"] = str(out)
+                    owner.note(spec)
                 first = leftover.before_cleanup(spec, name).removeprefix(f"{name}: ")
         left.append({"id": name, "why": named(why), "first": named(first), "command": named(again)})
     return left

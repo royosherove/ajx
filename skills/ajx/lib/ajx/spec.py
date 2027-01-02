@@ -12,7 +12,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
+from . import asks, closed_folder, erroroutput, given, kept, known_values, owner, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
 from .util import codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file, taken_by_git
@@ -152,7 +152,7 @@ def name_output_of(out, text):
     if not _NAMES_ATTEMPTS.search(text):
         return text
     try:
-        own = load((read_json(Path(out) / "matrix-plan.json", {}) or {})["trial_file"], cleanup_only=True)["_own_output_dir"]
+        own = load(owner.trial_of_plan(out), cleanup_only=True)["_own_output_dir"]
     except Exception:  # noqa: BLE001 - a saved folder is read without its trial
         own = "?"
     return name_output({"trial": {"output_dir": os.path.realpath(out)}, "_own_output_dir": own}, text)
@@ -352,6 +352,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     if output:
         written = Path(os.path.abspath(output))
     trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
+    owner.note({"path": path, "trial": trial})
     if os.path.isfile(os.path.join(trial["output_dir"], "input-files.json")):
         printed.keep(base / ".ajx-console")   # a run compares the trial's files: what is printed from now on is noted
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
@@ -2077,7 +2078,7 @@ def in_plan(out, spec, name):
     plan = _plan_of(out)
     if spec is None:
         try:
-            spec = load(plan["trial_file"], cleanup_only=True)
+            spec = load(owner.trial_of_plan(out), cleanup_only=True)
         except Exception:  # noqa: BLE001 - whatever is wrong with that trial file, it is told elsewhere
             spec = {}
     if "cells" not in spec:

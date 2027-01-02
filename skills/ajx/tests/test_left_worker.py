@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from ajx import kept, left_worker, runner, spec as specmod, util, worker_owner  # noqa: E402
+from ajx import owner, kept, left_worker, runner, spec as specmod, util, worker_owner  # noqa: E402
 
 
 class LeftRecordTest(unittest.TestCase):
@@ -73,7 +73,7 @@ class LeftRecordTest(unittest.TestCase):
         time.sleep(0.05)   # a disk counts time in steps
         record.write_text("{}")
         later.mkdir()
-        while kept._born(later) <= record.stat().st_mtime_ns:   # one that was made after the start
+        while owner._born(later) <= record.stat().st_mtime_ns:   # one that was made after the start
             later.rmdir(), later.mkdir()
         number = lambda path: dict(zip(("dev", "ino"), util.file_id(path)))  # noqa: E731
         for what, folder, at, trial, silent, answer in (
@@ -87,7 +87,7 @@ class LeftRecordTest(unittest.TestCase):
                 ("a disk that does not tell", number(mine), mine, mine, True, (False, False)),
                 ("an older ajx", None, mine, mine, False, (False, False)),
                 ("a damaged note", [1], mine, mine, False, (False, False))):
-            with self.subTest(what), mock.patch.object(kept, "_born", (lambda path: 0) if silent else kept._born):
+            with self.subTest(what), mock.patch.object(owner, "_born", (lambda path: 0) if silent else owner._born):
                 one = {"trial": f"{at}/trial.toml", "trial_folder": folder, "path": str(record), "on_record": ""}
                 self.assertEqual(left_worker._started_by(one, trial and f"{trial}/trial.toml"), answer)
 

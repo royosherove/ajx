@@ -1380,7 +1380,8 @@ docker's own word ends a worker in a container. When you only moved the reports,
 
 A worker is ended only from the folder that started it. ajx knows that folder by its
 number on the disk and by when it was made, not by its path: a renamed folder ends its own
-worker under the new name, and never that of a folder that has its old name now. Where ajx
+worker under the new name, and never that of a folder that has its old name now, also when both
+name one output folder outside of the project. Where ajx
 has no proof (a clone or a fresh checkout at the same path, a folder moved to another disk,
 a worker that an older ajx started and whose reports are gone), it ends nothing, says so and names
 the process, so that you can end it by hand. `ajx put-back` brings no reports back while such a worker runs, for a run

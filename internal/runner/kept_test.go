@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -831,7 +832,10 @@ func TestReportsThatGoTakeNoCopyAlong(t *testing.T) {
 	k.sh("echo bad > p/a; mv state/ajx/kept/* moved; mkdir -p state/ajx/kept")
 	spec.KeptFor(k.root + "/elsewhere").Closes("")
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))))))[:12]
-	k.sh("mv moved state/ajx/kept/" + id)
+	k.sh("mv moved state/ajx/kept/" + id) // as of an older ajx, which goes by the path
+	if err := util.WriteJSON(k.root+"/state/ajx/kept/"+id+"/of", []any{1, base64.StdEncoding.EncodeToString([]byte(spec.Resolve(util.S(util.Get(sp, "trial", "output_dir")))))}); err != nil {
+		t.Fatal(err)
+	}
 	k.run(path, false, stages...)
 	m := regexp.MustCompile("NOTE an earlier run of this trial ended .* lie in `(.*?)`").FindStringSubmatch(strings.Join(k.said, "\n"))
 	if m == nil || k.sh("cat "+m[1]+"/a") != "a\n" {
