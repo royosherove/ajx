@@ -242,7 +242,7 @@ func TestCleanupEndsTheContainerAlsoWhenTheRunnerIsOutOfTheTrialFile(t *testing.
 }
 
 func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *testing.T) {
-	for _, name := range []string{"stuck", "down", "stuck, and its record went with the reports"} {
+	for _, name := range []string{"stuck", "down", "stuck, and its record went with the reports", "stuck, and it was the journey call's"} {
 		mode, _, gone := strings.Cut(name, ", ")
 		t.Run(name, func(t *testing.T) {
 			dir := fakeDocker(t)
@@ -281,6 +281,14 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 				note, file := util.ReadMap(r.processRecordPath()), filepath.Join(r.RunDir, "runner.container.json")
 				note["container"] = util.ReadMap(file)
 				folder := filepath.Join(util.LeftDir, fmt.Sprintf(".ajx-left-%d", os.Geteuid()))
+				if strings.Contains(name, "journey") { // the worker itself is on record as ended
+					state := util.ReadMap(filepath.Join(r.RunDir, "state.json"))
+					state["worker_cleanup"] = M{"status": "stopped", "confirmed": true}
+					note["token"] = strings.Repeat("b", 64)
+					if err := errors.Join(util.WriteJSON(filepath.Join(r.RunDir, "state.json"), state), util.WriteJSON(filepath.Join(r.RunDir, "narrate.process.json"), note)); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := errors.Join(os.Mkdir(folder, 0o700), util.WriteJSON(filepath.Join(folder, util.LeftName("out", util.S(note["token"]))), note), os.Remove(file)); err != nil {
 					t.Fatal(err)
 				}
@@ -295,6 +303,22 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 				t.Fatalf("resume left %v, cleanup %v, stages %v", liveContainers(t, dir), again.State["worker_cleanup"], statuses(again.State))
 			}
 		})
+	}
+}
+
+// The note of the launch has the container too: the printed rm names it, or a cleanup would ask for that container again.
+func TestThePrintedRmTakesTheNoteOfTheLaunchToo(t *testing.T) {
+	was := util.LeftDir
+	util.LeftDir = t.TempDir()
+	t.Cleanup(func() { util.LeftDir = was })
+	run, launch := resolvePath(t.TempDir()), M{"token": strings.Repeat("b", 64)}
+	note := filepath.Join(util.LeftDir, fmt.Sprintf(".ajx-left-%d", os.Geteuid()), util.LeftName("out", util.S(launch["token"])))
+	record := filepath.Join(run, "runner.container.json")
+	if err := errors.Join(os.Mkdir(filepath.Dir(note), 0o700), util.WriteJSON(note, launch), util.WriteJSON(filepath.Join(run, "narrate.process.json"), launch), os.WriteFile(record, []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if _, words := containerLeft(run); !strings.HasSuffix(words, "type `rm "+record+" "+note+"`") {
+		t.Error(words)
 	}
 }
 

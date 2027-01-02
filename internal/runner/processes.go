@@ -63,19 +63,29 @@ func (r *Run) stopRunnerWorker() string {
 	return reason
 }
 
-// containerBack: the record of the worker's container went with the reports. The note of its launch beside them has it too, as long as
-// docker did not say that the container ended; without it the end of the docker client would count as the end of the worker.
-func (r *Run) containerBack() {
+// containerBack: the record of the container of a launch, the worker's or that of its journey call, went with the reports. The note of
+// the launch beside them has it too, as long as docker did not say that the container ended; without it the end of the docker client
+// would count as the end of the agent.
+func (r *Run) containerBack(launch string) {
 	path := filepath.Join(r.RunDir, "runner.container.json")
 	if _, ok := r.Runner.(plugin.WorkerStopper); !ok || lexists(path) {
 		return
 	}
-	for _, note := range util.LeftFiles("", util.OrStr(util.S(util.ReadMap(r.processRecordPath())["token"]), "none")) {
+	for _, note := range launchNotes(launch) {
 		if rec, ok := readLeft(note); ok && (LeftWorker{LeftRecord: rec}).contained() {
 			_ = util.WriteJSON(path, rec.Container)
 			return
 		}
 	}
+}
+
+// launchNotes are the notes beside the reports of the launch with this record.
+func launchNotes(launch string) []string {
+	token := util.S(util.ReadMap(launch)["token"])
+	if token == "" {
+		return nil
+	}
+	return util.LeftFiles("", token)
 }
 
 func (r *Run) ensureWorkerStopped() error {
@@ -111,7 +121,7 @@ func (r *Run) ensureWorkerStopped() error {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
-		r.containerBack()
+		r.containerBack(r.processRecordPath())
 		if r.done("execute") && len(util.RecordedWorkerLeft(r.processRecordPath())) > 0 {
 			r.State["worker_left_running"] = true // a check that is asked later may miss it
 			if err := r.save(); err != nil {
