@@ -31,10 +31,10 @@ func TestAChecksWayOutOfTheComparedFoldersIsNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Run, func(t *testing.T) {
 			root := Resolve(top.TempDir())
-			t.Setenv("HOME", filepath.Join(root, "ws é"))
+			t.Setenv("HOME", filepath.Join(root, "ws é's"))
 			here := func(text string) string { return strings.ReplaceAll(text, "ROOT", root) }
 			trial := filepath.Join(root, "shop", "ajx")
-			for path, text := range map[string]string{"shop/scripts/check.sh": "true\n", "shop/Makefile": "check:\n", "shop/starter/a.txt": "a\n", "ws é/checks/check.sh": "true\n",
+			for path, text := range map[string]string{"shop/scripts/check.sh": "true\n", "shop/Makefile": "check:\n", "shop/starter/a.txt": "a\n", "ws é's/checks/check.sh": "true\n",
 				"ws/a.txt": "a\n", "shop/ajx/starter/a.txt": "a\n", "shop/ajx/expected.csv": "a\n", "shop/ajx/check.sh": here(c.Script), "shop/ajx/checks/deep.sh": here(c.Script),
 				"shop/ajx/out/runs/a-r1/state.json": "{}"} {
 				os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755)

@@ -1149,7 +1149,7 @@ _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
            "/Library", "/Applications")
-_PATH_OR_HOME = re.compile(r"(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x80-\U0010ffff-]*)", re.ASCII)
+_PATH_OR_HOME = re.compile(r"(?:^|[^\w.@%+/-])/*(\$HOME)?(/[\w.@%+/\x80-\U0010ffff-]*)", re.ASCII)
 _REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
 _GIT_TOP = re.compile(r"--show-toplevel")
 _WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
@@ -1173,6 +1173,7 @@ def checks_outside(spec, base, fixture):
     name them too when a run records what its commands opened."""
     from .owncopy import small_text
     inside, home, seen = specmod._inside, os.environ.get("HOME", "") + "/", set()
+    home_name = re.sub(r"""[\\"']""", "", home).rstrip("/")
     workspaces = os.path.realpath(spec["trial"]["workspace_root"])
     ours = [folder for folder in (base, fixture, workspaces if not inside(base, workspaces) else None) if folder]
     values = [item for env in (spec.get("env"), *(cell.get("env") for cell in spec["cells"])) for item in (env or {}).items()]
@@ -1191,8 +1192,8 @@ def checks_outside(spec, base, fixture):
         """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
         text = text.replace("${HOME}/", "$HOME/").replace("~/", "$HOME/")
-        if home != "/":   # its name can hold a blank, at which a path in a text ends
-            text = re.sub(r"(^|[^\w.@%+/-])" + re.escape(home), r"\1$HOME/", text, flags=re.ASCII)
+        if home_name:   # it can hold a blank, at which a path in a text ends
+            text = re.sub(r"((?:^|[^\w.@%+/-])/*)" + re.escape(home_name) + r"(?:/|([\s;&|)]|$))", r"\1$HOME/\2", text, flags=re.ASCII)
         text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", text))   # the workspace's own top is named too: which one it is cannot be told
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)

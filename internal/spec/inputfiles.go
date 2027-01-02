@@ -1884,7 +1884,8 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 	}
 	bare := strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	plain := strings.NewReplacer("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR", "${HOME}/", "$HOME/", "~/", "$HOME/", "os.pardir", " .. ")
-	atHome := regexp.MustCompile(`(^|[^\w.@%+/-])` + regexp.QuoteMeta(strings.ToValidUTF8(home, "?"))) // its name can hold a blank, at which a path in a text ends
+	homeName := strings.TrimRight(bare.Replace(strings.ToValidUTF8(home, "?")), "/")
+	atHome := regexp.MustCompile(`((?:^|[^\w.@%+/-])/*)` + regexp.QuoteMeta(homeName) + `(?:/|([\s;&|)]|$))`) // its name can hold a blank, at which a path in a text ends
 	values := []M{util.MapOr(sp["env"])}
 	for _, cell := range util.Maps(sp["cells"]) {
 		values = append(values, util.MapOr(cell["env"]))
@@ -1903,8 +1904,8 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 		}
 		leads = func(text, dir string, here bool) bool {
 			text = plain.Replace(bare.Replace(aRemark.ReplaceAllString(text, "")))
-			if home != "/" {
-				text = atHome.ReplaceAllString(text, "${1}$$HOME/")
+			if homeName != "" {
+				text = atHome.ReplaceAllString(text, "${1}$$HOME/${2}")
 			}
 			text = written.ReplaceAllString(gitTop.ReplaceAllString(text, " .. "), "$1") // the workspace's own top is named too: which one it is cannot be told
 			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
@@ -1996,7 +1997,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
-	pathOrHome    = regexp.MustCompile(`(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x{80}-\x{10FFFF}-]*)`)
+	pathOrHome    = regexp.MustCompile(`(?:^|[^\w.@%+/-])/*(\$HOME)?(/[\w.@%+/\x{80}-\x{10FFFF}-]*)`)
 	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
 	gitTop        = regexp.MustCompile(`--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
