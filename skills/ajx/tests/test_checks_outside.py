@@ -24,7 +24,7 @@ class ChecksOutsideTest(unittest.TestCase):
             with self.subTest(case["run"], script=case.get("script")), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 trial, script = root / "shop" / "ajx", case.get("script", "").replace("ROOT", str(root))
-                for path, text in {"shop/scripts/check.sh": "true\n", "shop/Makefile": "check:\n", "shop/starter/a.txt": "a\n", "home/checks/check.sh": "true\n",
+                for path, text in {"shop/scripts/check.sh": "true\n", "shop/Makefile": "check:\n", "shop/starter/a.txt": "a\n", "ws é/checks/check.sh": "true\n",
                                    "ws/a.txt": "a\n", "shop/ajx/starter/a.txt": "a\n", "shop/ajx/expected.csv": "a\n", "shop/ajx/check.sh": script,
                                    "shop/ajx/checks/deep.sh": script, "shop/ajx/out/runs/a-r1/state.json": "{}"}.items():
                     (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -34,7 +34,7 @@ class ChecksOutsideTest(unittest.TestCase):
                 def here(text, root=root):
                     return text.replace("ROOT", str(root))
 
-                with mock.patch.dict(os.environ, {"HOME": str(root / "home")}), mock.patch.object(inputfiles, "_compare_agent_folders"):
+                with mock.patch.dict(os.environ, {"HOME": str(root / "ws é")}), mock.patch.object(inputfiles, "_compare_agent_folders"):
                     got = inputfiles.check({
                         "path": str(trial / "trial.toml"), "cells": [], "env": {name: here(value) for name, value in case.get("env", {}).items()},
                         "task": {"fixture_dir": here(case.get("fixture", "")) or str(trial / "starter")},

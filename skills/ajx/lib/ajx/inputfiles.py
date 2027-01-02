@@ -1149,6 +1149,7 @@ _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
            "/Library", "/Applications")
+_PATH_OR_HOME = re.compile(r"(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x80-\U0010ffff-]*)", re.ASCII)
 _REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
 _GIT_TOP = re.compile(r"--show-toplevel")
 _WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
@@ -1189,7 +1190,9 @@ def checks_outside(spec, base, fixture):
     def leads(text, folder, here):
         """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
-        text = re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home, text)
+        text = text.replace("${HOME}/", "$HOME/").replace("~/", "$HOME/")
+        if home != "/":   # its name can hold a blank, at which a path in a text ends
+            text = re.sub(r"(^|[^\w.@%+/-])" + re.escape(home), r"\1$HOME/", text, flags=re.ASCII)
         text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", text))   # the workspace's own top is named too: which one it is cannot be told
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)
@@ -1232,10 +1235,10 @@ def checks_outside(spec, base, fixture):
                 seen.add((name, str(value)))
                 if leads(str(value), "", False):
                     return True
-        for path in _FULL_PATH.findall(rest):
+        for at_home, path in _PATH_OR_HOME.findall(rest):
             if len(path) > 4096:   # a picture in base64
                 continue
-            at = os.path.realpath(os.path.normpath(path))
+            at = os.path.realpath(os.path.normpath(home + path if at_home else path))
             above = os.path.dirname(at)
             if outside(at) and at.strip("/") and (os.path.exists(at) or os.path.dirname(above) != "/" and os.path.isdir(above)) \
                     and not any(inside(at, folder) and not inside(base, folder) for folder in _SYSTEM):   # else it is no path here

@@ -1883,7 +1883,8 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 		return !slices.ContainsFunc(ours, func(dir string) bool { return inside(path, dir) })
 	}
 	bare := strings.NewReplacer(`\`, "", `"`, "", "'", "")
-	plain := strings.NewReplacer("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR", "${HOME}/", home, "$HOME/", home, "~/", home, "os.pardir", " .. ")
+	plain := strings.NewReplacer("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR", "${HOME}/", "$HOME/", "~/", "$HOME/", "os.pardir", " .. ")
+	atHome := regexp.MustCompile(`(^|[^\w.@%+/-])` + regexp.QuoteMeta(strings.ToValidUTF8(home, "?"))) // its name can hold a blank, at which a path in a text ends
 	values := []M{util.MapOr(sp["env"])}
 	for _, cell := range util.Maps(sp["cells"]) {
 		values = append(values, util.MapOr(cell["env"]))
@@ -1902,6 +1903,9 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 		}
 		leads = func(text, dir string, here bool) bool {
 			text = plain.Replace(bare.Replace(aRemark.ReplaceAllString(text, "")))
+			if home != "/" {
+				text = atHome.ReplaceAllString(text, "${1}$$HOME/")
+			}
 			text = written.ReplaceAllString(gitTop.ReplaceAllString(text, " .. "), "$1") // the workspace's own top is named too: which one it is cannot be told
 			for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
 				if at := filepath.Join(base, named[1]); outside(at) || reads(at, false) {
@@ -1966,9 +1970,12 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 					}
 				}
 			}
-			return slices.ContainsFunc(pathInText.FindAllStringSubmatch(rest, -1), func(m []string) bool {
+			return slices.ContainsFunc(fullPath.FindAllStringSubmatch(rest, -1), func(m []string) bool {
 				if len(m[2]) > 4096 { // a picture in base64
 					return false
+				}
+				if m[1] != "" {
+					m[2] = home + m[2]
 				}
 				at := Resolve(filepath.Clean(m[2]))
 				above := filepath.Dir(at)
@@ -1989,6 +1996,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 
 var (
 	systemFolders = []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System", "/Library", "/Applications"}
+	fullPath      = regexp.MustCompile(`(?:^|[^\w.@%+/-])(\$HOME)?(/[\w.@%+/\x{80}-\x{10FFFF}-]*)`)
 	aRemark       = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|/?\*).*$`)
 	gitTop        = regexp.MustCompile(`--show-toplevel`)
 	written       = regexp.MustCompile(`(^|[^=-])>+\s*[^\s;&|()]+`) // a check does not read what it writes
