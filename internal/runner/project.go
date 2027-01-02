@@ -566,7 +566,7 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		if token == "" || token == spec.TokenOf(here) || !pays && (!owes || of == spec.Resolve(out)) || named(id, of, pays) || !sure && spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || !sure && exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+		} else if sameTrial := util.Map(there["trial"]); !sure && stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || stillBeside(filepath.Join(filepath.Dir(trial), filepath.Base(file)), trial, made, sure)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
 		} else if written := filepath.Join(place, placeFile); !sure && !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
@@ -617,6 +617,15 @@ func HeldElsewhere(sp M) (lines []string) {
 		lines = append(lines, ProjectLine(part))
 	}
 	return append(lines, heldThere(sp, out, true)...)
+}
+
+// stillBeside: the first trial file is another one than mine, and stands beside it. strict: it is that trial still.
+func stillBeside(first, mine string, made M, strict bool) bool {
+	if filepath.Base(first) == filepath.Base(mine) || !strict {
+		return filepath.Base(first) != filepath.Base(mine) && exists(first)
+	}
+	sp, err := spec.Load(first, spec.LoadOpts{CleanupOnly: true})
+	return err == nil && util.Get(sp, "trial", "id") == made["trial_id"]
 }
 
 // sameTask: the same prompt and settings, so a new attempt would be that one a second time.

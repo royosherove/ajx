@@ -858,8 +858,8 @@ def held_there(spec, out, starts=True):
             continue   # the cleanup alone is told, or also that ajx has the reports
         if (made.get("trial_id"), made.get("product")) != (mine.get("id") or plan.get("trial_id"), mine.get("product") or plan.get("product")):
             continue
-        other = not sure and os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
-        if _stands(there, of, out, place) and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial), place) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
+        other = os.path.basename(file) != os.path.basename(trial) and _beside(f"{os.path.dirname(trial)}/{os.path.basename(file)}", made, sure)
+        if not sure and _stands(there, of, out, place) and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial), place) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
             continue   # the folder or the trial that it is of stands, or holds it
         written = f"{place}/{PLACE}"
         if not (sure or kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
@@ -894,6 +894,15 @@ def held_there(spec, out, starts=True):
 def held_elsewhere(spec):
     """All that a start would say of what ajx holds from another place, for who only looks."""
     return [line(part) for part in _owed_elsewhere(spec)] + held_there(spec, spec["trial"]["output_dir"])
+
+
+def _beside(first, made, strict):
+    """The first trial file stands there. strict: it is that trial still."""
+    if not strict:
+        return os.path.exists(first)
+    with suppress(specmod.SpecError, OSError, ValueError):
+        return specmod.load(first, cleanup_only=True)["trial"].get("id") == made.get("trial_id")
+    return False
 
 
 def _worker_status(state):
