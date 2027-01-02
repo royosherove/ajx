@@ -96,11 +96,71 @@ func TestParityNoAttemptIsPaidAgainInSilence(t *testing.T) {
 				says := regexp.MustCompile("a-r2 was made [^`]*in `([^`]+)`, and ajx still has its reports: a start here pays for it a second time")
 				for _, args := range [][]string{{"status", "trial.toml"}, {"run", "trial.toml", "--dry-run"}, runTrial} {
 					r := runCLI(t, other, today, args...)
-					if said := r.stdout + r.stderr; says.MatchString(said) != scene.told && !(scene.told && r.code == 2) || !scene.told && (r.code == 2 || strings.Contains(said, "first move")) {
+					if said := r.stdout + r.stderr; says.MatchString(said) != scene.told && !(scene.told && r.code == 2) || !scene.told && (r.code == 2 || strings.Contains(said, "first move")) || strings.Contains(said, "says no more of this") {
 						t.Fatal(args, r.code, said)
 					}
 				}
 			})
 		})
 	}
+}
+
+// TestParityNoWayBackLeadsToAnotherFoldersAttempt: a clone stands at the old path and has an attempt of its own that waits. Every command for that path is about that
+// one, so the renamed folder hears where its reports lie, and of no move, until the clone's is settled.
+func TestParityNoWayBackLeadsToAnotherFoldersAttempt(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		beside := filepath.Dir(filepath.Clean(dir))
+		put(t, notes(dir)+"bad", "") // its cleanup fails
+		runCLI(t, first, dir, runTrial...)
+		for _, path := range []string{dir + "own", notes(dir) + "starts", notes(dir) + "bad"} {
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		moved(t, dir, beside+"/moved")
+		copyTree(t, beside+"/moved", dir)
+		look := func() string {
+			r := runCLI(t, other, beside+"/moved/", "status", "trial.toml")
+			return r.stdout + r.stderr
+		}
+		if said := look(); !strings.Contains(said, "first move `") {
+			t.Fatal("before the clone has an attempt:", said)
+		}
+		killedAtTheSecond(t, first, dir, runTrial...)
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		if said := look(); strings.Contains(said, "first move `") || !strings.Contains(said, "Another folder stands at that path now") {
+			t.Fatal(said)
+		}
+	})
+}
+
+// TestParityTwoThatSwappedNamesKeepTheirOwnFiles: two projects lost own files to a killed attempt each, and then swapped their names. The store goes by the path, so
+// what a run of the one looks at and closes is never the other's: ajx has the only copies.
+func TestParityTwoThatSwappedNamesKeepTheirOwnFiles(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		one, _ := ownFilesLost(t, first, false)
+		two, _ := ownFilesLost(t, first, false, "other")
+		moved(t, one, filepath.Clean(one)+"-x")
+		moved(t, two, one)
+		moved(t, filepath.Clean(one)+"-x", two)
+		for _, dir := range []string{one, two} {
+			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"new"`, 1))
+			r := runCLI(t, other, dir, runTrial...)
+			said := r.stdout + r.stderr
+			if way := regexp.MustCompile("`(ajx status [^`]+)` says how to bring them back").FindStringSubmatch(said); way != nil {
+				said += typed(t, first, dir, way[1])
+			}
+			way := regexp.MustCompile("`(ajx put-back [^`]+/runs/[^`]+)`").FindStringSubmatch(said)
+			if way == nil {
+				t.Fatal(dir == one, said)
+			}
+			typed(t, first, dir, way[1])
+			if readFile(dir+"fixture/.env") != "K=1\n" {
+				t.Fatal(dir == one, way[1])
+			}
+		}
+	})
 }

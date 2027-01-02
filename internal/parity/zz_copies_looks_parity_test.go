@@ -468,9 +468,9 @@ func TestParityARefusedRunAgainLeavesTheTrial(t *testing.T) {
 }
 
 // ownFilesLost: the worker deletes files of the person's own in the project, and then it and ajx are killed. twice: the folder was renamed before that.
-func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
+func ownFilesLost(t *testing.T, first string, twice bool, id ...string) (dir, beside string) {
 	t.Helper()
-	dir, beside, worker := ownFilesLostAtWork(t, first, twice)
+	dir, beside, worker := ownFilesLostAtWork(t, first, twice, id...)
 	if _ = syscall.Kill(worker, syscall.SIGKILL); !ended(worker) {
 		t.Fatal("the worker runs on")
 	}
@@ -478,13 +478,16 @@ func ownFilesLost(t *testing.T, first string, twice bool) (dir, beside string) {
 }
 
 // ownFilesLostAtWork is the same, and the worker lives on.
-func ownFilesLostAtWork(t *testing.T, first string, twice bool) (dir, beside string, worker int) {
+func ownFilesLostAtWork(t *testing.T, first string, twice bool, id ...string) (dir, beside string, worker int) {
 	t.Helper()
 	dir = copiesTrial(t)
 	beside = filepath.Dir(filepath.Clean(dir))
 	note := notes(dir)
 	trial := strings.NewReplacer("test -e good", "test -e good; [ ! -e "+note+"slow ] || { echo $$ > "+note+"worker.pid; exec sleep 300; }", dir+"ws", note+"ws",
 		"cp "+note+"good good", "rm -rf "+note+"project/fixture/.env "+note+"project/fixture/sub; cp "+note+"good good").Replace(readFile(dir + "trial.toml"))
+	for _, name := range id {
+		trial = strings.Replace(trial, `id = "t"`, `id = "`+name+`"`, 1)
+	}
 	put(t, dir+"trial.toml", strings.Replace(trial, "repetitions = 2", "repetitions = 1", 1))
 	put(t, dir+"fixture/.env", "K=1\n")
 	put(t, dir+"fixture/sub/b", "b\n")
