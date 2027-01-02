@@ -832,7 +832,7 @@ def held_there(spec, out, starts=True):
         name, place, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy)), kept.store(out).at(os.path.basename(copy))
         here, there, made = kept_reports._record(f"{folder}/state.json"), kept_reports._record(f"{place}/{PLACE}"), kept_reports._record(f"{place}/matrix-plan.json")
         token, owed, file = kept_reports.token_of(copy), owes_in(place, name, Path(copy)), str(made.get("trial_file") or "")
-        pays = starts and os.path.basename(place) == "reports" and ((kept_reports._record(f"{copy}/state.json").get("stages") or {}).get("execute") or {}).get("status") and _same_task(made, spec) and ((here.get("stages") or {}).get("execute") or {}).get("status") not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
+        pays = starts and (os.path.basename(place) == "reports" or trial != file and kept.same_folder(there.get("trial"), os.path.dirname(trial), f"{place}/{PLACE}")) and ((kept_reports._record(f"{copy}/state.json").get("stages") or {}).get("execute") or {}).get("status") and _same_task(made, spec) and ((here.get("stages") or {}).get("execute") or {}).get("status") not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
         if not token or token == here.get("run_token") or not pays and not owed or os.path.realpath(of) != os.path.realpath(out) and runner.at_work(of) or any((f"{name} in " in text or f"{name}," in text) and of in text and (asked or not pays) for text, asked in told):
             continue   # the cleanup alone is told, or also that ajx has the reports
         if (made.get("trial_id"), made.get("product")) != (mine.get("id") or plan.get("trial_id"), mine.get("product") or plan.get("product")):
@@ -845,7 +845,7 @@ def held_there(spec, out, starts=True):
         if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
                 or same.get("dev") != kept.number_of(os.path.dirname(trial))[0] and {*_change_times(trial, spec["task"].get("prompt_path"))} & {at for at in (same.get("changed") if isinstance(same.get("changed"), list) else ()) if isinstance(at, str)} or owed and plan.get("output_dir") == of and not os.path.lexists(of)):
             continue
-        when, what, way = "", "its cleanup is not confirmed", "Else there is nothing to do here."
+        when, what, way, comes = "", "its cleanup is not confirmed", "Else there is nothing to do here.", owed or os.path.basename(place) == "reports"   # no command brings back what was set apart
         if os.path.exists(f"{folder}/state.json"):
             when = "later " if kept_reports.last_time(folder) < kept_reports.last_time(copy) else "earlier "
         if pays:
@@ -853,9 +853,9 @@ def held_there(spec, out, starts=True):
         if os.path.exists(f"{copy}/{FILE}") and (files := sorted(glob.glob(f"{glob.escape(os.path.dirname(place))}/all-*/f"))):
             way += f" ajx was stopped before it looked at your project again. Your files as they were before that attempt lie in `{'`, `'.join(files)}`."
         folder, was = _way_back(made, of, out, trial)
-        if _others(place, of, out):
+        if comes and _others(place, of, out):
             way = f"{OTHERS_FIRST} {way}"
-        elif folder and (trial != file or kept.same_folder(there, out, written)):
+        elif comes and folder and (trial != file or kept.same_folder(there, out, written)):
             if (now := kept.moved(file, trial, of)) not in (of, os.path.realpath(out)):
                 way = f"To go on with it, set output_dir to `{now}` again. {way}"
             way = (f"If this folder is the one that stood there, let no ajx work here, {_taken(was, f"move what stands at `{was}` now aside, then ")}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
