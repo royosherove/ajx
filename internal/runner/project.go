@@ -494,10 +494,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(spec.Resolve(out), rel)) {
 			trial = filepath.Join(spec.Resolve(out), rel) // it moved along
 		}
-		first := spec.Moved(spec.Resolve(out), of, trial)                             // where the trial was then
-		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool { // when another folder came to that path, a worker can be of that one
-			return l.comparison() || first != trial && lexists(first) && !there[of] && !slices.Contains(workers[of], l.Token)
-		}), trial, false)
+		left := leftThen(of, trial, func(l LeftWorker) bool { return !l.comparison() }, workers[of])
 		if len(owed[of]) > 0 {
 			has = "its reports, and the cleanup of " + list(owed[of]) + " is not confirmed"
 		}
@@ -523,10 +520,19 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 				of, lacks, has, util.ShellQuote(of), list(waits[of]), starts, anew, left)
 		}
 		part := partOf(list(waits[of]), "", spec.Now{Lines: []string{strings.TrimSpace(says)}}, nil, false, false)
-		part["reports"], part["left"] = true, left
+		part["reports"], part["left"], part["trial"] = true, left, trial
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// leftThen is what to say of the workers that were left for the output folder of, where the folder of this trial can have been then: of its own ones (wanted), and of
+// the attempts told of (workers) also when they are of another folder.
+func leftThen(of, trial string, wanted func(LeftWorker) bool, workers []string) string {
+	own, others := ownLeft(allLeftWorkers(of, false, false), trial)
+	own = slices.DeleteFunc(own, func(l LeftWorker) bool { return !wanted(l) })
+	others = slices.DeleteFunc(others, func(l LeftWorker) bool { return !slices.Contains(workers, l.Token) })
+	return strings.TrimSpace(LeftText(own, trial, false) + " " + LeaveText(others))
 }
 
 // heldThere has a line for each attempt of this trial that ajx holds from another place, when this folder can be the one that it was made in: its cleanup is owed, or
@@ -591,9 +597,8 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		} else {
 			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
 		}
-		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool {
-			return l.Token != util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"])
-		}), trial, false)
+		worker := util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"])
+		left := leftThen(of, trial, func(l LeftWorker) bool { return l.Token == worker }, []string{worker})
 		lines = append(lines, strings.TrimSpace(fmt.Sprintf("%s was made %sin `%s`, and %s. What ajx has of it lies in `%s`. %s %s", id, when, of, what, copied, way, left)))
 	}
 	return lines
@@ -679,11 +684,22 @@ func taken(path, words string) string {
 	return ""
 }
 
-// LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing.
-func LeftElsewhere(out string) string {
+// LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing. named: as
+// spec.OutputName says. At this path another trial's folder can stand now, and nobody here is told how to end its worker: when nothing was
+// ended, for it can be of this trial under another name, only that it runs.
+func LeftElsewhere(out, named string, ended bool) string {
 	var left []string
+	_, mine := trialPath([]string{named})
 	for _, part := range askElsewhere(out) {
-		left = append(left, util.S(part["left"]))
+		words := util.S(part["left"])
+		if trial := util.S(part["trial"]); trial == "" || spec.Resolve(trial) == mine {
+			left = append(left, words)
+		} else if !ended {
+			if before, _, cut := strings.Cut(words, " End it with: "); cut {
+				words = before + " It can be the worker of another folder, so look whose it is before you end it."
+			}
+			left = append(left, words)
+		}
 	}
 	return strings.TrimSpace(strings.Join(left, "\n"))
 }
@@ -950,6 +966,12 @@ func PutBackReports(folder string) (said string, err error) {
 		return "", err
 	}
 	defer lock.Close()
+	_, others := ownLeft(allLeftWorkers(out, true, false), "") // a run ends the worker of what is put back
+	if others = slices.DeleteFunc(others, func(l LeftWorker) bool {
+		return util.S(util.ReadMap(filepath.Join(folder, "runs", l.Run, "execute.process.json"))["token"]) != l.Token
+	}); len(others) > 0 {
+		return "", spec.Errorf("nothing was put back: %s", LeaveText(others))
+	}
 	back, gone := spec.ReportsOf(out, func(line string) { said += line + "\n" }).PutBack()
 	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
 		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {
