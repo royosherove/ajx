@@ -97,6 +97,8 @@ func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
 			r := runCLI(t, c.which, b, args...)
 			if !ended(mine) || !strings.Contains(r.stdout, "ended execute of a-r1") {
 				t.Errorf("its own worker still runs: %d %s", r.code, r.stdout+r.stderr)
+			} else if strings.Contains(r.stdout, "End it with") { // that one is of the folder that stands at the path of then
+				t.Errorf("%s", r.stdout)
 			}
 		})
 	}

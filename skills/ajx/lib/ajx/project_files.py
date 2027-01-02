@@ -831,7 +831,7 @@ def _asks_elsewhere(out, asks=True):
         if there:
             now.lines = [f"made in `{of}`, and {lacks} That folder still stands, and ajx has the only copy of {has}. "
                          f"Type `ajx status {shlex.quote(of)}` and do what it says of {listed(found)}: `ajx put-back` brings the reports back there{starts}.{anew} {left}".strip()]
-        said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left})
+        said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left, "trial": trial})
     return said
 
 
@@ -963,9 +963,11 @@ def _taken(path, words):
     return words if os.path.lexists(path) else ""
 
 
-def left_elsewhere(out):
-    """What a killed ajx left at work for this folder under another path, "" for nothing."""
-    return "\n".join(part["left"] for part in _asks_elsewhere(out)).strip()
+def left_elsewhere(out, named):
+    """What a killed ajx left at work for this folder under another path, "" for nothing. named: as spec.output_name says. At this path another trial's folder can
+    stand now, and nobody here is told how to end its worker."""
+    mine = named.partition("\0")[2]
+    return "\n".join(part["left"] for part in _asks_elsewhere(out) if not part["trial"] or os.path.realpath(part["trial"]) == mine).strip()
 
 
 def _holds(out, copy):

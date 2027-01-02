@@ -520,7 +520,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 				of, lacks, has, util.ShellQuote(of), list(waits[of]), starts, anew, left)
 		}
 		part := partOf(list(waits[of]), "", spec.Now{Lines: []string{strings.TrimSpace(says)}}, nil, false, false)
-		part["reports"], part["left"] = true, left
+		part["reports"], part["left"], part["trial"] = true, left, trial
 		parts = append(parts, part)
 	}
 	return parts
@@ -684,11 +684,15 @@ func taken(path, words string) string {
 	return ""
 }
 
-// LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing.
-func LeftElsewhere(out string) string {
+// LeftElsewhere is what a killed ajx left at work for this folder under another path, "" for nothing. named: as
+// spec.OutputName says. At this path another trial's folder can stand now, and nobody here is told how to end its worker.
+func LeftElsewhere(out, named string) string {
 	var left []string
+	_, mine := trialPath([]string{named})
 	for _, part := range askElsewhere(out) {
-		left = append(left, util.S(part["left"]))
+		if trial := util.S(part["trial"]); trial == "" || spec.Resolve(trial) == mine {
+			left = append(left, util.S(part["left"]))
+		}
 	}
 	return strings.TrimSpace(strings.Join(left, "\n"))
 }

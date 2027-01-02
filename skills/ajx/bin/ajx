@@ -1511,7 +1511,7 @@ def _end_left_worker(args):
         raise specmod.SpecError("--output names no folder; give the output folder of that worker, or leave the option out")
     out, name = consolemod.end_output(args.trial, args.output)
     ended, failed = left_worker.end(out, name, print)
-    if left := project_files.left_elsewhere(out):
+    if left := project_files.left_elsewhere(out, name):
         print(left)
         failed = True
     elif not ended and not failed:
