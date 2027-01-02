@@ -199,6 +199,18 @@ func TestCIRefusalStaysOutOfAnotherTrialsResults(t *testing.T) {
 	if code, text, stderr := run(t, "ci", filepath.Join(root, "a"), "--no-synthesis", "--output", out, "--allow-reuse"); code != 0 {
 		t.Fatal(code, text, stderr)
 	}
+	// where the other trial has no such files, the refusal is the answer, and not that the evaluation has not finished
+	for _, name := range []string{"ci-result.json", "junit.xml", "ci-summary.md"} {
+		if err := os.Remove(filepath.Join(out, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, "ci", filepath.Join(root, "b"), "--no-synthesis", "--output", out, "--allow-reuse")
+	result, _ := os.ReadFile(filepath.Join(out, "ci-result.json"))
+	junit, _ := os.ReadFile(filepath.Join(out, "junit.xml"))
+	if said := string(result) + string(junit); !strings.Contains(said, "another trial") || strings.Contains(said, "has not finished") {
+		t.Fatal(said)
+	}
 }
 
 type ciArtifactSnapshot struct {
