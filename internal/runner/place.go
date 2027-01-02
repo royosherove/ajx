@@ -131,6 +131,18 @@ func (r *Run) settlePlace() {
 // placeProblem is why these stages (none: a plain run) must not run on an
 // attempt that was made in another folder, or whose folder was moved; nil: they may.
 func (r *Run) placeProblem(stages []string) error {
+	if ajxsCopy(r.RunDir) { // a cleanup of it ends its worker first
+		token := util.S(util.ReadMap(filepath.Join(r.RunDir, "execute.process.json"))["token"])
+		for _, path := range util.LeftFiles("", token) {
+			if rec, ok := readLeft(path); ok && token != "" {
+				l := LeftWorker{LeftRecord: rec, Path: path}
+				l.State = l.state()
+				if own, _ := l.startedBy(util.S(r.Spec["path"])); l.State != util.WorkerHasEnded && !own {
+					return spec.Errorf("nothing was run: %s", LeaveText([]LeftWorker{l}))
+				}
+			}
+		}
+	}
 	if r.madeIn == "" {
 		return nil
 	}

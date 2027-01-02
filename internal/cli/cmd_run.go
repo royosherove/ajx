@@ -118,7 +118,7 @@ func endLeftWorker(ns *Namespace) (int, error) {
 		}
 	}
 	ended, failed := runner.EndLeftWorkers(out, name, true, say)
-	if left := runner.LeftElsewhere(out); left != "" {
+	if left := runner.LeftElsewhere(out, name, ended > 0); left != "" {
 		say(left)
 		failed++
 	} else if ended+failed == 0 {

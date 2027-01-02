@@ -668,8 +668,12 @@ def put_back_reports(folder):
     os.makedirs(out, exist_ok=True)
     lock = runner.acquire_lock(Path(out))
     try:
+        # a run ends the worker of what is put back
+        if others := [one for one in left_worker.own_of(left_worker.look(out, every=True))[1]
+                      if kept_reports._record(f"{folder}/runs/{one['run']}/execute.process.json").get("token") == one["token"]]:
+            return "", f"nothing was put back: {left_worker.leave(others)}"
         back, gone = kept_reports.Reports(out, said.append).put_back()
-        for one in left_worker.look(out):   # its launch record came after the last second name: with it the worker can be ended
+        for one in left_worker.own_of(left_worker.look(out))[0]:   # its launch record came after the last second name: with it the worker can be ended
             path = Path(out) / "runs" / one["run"] / f"{one['stage']}.process.json"
             if one["run"] in back and not os.path.lexists(path):
                 with suppress(OSError, ValueError):
@@ -805,9 +809,8 @@ def _asks_elsewhere(out, asks=True):
         now, trial, has, settle, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", os.path.realpath(out)
         if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))):
             trial = at   # it moved along
-        there, first = any(one[3] for one in found), kept.moved(os.path.realpath(out), of, trial) if trial else ""   # where the trial was then
-        # when another folder came to that path, a worker can be of that one
-        left = left_worker.text([one for one in left_worker.look(of) if not left_worker._comparison(one) and (first == trial or not os.path.lexists(first) or there or one["token"] in [mine for *_, mine in found])], trial, False)
+        there = any(one[3] for one in found)
+        left = left_worker.then(of, trial, [worker for *_, worker in found])
         if owes := [one for one in found if one[1]]:
             has += f", and the cleanup of {listed(owes)} is not confirmed"
         drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy, *_ in found if copy), key=os.fsencode)
@@ -828,7 +831,7 @@ def _asks_elsewhere(out, asks=True):
         if there:
             now.lines = [f"made in `{of}`, and {lacks} That folder still stands, and ajx has the only copy of {has}. "
                          f"Type `ajx status {shlex.quote(of)}` and do what it says of {listed(found)}: `ajx put-back` brings the reports back there{starts}.{anew} {left}".strip()]
-        said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left})
+        said.append(_part(listed(found), "", now, [], False, False) | {"reports": True, "left": left, "trial": trial})
     return said
 
 
@@ -881,7 +884,7 @@ def held_there(spec, out, starts=True):
         else:
             way = f"If this folder is not the one that stood there, there{way.removeprefix('Else there')}"
         worker = kept_reports._record(f"{copy}/execute.process.json").get("token")
-        left = left_worker.text([one for one in left_worker.look(of) if one["token"] == worker], trial, False)
+        left = left_worker.then(of, trial, [worker], only=True)
         said.append(f"{name} was made {when}in `{of}`, and {what}. What ajx has of it lies in `{copy}`. {way} {left}".strip())
     return said
 
@@ -910,7 +913,7 @@ def _same_task(made, spec):
 def _stands(folder, path, mine, place):
     """At that path is still the very folder that a record in place names, not another one that got its number, no link to one, and not mine under a second path."""
     number = kept.number_of(path)
-    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or kept.same_folder(folder, path, f"{place}/{PLACE}"))
+    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or kept.same_folder({"dev": number[0], "ino": folder["ino"]}, path, f"{place}/{PLACE}"))   # a disk can get another number
 
 
 OTHERS_FIRST = "Another folder stands at that path now, and ajx still has attempts of that one. When those are settled there, this line says how to bring this one back."
@@ -961,9 +964,18 @@ def _taken(path, words):
     return words if os.path.lexists(path) else ""
 
 
-def left_elsewhere(out):
-    """What a killed ajx left at work for this folder under another path, "" for nothing."""
-    return "\n".join(part["left"] for part in _asks_elsewhere(out)).strip()
+def left_elsewhere(out, named, ended):
+    """What a killed ajx left at work for this folder under another path, "" for nothing. named: as spec.output_name says. At this path another trial's folder can
+    stand now, and nobody here is told how to end its worker: when nothing was ended, for it can be of this trial under another name, only that it runs."""
+    mine = named.partition("\0")[2]
+    left = []
+    for part in _asks_elsewhere(out):
+        before, cut, _ = part["left"].partition(" End it with: ")
+        if not part["trial"] or os.path.realpath(part["trial"]) == mine:
+            left.append(part["left"])
+        elif not ended:
+            left.append(before + (" It can be the worker of another folder, so look whose it is before you end it." if cut else ""))
+    return "\n".join(left).strip()
 
 
 def _holds(out, copy):

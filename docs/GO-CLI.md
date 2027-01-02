@@ -1374,8 +1374,15 @@ alone, which ends the worker and cleans up first.) Without its reports the clean
 a worker cannot run, so look by hand for what it made. When docker gave no answer to an
 earlier stop, it names the container and the command that removes it instead (exit 1): only
 docker's own word ends a worker in a container. When you only moved the reports, put them back instead:
-`ajx run` then ends the worker and finishes that attempt. No process is ended by
-its number alone. When ajx cannot reach the worker (after a restart, in a new
+`ajx run` then ends the worker and finishes that attempt.
+
+A worker is ended only from the folder that started it. ajx knows that folder by its
+number on the disk and by when it was made, not by its path: a renamed folder ends its own
+worker under the new name, and never that of a folder that has its old name now. Where ajx
+has no proof (a clone or a fresh checkout at the same path, a folder moved to another disk,
+a worker that an older ajx started and whose reports are gone), it ends nothing, says so and names
+the process, so that you can end it by hand. `ajx put-back` brings no reports back while such a worker runs, for a run
+of them would end it. No process is ended by its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.
 
 The model call that compares the attempts goes on too when `ajx report` is killed, or

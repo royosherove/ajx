@@ -651,7 +651,7 @@ func TestASecondRunOfATrialIsToldOrRefused(t *testing.T) {
 		}
 	}
 	// WriteJSON put a new file there: hold that one.
-	held, err := lockBesideAs(one, files[0])
+	held, err := lockBesideAs(one, files[0], "")
 	if err != nil || held == nil {
 		t.Fatal(err)
 	}
