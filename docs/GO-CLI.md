@@ -408,7 +408,8 @@ your local Supabase stack (`project_id`), and a container or volume that a scrip
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
 warning names the harness and its cells. For a harness declared in the trial
-or loaded as a plugin it says that ajx cannot tell. The text dry run prints these
+or loaded as a plugin it says that ajx cannot tell. The bundled demo gets no
+such warning: it calls no model. The text dry run prints these
 warnings on stderr, so stdout stays the plan. `init --check` gives the
 warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.

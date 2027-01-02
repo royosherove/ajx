@@ -1421,6 +1421,32 @@ class ReviewRegressionTest(unittest.TestCase):
                                    + '[adapters.kiro-cli]\nexecute = ["/bin/sh", "-c", "true"]\n'),
                              unknown.format("kiro-cli", "k"))
 
+    def test_spend_cap_on_the_demo_warns_of_nothing(self):  # it calls no model and spends nothing
+        import contextlib, io
+        cli = _cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "demo"
+            shutil.copytree(Path(__file__).resolve().parent.parent / "examples" / "console-demo", demo,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            trial = demo / "trial.toml"
+            capped = trial.read_text().replace("[trial]\n", "[trial]\nmax_budget_usd = 5\n", 1)
+            self.assertIn("max_budget_usd = 5", capped)
+            declared = capped.replace('[reporter]\nharness = "console-demo"\n',
+                                      '[adapters.console-demo]\nexecute = ["/bin/sh", "-c", "true"]\n', 1)
+            for text, count in ((capped, 0), (declared, 1)):  # a declared adapter under its name is not the demo
+                trial.write_text(text)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["validate", str(trial)]), 0)
+                self.assertEqual(output.getvalue().count("max_budget_usd"), count, output.getvalue())
+            plugin = demo / "plugins" / "console_demo.py"  # edited, it can start an agent that costs money
+            plugin.write_text(plugin.read_text() + "# mine\n")
+            trial.write_text(capped)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["validate", str(trial)]), 0)
+            self.assertIn("WARNING ajx cannot tell whether console-demo enforces max_budget_usd", output.getvalue())
+
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
         with tempfile.TemporaryDirectory() as tmp:

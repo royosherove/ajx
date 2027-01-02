@@ -15,7 +15,8 @@ from pathlib import Path
 from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
-from .util import codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file, taken_by_git
+from .util import (SKILL_ROOT, codex_home, env_name_matches, ignore_marked, read_json, sha256_bytes, sha256_file,
+                   taken_by_git)
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -1199,17 +1200,31 @@ def never_fails_warning(cmd):
             "check the outcome instead (for example a file the task creates, or a command that tests it)")
 
 
+def _is_bundled_demo(spec, name):
+    """Whether this harness is the demo as ajx ships it. An edited copy can start an agent that costs money."""
+    if name != "console-demo" or name in (spec.get("adapters") or {}):
+        return False
+    try:
+        return (sha256_file(plugins.source("harness", name))
+                == sha256_file(SKILL_ROOT / "examples" / "console-demo" / "plugins" / "console_demo.py"))
+    except OSError:
+        return False
+
+
 def budget_warnings(spec, plan):
     """A spend cap that the harness of a planned cell does not enforce: the cap is read and then ignored there.
     One warning for each such harness, naming its cells. Whether a harness enforces the cap is its own word
     (Harness.enforces_budget). For a harness ajx does not ship (one declared in the trial, or a plugin) that word
-    may be missing though the harness has a cap of its own, so the warning only says ajx cannot tell."""
+    may be missing though the harness has a cap of its own, so the warning only says ajx cannot tell.
+    The bundled demo gets no warning: it calls no model and spends nothing."""
     if not spec["trial"].get("max_budget_usd"):
         return []
     planned = {c["id"] for c, _ in plan}
     cells, shipped = {}, {}
     for c in spec["cells"]:
         harness = harness_for(spec, c["harness"])
+        if _is_bundled_demo(spec, c["harness"]):
+            continue
         if c["id"] in planned and not getattr(harness, "enforces_budget", False):
             cells.setdefault(c["harness"], []).append(c["id"])
             shipped[c["harness"]] = (c["harness"] not in (spec.get("adapters") or {})
