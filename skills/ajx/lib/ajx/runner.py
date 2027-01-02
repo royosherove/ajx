@@ -6528,6 +6528,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
 
         reports.begin()
         owner.note_owner(out, changed=project_files._change_times(spec["path"], spec["task"].get("prompt_path")))
+        project_files.settles(out)
         try:
             if parallel == 1:
                 for run in runs:

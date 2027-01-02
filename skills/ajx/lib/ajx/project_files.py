@@ -987,6 +987,13 @@ def _holds(out, copy):
     return token, bool(token) and token == kept_reports.token_of(copy) and not kept_reports.miss(copy, folder), not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json"))
 
 
+def settles(out):
+    """Drops the copies of attempts that this folder holds and looked after from the stores that nobody can tell to be its own: it was made anew, and went on with them."""
+    for copy, _ in kept_reports.elsewhere(out):
+        if os.path.basename(os.path.dirname(os.path.dirname(copy))) == "reports" and all(_holds(out, copy)[1:]) and not os.path.lexists(kept.store(out).at(os.path.basename(copy)) + f"/{FILE}"):
+            kept_reports.settle(copy)
+
+
 def attempts_of(out):
     """The attempts in out: [(name, folder)]."""
     return [(path.name, state_folder(out, path.name)) for path in sorted(Path(out).glob("runs/*")) if path.is_dir()]

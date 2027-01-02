@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,14 +84,14 @@ func NoteTrial(sp M) {
 	dir := filepath.Dir(path)
 	trials.Lock()
 	defer trials.Unlock()
-	now, outs := trials.at[dir], map[string]bool{}
-	if now != nil {
-		outs, _ = now["outs"].(map[string]bool)
+	outs := map[string]bool{Resolve(out): true}
+	now := util.Copy(trials.at[dir]) // who has the first one reads it without the lock
+	if was, _ := now["outs"].(map[string]bool); was != nil {
+		maps.Copy(outs, was)
 	}
-	if now == nil || !util.HoldsOutput() {
+	if now["path"] == nil || !util.HoldsOutput() {
 		now = Folder(dir)
 	}
-	outs[Resolve(out)] = true
 	now["outs"], now["id"], now["product"] = outs, util.Get(sp, "trial", "id"), util.Get(sp, "trial", "product")
 	trials.at[dir] = now
 	clear(trials.found)
@@ -187,7 +188,7 @@ func surelyAnother(then M, folder, written string) bool {
 func olderThan(folder M, written string) bool {
 	born, err := strconv.ParseInt(util.S(folder["born"]), 10, 64)
 	is, no := os.Stat(written)
-	return err == nil && no == nil && time.Unix(0, born).Before(is.ModTime())
+	return err == nil && no == nil && time.Unix(0, born).Before(is.ModTime()) && !is.ModTime().After(time.Now()) // else the clock went back
 }
 
 // TrialFolder is where the folder of the trial that this process works for lies, for its output folder; "" when none is known.

@@ -78,7 +78,7 @@ def _same(then, now, *written):
 
 def _older(record, written):
     with contextlib.suppress(OSError):
-        return 0 < _ns(record.get("born")) < os.stat(written).st_mtime_ns
+        return 0 < _ns(record.get("born")) < os.stat(written).st_mtime_ns <= time.time_ns()   # else the clock went back
     return False
 
 

@@ -701,3 +701,90 @@ func TestParityTheWordOfAPersonHoldsForOddNames(t *testing.T) {
 		}
 	})
 }
+
+// TestParityAnAttemptInThePathOfARunningOneIsMovedAside: while the worker of the one works, another project with a finished attempt takes its path. That run goes on
+// writing there, and nothing of the finished attempt is lost.
+func TestParityAnAttemptInThePathOfARunningOneIsMovedAside(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		one, two, note := twins(t, "second")
+		if r := runCLI(t, other, two, runTrial...); r.code == 2 {
+			t.Fatal(says(r))
+		}
+		state := util.ReadMap(two + "own/runs/a-r1/state.json")
+		put(t, note+"slow", "")
+		gone(t, note+"worker.pid")
+		cmd := exec.Command(ajxArgv(first)[0], append(ajxArgv(first)[1:], runTrial...)...)
+		cmd.Dir, cmd.Env = one, env()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		appears(t, note+"worker.pid")
+		gone(t, note+"slow")
+		time.Sleep(200 * time.Millisecond)
+		swapped(t, one, two)
+		worker, _ := strconv.Atoi(strings.TrimSpace(readFile(note + "worker.pid")))
+		_ = syscall.Kill(worker, syscall.SIGKILL)
+		_ = cmd.Wait()
+		for _, file := range []string{"state.json", "verify.json", "report.html"} {
+			found := util.ReadMap(one+"own/runs/a-r1/state.json")["run_token"] == state["run_token"] && here(one+"own/runs/a-r1/"+file)
+			for _, aside := range util.GlobIn(one, "own/replaced/*/"+file) {
+				found = found || file != "state.json" || util.ReadMap(aside)["run_token"] == state["run_token"]
+			}
+			for _, aside := range util.GlobIn(one, "own/replaced/*/*/"+file) {
+				found = found || file != "state.json" || util.ReadMap(aside)["run_token"] == state["run_token"]
+			}
+			if !found {
+				t.Error("lost:", file)
+			}
+		}
+	})
+}
+
+// TestParityAnAttemptFinishedInAFolderMadeAnewIsNotAskedForAgain: results beside the project, killed, the trial's folder made anew, and the attempt finished there as
+// printed. Later the results are deleted for a fresh start: nothing is owed and nothing is asked.
+func TestParityAnAttemptFinishedInAFolderMadeAnewIsNotAskedForAgain(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		out := filepath.Clean(dir) + "-results"
+		put(t, dir+"trial.toml", strings.NewReplacer(`"own"`, `"`+out+`"`, dir+"ws", notes(dir)+"ws").Replace(readFile(dir+"trial.toml")))
+		killedAtTheSecond(t, first, dir, runTrial...)
+		gone(t, dir+"worker.pid")
+		copyTree(t, dir, notes(dir)+"anew")
+		gone(t, dir)
+		moved(t, notes(dir)+"anew", dir)
+		for range 3 {
+			for _, line := range regexp.MustCompile("`(touch [^`]+)`").FindAllStringSubmatch(says(runCLI(t, other, dir, runTrial...)), -1) {
+				typed(t, other, dir, line[1])
+			}
+		}
+		if r := runCLI(t, first, dir, "status", "trial.toml"); strings.Contains(says(r), "not confirmed") || strings.Contains(says(r), "nother folder than this one") {
+			t.Fatal(says(r))
+		}
+		paid := starts(dir)
+		gone(t, out)
+		if r := runCLI(t, other, dir, runTrial...); r.code == 2 || starts(dir) != paid+2 || strings.Contains(says(r), "a second time") {
+			t.Fatal(r.code, starts(dir), paid, says(r))
+		}
+	})
+}
+
+// TestParityARecordOfTheFutureTellsNothing: the clock was set back after ajx was killed. The folder is not taken for another one, and nothing is paid in silence.
+func TestParityARecordOfTheFutureTellsNothing(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		killedAtTheSecond(t, first, dir, runTrial...)
+		store := filepath.Dir(typedStore(t, other, dir))
+		for _, file := range []string{"/owner.json", "/reports/place.json"} {
+			record, later := util.ReadMap(store+file), time.Now().Add(time.Hour)
+			delete(record, "born")
+			delete(util.Map(record["trial"]), "born")
+			if err := errors.Join(util.WriteJSON(store+file, record), os.Chtimes(store+file, later, later)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gone(t, dir+"own")
+		if r := runCLI(t, other, dir, runTrial...); r.code != 2 || starts(dir) != 2 {
+			t.Fatal(r.code, starts(dir), says(r))
+		}
+	})
+}

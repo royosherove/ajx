@@ -1077,6 +1077,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	spec.NoteOwner(out, M{"changed": changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))})
+	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some
 		reports.Starts(run.RunID, len(run.stages()) > 0)

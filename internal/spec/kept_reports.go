@@ -176,6 +176,21 @@ func DropCopy(copied string) {
 	}
 }
 
+// Settle drops the copy of an attempt that the folder itself has, from a store that no run takes up any more, and with the last one what was kept of the project for it.
+func Settle(copied string) {
+	DropCopy(copied)
+	store := StoreOf(copied)
+	if lexistsThere(store+"/reports") || lexistsThere(store+"/apart") {
+		return
+	}
+	for _, name := range allsIn(store) {
+		if !lexistsThere(store + "/" + name + "/held") {
+			dropKept(store + "/" + name)
+		}
+	}
+	dropEmptyKept(store)
+}
+
 // StoreOf is the folder of the store that path lies in.
 func StoreOf(path string) string {
 	rest, _ := strings.CutPrefix(path, KeptHome()+"/")
@@ -315,7 +330,7 @@ func lastTimeIn(path string) string {
 // outOwn: what ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as
 // `ajx doctor` does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read.
 func (r *Reports) outOwn() {
-	if r.away() || !r.begun && !r.kept.holdsAttempts() {
+	if !r.begun && !r.kept.holdsAttempts() {
 		return
 	}
 	var older []string
@@ -490,7 +505,7 @@ func (r *Reports) know(id string) {
 // own does that. The caller holds the lock.
 func (r *Reports) own(id string) {
 	from, to := r.kept.at(id), r.kept.Reports()+reportsAt(id)
-	if !r.known[id] || Resolve(from) != from || r.away() {
+	if !r.known[id] || Resolve(from) != from {
 		return
 	}
 	if KeptHome() != "" && isDir(to) {
@@ -569,10 +584,10 @@ func (r *Reports) cleaned() bool {
 	return err != nil || was == nil || !os.SameFile(is, was)
 }
 
-// away: the trial's folder has another name since the run began. What stands at its path is another one: nothing of this trial comes back into that, and nothing there is
-// kept as its own. One that was removed has no name, so what is there was made anew for it.
+// away: the trial's folder has another name since the run began, and the folder of another trial stands at its path: no earlier attempt comes back into that. One that was
+// removed has no name, so what is there was made anew for it; a disk that tells no birth, as an overlay, does not show that.
 func (r *Reports) away() bool {
-	if r.trial == nil {
+	if r.trial == nil || util.MapOr(r.kept.owner)["born"] == nil || len(util.GlobIn(r.trial.Name(), "*.toml")) == 0 {
 		return false
 	}
 	was, err := r.trial.Stat()
@@ -585,9 +600,6 @@ func (r *Reports) away() bool {
 
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
-	if r.away() {
-		return false
-	}
 	for _, name := range names {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)
@@ -697,10 +709,10 @@ func (r *Reports) Begin() {
 	}
 }
 
-// keeps: there is a place for copies, and out is no copy itself and where it was.
+// keeps: there is a place for copies, and out is no copy itself.
 func (r *Reports) keeps() bool {
 	home := KeptHome()
-	return home != "" && !strings.HasPrefix(r.kept.out, home+"/") && !r.away()
+	return home != "" && !strings.HasPrefix(r.kept.out, home+"/")
 }
 
 // filled are the folders in runs/ that hold something now.

@@ -670,6 +670,15 @@ func holds(out, copied string) (token string, whole, own bool) {
 	return token, token != "" && token == spec.TokenOf(copied) && !spec.ReportsMiss(copied, dir), !MadeElsewhere(dir, util.ReadMap(filepath.Join(dir, "state.json")))
 }
 
+// settles drops the copies of attempts that this folder holds and looked after from the stores that nobody can tell to be its own: it was made anew, and went on with them.
+func settles(out string) {
+	for copied := range spec.Elsewhere(out) {
+		if _, whole, own := holds(out, copied); whole && own && filepath.Base(filepath.Dir(filepath.Dir(copied))) == "reports" && !lexists(filepath.Join(spec.AttemptAt(out, filepath.Base(copied)), projectFile)) {
+			spec.Settle(copied)
+		}
+	}
+}
+
 // AttemptsOf are the attempts in out.
 func AttemptsOf(out string) (ids []string) {
 	for _, path := range util.GlobIn(out, "runs/*/") {
