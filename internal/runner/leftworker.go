@@ -76,19 +76,22 @@ func (l LeftWorker) startedBy(trial string) (own, proven bool) {
 			return true, true
 		}
 	}
-	folder := filepath.Dir(trial)
+	folder, then := filepath.Dir(trial), util.Map(l.TrialFolder)
 	dev, ino := util.FileID(folder)
-	if len(l.TrialFolder) > 0 && (dev != l.TrialFolder["dev"] || ino != l.TrialFolder["ino"]) {
-		return false, true
-	} else if len(l.TrialFolder) == 0 || bornAt(folder).IsZero() { // of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
+	if len(then) > 0 && (dev != then["dev"] || ino != then["ino"]) {
+		return onRecord && util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here", true // a person says so: see placeProblem
+	} else if len(then) == 0 || bornAt(folder).IsZero() { // of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
 		return onRecord, onRecord
 	}
-	return spec.SameFolder(l.TrialFolder, folder, l.Path), true
+	return spec.SameFolder(then, folder, l.Path), true
 }
 
-// madeHere: the launch record lies in the very folder of its attempt, not in a copy.
+// madeHere: the launch record lies in the very folder of its attempt, not in a copy, and not in ajx's own.
 func madeHere(record string) bool {
 	at := filepath.Dir(record)
+	if ajxsCopy(at) {
+		return false
+	}
 	state := util.ReadMap(filepath.Join(at, "state.json"))
 	if util.S(util.Get(state, "place", "ino")) == "" { // the call of a report, or an older ajx
 		return !util.CopiedRecord(record)
@@ -177,7 +180,7 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 // leftBefore are the records of workers that were started for this output folder before the folder of the trial got another name.
 func leftBefore(output, trial string) (paths []string) {
 	for _, path := range util.LeftFiles("", "") {
-		if rec, ok := readLeft(path); ok && rec.Trial != trial && filepath.Base(rec.Trial) == filepath.Base(trial) && len(rec.TrialFolder) > 0 &&
+		if rec, ok := readLeft(path); ok && rec.Trial != trial && filepath.Base(rec.Trial) == filepath.Base(trial) && util.Map(rec.TrialFolder) != nil &&
 			spec.Moved(rec.Trial, trial, rec.Output) == resolvePath(output) {
 			if own, _ := (LeftWorker{LeftRecord: rec, Path: path}).startedBy(trial); own {
 				paths = append(paths, path)
@@ -520,7 +523,8 @@ func endLeftComparison(output, named string, holds bool, log func(string)) {
 // EndLostComparison does that for a call whose record went with the reports. (The
 // others end under the lock of the report: a new call has the same record.)
 func EndLostComparison(sp M, log func(string)) {
-	left := LeftWorkers(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
+	name := util.S(sp["_output_name"])
+	left, _ := ownLeft(allLeftWorkers(util.S(util.Get(sp, "trial", "output_dir")), true, false, name), "", name)
 	endLeft(slices.DeleteFunc(left, func(l LeftWorker) bool {
 		return !l.comparison() || l.OnRecord != "" || l.State == util.WorkerNotCertain
 	}), log)

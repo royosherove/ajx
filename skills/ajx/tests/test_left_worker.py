@@ -85,7 +85,8 @@ class LeftRecordTest(unittest.TestCase):
                 ("a later one with the number of a deleted", number(later), later, later, False, (False, True)),
                 ("another disk", {**number(mine), "dev": "another"}, mine, mine, False, (False, True)),
                 ("a disk that does not tell", number(mine), mine, mine, True, (False, False)),
-                ("an older ajx", None, mine, mine, False, (False, False))):
+                ("an older ajx", None, mine, mine, False, (False, False)),
+                ("a damaged note", [1], mine, mine, False, (False, False))):
             with self.subTest(what), mock.patch.object(kept, "_born", (lambda path: 0) if silent else kept._born):
                 one = {"trial": f"{at}/trial.toml", "trial_folder": folder, "path": str(record), "on_record": ""}
                 self.assertEqual(left_worker._started_by(one, trial and f"{trial}/trial.toml"), answer)

@@ -282,7 +282,7 @@ func TestOnlyTheFolderThatStartedAWorkerEndsIt(t *testing.T) {
 	disk["dev"] = "another"
 	defer func() { bornAt = util.Born }()
 	for what, c := range map[string]struct {
-		folder      M
+		folder      any
 		at, trial   string
 		silent      bool // the disk does not tell when a folder was made
 		own, proven bool
@@ -296,6 +296,7 @@ func TestOnlyTheFolderThatStartedAWorkerEndsIt(t *testing.T) {
 		"another disk":                             {disk, mine, mine, false, false, true},
 		"a disk that does not tell":                {number(mine), mine, mine, true, false, false},
 		"an older ajx":                             {nil, mine, mine, false, false, false},
+		"a damaged note":                           {[]any{1}, mine, mine, false, false, false},
 	} {
 		bornAt = util.Born
 		if c.silent {

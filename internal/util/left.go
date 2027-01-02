@@ -34,7 +34,7 @@ type LeftRecord struct {
 	At        string         `json:"at"`
 	Container *LeftContainer `json:"container,omitempty"`
 	// TrialFolder is the folder of the trial file by its number on the disk (dev, ino): another folder can get its path.
-	TrialFolder M `json:"trial_folder,omitempty"`
+	TrialFolder any `json:"trial_folder,omitempty"` // a map; any, so that a damaged one does not hide the worker
 }
 
 // LeftContainer is where the agent itself runs, when the process that ajx
@@ -48,7 +48,7 @@ type LeftContainer struct {
 type HeldOutput struct {
 	Names         []string // those by which a start finds the folder
 	Output, Trial string
-	TrialFolder   M // LeftRecord.TrialFolder
+	TrialFolder   any // LeftRecord.TrialFolder
 }
 
 var heldOutputs sync.Map // folder -> HeldOutput

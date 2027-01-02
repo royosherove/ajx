@@ -100,15 +100,17 @@ def _started_by(one, trial):
             return True, True
     folder, was = os.path.dirname(trial), one.get("trial_folder") if isinstance(one.get("trial_folder"), dict) else {}
     if was and util.file_id(folder) != (was.get("dev"), was.get("ino")):
-        return False, True
+        return on_record and older.read(Path(one["on_record"]).with_name("state.json")).get("place") == "here", True   # a person says so: see Run.refuse_place
     if not was or not kept._born(folder):   # of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
         return on_record, on_record
     return kept.same_folder(was, folder, one["path"]), True
 
 
 def _made_here(record):
-    """The launch record lies in the very folder of its attempt, not in a copy."""
+    """The launch record lies in the very folder of its attempt, not in a copy, and not in ajx's own."""
     at = Path(record).parent
+    if runner._ajxs_copy(at):
+        return False
     state = older.read(at / "state.json")
     if not (isinstance(state.get("place"), dict) and state["place"].get("ino")):   # the call of a report, or an older ajx
         return not worker_owner.copied(record)
@@ -423,7 +425,7 @@ def end_comparison(out, named, log, holds=False):
 def end_lost_comparison(spec, log):
     """That for a call whose record went with the reports. (The others end under the lock of the report: a new call has the
     same record.)"""
-    _end([one for one in own_of(look(spec["trial"]["output_dir"], spec.get("_output_name")), spec["path"])[0]
+    _end([one for one in own_of(look(spec["trial"]["output_dir"], spec.get("_output_name"), every=True), spec["path"])[0]
           if _comparison(one) and not one["on_record"] and one["state"] != worker_owner.NOT_CERTAIN], log)
 
 

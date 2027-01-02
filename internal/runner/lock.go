@@ -116,7 +116,7 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 // outside of it (util.HoldOutput); done ends that.
 func NoteLaunches(output string, named ...string) (done func()) {
 	_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
-	at, folder := resolvePath(output), M(nil)
+	at, folder := resolvePath(output), any(nil)
 	if dev, ino := util.FileID(filepath.Dir(trial)); trial != "" && ino != "" {
 		folder = M{"dev": dev, "ino": ino}
 	}
