@@ -3652,8 +3652,7 @@ class Run(held_sign_in.Holder):
 
     def _container_back(self, launch):
         """The record of the container of a launch, the worker's or that of its journey call, went with the reports. The note of the launch
-        beside them has it too, as long as docker did not say that the container ended; without it the end of the docker client would
-        count as the end of the agent."""
+        beside them has it too, until an ajx has ended the docker client; without it that end would count as the end of the agent."""
         from . import left_worker   # it imports this module
         path = self.run_dir / "runner.container.json"
         if not hasattr(self.runner, "stop_worker") or os.path.lexists(path):

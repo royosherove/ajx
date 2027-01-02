@@ -20,7 +20,7 @@ from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
-from ajx import left_worker, runner, spec as specmod, worker_owner  # noqa: E402
+from ajx import base, left_worker, runner, spec as specmod, worker_owner  # noqa: E402
 from ajx.builtin.generic import DockerRunner  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -274,6 +274,14 @@ class DockerRunnerStopTest(StandInDockerCase):
         (self.docker / "docker").write_text(STAND_IN.replace('case "$1" in', '[ "$DOCKER_CONTEXT" = here ] || { echo "No such container" >&2; exit 1; }\ncase "$1" in', 1))
         self.make_run(["sleep", "60"]).go(["teardown", "release", "archive"])
         self.assertEqual(self.alive(), [])
+
+    def test_the_note_of_the_launch_names_the_docker_too(self):   # as the record does: a cleanup can have only the note
+        run = self.make_run(["true"])
+        ctx = run.ctx()
+        argv = run.runner.prepare_worker(ctx, run.runner.wrap(["true"], ctx, dict(os.environ)), dict(os.environ))
+        record = json.loads((run.run_dir / "runner.container.json").read_text())
+        self.assertEqual(record["env"], {"DOCKER_CONTEXT": "here"})
+        self.assertEqual(base._container_of(run.runner, argv, {}), record)
 
     def test_the_container_of_a_killed_run_is_ended_before_its_cleanup_is_refused(self):
         with mock.patch.object(DockerRunner, "stop_wait", 1):

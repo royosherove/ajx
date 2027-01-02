@@ -64,8 +64,7 @@ func (r *Run) stopRunnerWorker() string {
 }
 
 // containerBack: the record of the container of a launch, the worker's or that of its journey call, went with the reports. The note of
-// the launch beside them has it too, as long as docker did not say that the container ended; without it the end of the docker client
-// would count as the end of the agent.
+// the launch beside them has it too, until an ajx has ended the docker client; without it that end would count as the end of the agent.
 func (r *Run) containerBack(launch string) {
 	path := filepath.Join(r.RunDir, "runner.container.json")
 	if _, ok := r.Runner.(plugin.WorkerStopper); !ok || lexists(path) {
