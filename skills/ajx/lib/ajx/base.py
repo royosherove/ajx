@@ -60,7 +60,8 @@ def _container_of(runner, argv, env):
     if isinstance(started, dict) and started.get("container"):
         return {"id": started["container"], "env": {"DOCKER_HOST": runner.profile["docker_host"]}}
     if list(argv[:4]) == ["docker", "start", "-a", "-i"]:
-        return {"id": argv[4], "env": {key: env[key] for key in ("DOCKER_HOST", "DOCKER_CONTEXT") if env.get(key)}}
+        where = getattr(runner, "_where", None)   # as in its record, also when docker's own choice counted, which `docker context use` changes
+        return {"id": argv[4], "env": where if isinstance(where, dict) else {key: env[key] for key in ("DOCKER_HOST", "DOCKER_CONTEXT") if env.get(key)}}
     return None
 
 

@@ -353,6 +353,9 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	return []string{"docker", "start", "-a", "-i", id}, nil
 }
 
+// ContainerPlace is which docker has the container, as in its record.
+func (r *DockerRunner) ContainerPlace() map[string]string { return r.where }
+
 // StopWorker removes the container this run recorded, by its id, and proves
 // it is gone. nil: no container is recorded. Safe to call again.
 func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
