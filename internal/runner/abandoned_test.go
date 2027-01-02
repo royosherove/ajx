@@ -155,6 +155,7 @@ echo "$PROBLEM" >&2; exit 1
 		{`,"env":{"DOCKER_CONTEXT":"here"}`, "tcp://other", "true", "", util.WorkerRuns, "still runs: end it with `docker --context here rm -f ID`"},
 		{`,"env":{"DOCKER_CONTEXT":"default"}`, "tcp://other", "true", "", util.WorkerRuns, "`env -u DOCKER_HOST docker --context default rm -f ID`"},
 		{`,"env":{"DOCKER_HOST":"unix:///a b"}`, "tcp://other", "true", "", util.WorkerRuns, "`docker --host 'unix:///a b' rm -f ID`"},
+		{`,"env":{"DOCKER_HOST":"tcp://bob:apw@far:1"}`, "tcp://other", "", silent + " at tcp://bob:apw@far:1", util.WorkerNotCertain, "`docker --host tcp://bob@far:1 rm -f ID`"}, // an older ajx recorded the password
 		{`,"env":{"DOCKER_CONTEXT":"here"}`, "tcp://other", "", gone, util.WorkerHasEnded, ""},
 		{`,"env":{"DOCKER_CONTEXT":"here"}`, "", "false", "", util.WorkerHasEnded, ""},
 		{"", "", "", gone, util.WorkerNotCertain, "which docker made it is not on record"}, // an older ajx
@@ -174,7 +175,7 @@ echo "$PROBLEM" >&2; exit 1
 		}
 		id, want := fmt.Sprintf("%064x", int64(1)<<60+int64(i)), c.host
 		if at := strings.LastIndex(c.env, `":"`); at > 0 {
-			want = strings.TrimSuffix(c.env[at+3:], `"}`)
+			want = strings.Replace(strings.TrimSuffix(c.env[at+3:], `"}`), ":apw@", "@", 1)
 		}
 		if err := os.WriteFile(filepath.Join(run, "runner.container.json"), []byte(`{"id":"`+id+`"`+c.env+`}`), 0o600); err != nil {
 			t.Fatal(err)
@@ -188,7 +189,7 @@ echo "$PROBLEM" >&2; exit 1
 		}
 		var said []string
 		ended, failed := EndLeftWorkers(filepath.Dir(filepath.Dir(run)), "", true, func(line string) { said = append(said, line) })
-		if ended != 0 || (failed == 0) != (c.words == "") || len(said) != failed {
+		if ended != 0 || (failed == 0) != (c.words == "") || len(said) != failed || strings.Contains(words+strings.Join(said, ""), "apw") {
 			t.Errorf("%+v: --end-left-worker %d %d %v", c, ended, failed, said)
 		}
 		mark["status"], state["stages"].(M)["narrate"] = "done", M{"status": "running", "at": "2026-01-02T11:00:00.000Z"} // of its journey

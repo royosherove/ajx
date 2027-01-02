@@ -25,7 +25,9 @@ note() { echo "$1" 2>/dev/null >>"$ajx_dir/held" || echo "$1" 2>/dev/null >>"$aj
 
 # The command is word $ajx_n; docker's own options are the words before $ajx_g.
 ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to= ajx_way=
-[ "$DOCKER_HOST $DOCKER_CONTEXT ${DOCKER_CONFIG:-$HOME/.docker}" = "$ajx_usual" ] || ajx_way=1 # the command itself says which docker
+ajx_host=$DOCKER_HOST # ajx_usual has no password
+case $ajx_host in *://*:*@*) ajx_user=${ajx_host#*://}; ajx_host=${ajx_host%%://*}://${ajx_user%%:*}@${ajx_host##*@} ;; esac
+[ "$ajx_host $DOCKER_CONTEXT ${DOCKER_CONFIG:-$HOME/.docker}" = "$ajx_usual" ] || ajx_way=1 # the command itself says which docker
 [ "$ajx_me" != docker-compose ] || ajx_group=compose
 for ajx_a; do
   ajx_i=$((ajx_i + 1))

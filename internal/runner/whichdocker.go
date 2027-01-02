@@ -53,7 +53,7 @@ func (r *Run) whereDocker(docker string, env []string, id string) string {
 	name, address := "default", "address unknown"
 	if lines, _ := util.AskDocker(dockerWaits, docker, env, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}"); len(lines) == 1 {
 		name, address, _ = strings.Cut(lines[0], "\t")
-		address = pathOfHost.ReplaceAllString(address, "$1/...")
+		address = pathOfHost.ReplaceAllString(util.WithoutPassword(address), "$1/...")
 	}
 	return fmt.Sprintf("%s (%s, server %.8s)", name, address, id)
 }
@@ -69,7 +69,7 @@ func dockerUsual(env []string) string {
 		name, value, _ := strings.Cut(each, "=")
 		of[name] = value
 	}
-	return of["DOCKER_HOST"] + " " + of["DOCKER_CONTEXT"] + " " + util.OrStr(of["DOCKER_CONFIG"], of["HOME"]+"/.docker")
+	return util.WithoutPassword(of["DOCKER_HOST"]) + " " + of["DOCKER_CONTEXT"] + " " + util.OrStr(of["DOCKER_CONFIG"], of["HOME"]+"/.docker")
 }
 
 // rightDocker is the file that says yes to this docker, for each attempt of the trial that began before it.

@@ -272,7 +272,7 @@ def _docker(record, *args, wait=10):
                               capture_output=True, text=True, errors="replace", timeout=wait, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as exc:
         return "", type(exc).__name__
-    return done.stdout.strip(), done.stderr.strip()[-300:] or "no answer" if done.returncode else ""
+    return done.stdout.strip(), util.without_password(done.stderr.strip())[-300:] or "no answer" if done.returncode else ""
 
 
 _SAID = {}   # container, or a docker that gave no answer -> (until when that counts, what it said, the problem)

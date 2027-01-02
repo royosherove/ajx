@@ -435,7 +435,7 @@ def _where(run, ident):
     """Names it for the person: context (address, server)."""
     lines = _asks(run, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}")
     name, _, address = lines[0].partition("\t") if len(lines) == 1 else ("default", "", "address unknown")
-    address = re.sub(r"(?s)^(\w+://[^/?#]+)[/?#].+", r"\1/...", address)   # what follows the host can be a secret. A socket has no host
+    address = re.sub(r"(?s)^(\w+://[^/?#]+)[/?#].+", r"\1/...", util.without_password(address))   # what follows the host can be a secret. A socket has no host
     return f"{name} ({address}, server {ident[:8]})"
 
 
@@ -446,7 +446,7 @@ def _moved(run, ident):
 def _usual(run):
     """What leads a command to its docker, as the script writes it."""
     env = _here(run, run.docker_ctx)[1]
-    return f"{env.get('DOCKER_HOST', '')} {env.get('DOCKER_CONTEXT', '')} {env.get('DOCKER_CONFIG') or env.get('HOME', '') + '/.docker'}"
+    return f"{util.without_password(env.get('DOCKER_HOST', ''))} {env.get('DOCKER_CONTEXT', '')} {env.get('DOCKER_CONFIG') or env.get('HOME', '') + '/.docker'}"
 
 
 def _right(run, ident):

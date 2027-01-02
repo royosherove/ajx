@@ -2,6 +2,7 @@ package util
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"testing"
 )
@@ -51,5 +52,31 @@ func TestShellJoinRoundTripsArgumentsWithoutExpansion(t *testing.T) {
 	}
 	if !bytes.Equal(got, want.Bytes()) {
 		t.Fatalf("shell changed arguments:\n got %q\nwant %q", got, want.Bytes())
+	}
+}
+
+// The password of an address of docker, and nothing else of it. The script before docker says the same, or it would take its own docker for another one.
+func TestAnAddressOfDockerWithoutItsPassword(t *testing.T) {
+	script, err := os.ReadFile("../../skills/ajx/assets/docker-guard.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := bytes.Index(script, []byte("ajx_host=$DOCKER_HOST"))
+	to := from + bytes.Index(script[from:], []byte("\n[ \"$ajx_host"))
+	for address, want := range map[string]string{
+		"tcp://bob:a:p%40w@far:2376": "tcp://bob@far:2376", "ssh://bob:apw@far": "ssh://bob@far", "tcp://:apw@far:1": "tcp://@far:1",
+		"tcp://bob:a@b@far:1": "tcp://bob@far:1", "ssh://bob@far:22": "ssh://bob@far:22", "tcp://far:2376": "tcp://far:2376", "tcp://[::1]:1": "tcp://[::1]:1", "unix:///run/a b.sock": "unix:///run/a b.sock", "": "",
+	} {
+		if got := WithoutPassword(address); got != want {
+			t.Errorf("%s: %s", address, got)
+		}
+		sh := exec.Command("/bin/sh", "-c", string(script[from:to])+"\nprintf %s \"$ajx_host\"")
+		sh.Env = []string{"DOCKER_HOST=" + address}
+		if got, err := sh.Output(); err != nil || string(got) != want {
+			t.Errorf("the script, %s: %s %v", address, got, err)
+		}
+	}
+	if got := WithoutPassword("Cannot connect to the Docker daemon at tcp://bob:apw@far:1. Is it a@b?"); got != "Cannot connect to the Docker daemon at tcp://bob@far:1. Is it a@b?" {
+		t.Error(got)
 	}
 }
