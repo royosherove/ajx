@@ -165,9 +165,14 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
     def test_status_says_no_runs_yet_only_for_a_trial_or_an_output_folder(self):
         unrelated = self.root / "unrelated"
         unrelated.mkdir()
-        self.assertEqual(self._status_lines(str(unrelated)), [])
-        (unrelated / "matrix.json").write_text("{}")   # not a plan: the Go CLI refuses this folder
-        self.assertEqual(self._status_lines(str(unrelated)), [])
+        refused = (2, "", f"trial file error: not a trial or matrix output directory: {unrelated}; "
+                          "pass the trial.toml for a trial that has not started\n")
+        self.assertEqual(self._run_cli("status", str(unrelated)), refused)
+        (unrelated / "matrix.json").write_text("{}")   # not a plan
+        self.assertEqual(self._run_cli("status", str(unrelated)), refused)
+        (unrelated / ".lock").write_text("no record")
+        self.assertIn(".lock", self._status_lines(str(unrelated))[0])
+        (unrelated / ".lock").unlink()
         (unrelated / "matrix-plan.json").write_text("{}")
         self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
 
