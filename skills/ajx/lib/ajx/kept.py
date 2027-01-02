@@ -232,6 +232,10 @@ class Store:
         from .kept_reports import OUT_FILES   # it imports this module
         return f"{self.out}/{name}" if name in OUT_FILES else f"{self.runs()}/{name}"
 
+    def holds_attempts(self):
+        """What lies beside them in the store says something about these only. Who deletes them as ajx says can leave it there."""
+        return bool(glob.glob(f"{glob.escape(self.dir)}/reports/runs/*"))
+
     def looks(self):
         """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
         from .kept_reports import token_of   # it imports this module

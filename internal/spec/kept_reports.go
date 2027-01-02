@@ -308,6 +308,9 @@ func lastTimeIn(path string) string {
 // outOwn: what ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as
 // `ajx doctor` does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read.
 func (r *Reports) outOwn() {
+	if !r.begun && !r.kept.holdsAttempts() {
+		return
+	}
 	var older []string
 	aside := r.kept.out + "/replaced/" + randomName()
 	for _, name := range outFiles[1:] {
@@ -325,6 +328,9 @@ func (r *Reports) outOwn() {
 		r.say(fmt.Sprintf("NOTE other files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
 	}
 }
+
+// holdsAttempts: what lies beside them in the store says something about these only. Who deletes them as ajx says can leave it there.
+func (k *Kept) holdsAttempts() bool { return len(util.GlobIn(k.Reports(), "runs/*")) > 0 }
 
 // otherThan: what stands there beside the attempts is older than what ajx wrote last, or was made for another folder. The prompt has no time, and no
 // other ajx writes it.

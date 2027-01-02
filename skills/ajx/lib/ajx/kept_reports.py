@@ -405,7 +405,7 @@ class Reports:
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
         does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read."""
         others, aside = [], f"{self.kept.out}/replaced/{secrets.token_hex(4)}"
-        for file in OUT_FILES[1:]:
+        for file in OUT_FILES[1:] if self.begun or self.kept.holds_attempts() else ():
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
