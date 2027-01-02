@@ -695,7 +695,9 @@ func LeftElsewhere(out, named string, ended bool) string {
 		if trial := util.S(part["trial"]); trial == "" || spec.Resolve(trial) == mine {
 			left = append(left, words)
 		} else if !ended {
-			words, _, _ = strings.Cut(words, " End it with: ")
+			if before, _, cut := strings.Cut(words, " End it with: "); cut {
+				words = before + " It can be the worker of another folder, so look whose it is before you end it."
+			}
 			left = append(left, words)
 		}
 	}
