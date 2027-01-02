@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import abandoned, envcheck, left_worker, leftover, runner, worker_owner  # noqa: E402
+from ajx import abandoned, envcheck, left_worker, leftover, runner, util, worker_owner  # noqa: E402
 from ajx.util import now, write_json  # noqa: E402
 
 
@@ -102,6 +102,7 @@ class AbandonedTest(unittest.TestCase):
                 (here, "tcp://other", "true", "", runs, "still runs: end it with `docker --context here rm -f ID`"),
                 ({"DOCKER_CONTEXT": "default"}, "tcp://other", "true", "", runs, "`env -u DOCKER_HOST docker --context default rm -f ID`"),
                 ({"DOCKER_HOST": "unix:///a b"}, "tcp://other", "true", "", runs, "`docker --host 'unix:///a b' rm -f ID`"),
+                ({"DOCKER_HOST": "tcp://bob:apw@far:1"}, "tcp://other", "", f"{silent} at tcp://bob:apw@far:1", unsure, "`docker --host tcp://bob@far:1 rm -f ID`"),   # an older ajx recorded the password
                 (here, "tcp://other", "", gone, ended, ""),
                 (here, "", "false", "", ended, ""),
                 (None, "", "", gone, unsure, "which docker made it is not on record"),   # an older ajx
@@ -122,7 +123,7 @@ echo "$PROBLEM" >&2; exit 1
                          "worker_cleanup": {"status": "stopped", "confirmed": True}}   # as an older ajx left it
                 write_json(run / "state.json", state)
                 write_json(run / "execute.process.json", {"version": 1, "pid": 99999999, "token": "a" * 64, "socket": "/x/control.sock", "stopped": True})
-                cid, want = f"{(1 << 60) + i:064x}", host if not isinstance(env, dict) else next(iter(env.values()))
+                cid, want = f"{(1 << 60) + i:064x}", host if not isinstance(env, dict) else next(iter(env.values())).replace(":apw@", "@")
                 (run / "runner.container.json").write_text("{" if env == "broken" else json.dumps({"id": cid, **({"env": env} if env else {})}))
                 with mock.patch.dict(os.environ, {"PATH": f"{temp}{os.pathsep}{os.environ['PATH']}", "DOCKER_HOST": host, "WANT": want, "SAID": says, "PROBLEM": problem}):
                     self.assertEqual(abandoned.look(run, state)["worker"], worker)
@@ -131,10 +132,20 @@ echo "$PROBLEM" >&2; exit 1
                     lines = []
                     self.assertEqual(left_worker.end(run.parent.parent, None, lines.append), (0, int(bool(words))))
                     self.assertEqual(len(lines), int(bool(words)))
+                    self.assertNotIn("apw", said + "".join(lines))
                     mark["status"], state["stages"]["narrate"] = "done", {"status": "running", "at": "2026-01-02T11:00:00.000Z"}   # of its journey
                     write_json(run / "state.json", state)
                     found = abandoned.look(run, state)
                     self.assertEqual((found["worker"], found["call"]), (ended, bool(words)))
+
+    def test_an_address_of_docker_without_its_password(self):   # the same in internal/util/shell_test.go
+        for address, want in (("tcp://bob:a:p%40w@far:2376", "tcp://bob@far:2376"), ("ssh://bob:apw@far", "ssh://bob@far"), ("tcp://:apw@far:1", "tcp://@far:1"),
+                              ("tcp://bob:a@b@far:1", "tcp://bob@far:1"), ("ssh://bob@far:22", "ssh://bob@far:22"), ("tcp://far:2376", "tcp://far:2376"), ("unix:///run/a b.sock", "unix:///run/a b.sock"), ("", ""),
+                              ("bob:apw@far:1", "bob@far:1"), ("far:2376", "far:2376"), ("bob@far:1", "bob@far:1"), ("/run/a:b@sock", "/run/a:b@sock"),
+                              ("tcp://bob@example.com:apw@far:1", "tcp://bob@example.com@far:1"), ("unix:///run/a:b@sock", "unix:///run/a:b@sock"), ("tcp://far:1/path@x", "tcp://far:1/path@x"),
+                              ("at tcp://bob:apw@far:1. Is it a@b?", "at tcp://bob@far:1. Is it a@b?")):
+            self.assertEqual(util.without_password(address), want)
+        self.assertEqual(util.docker_place({"DOCKER_HOST": "ssh://bob:apw@far"}), ({"DOCKER_HOST": "ssh://bob@far"}, "docker --host ssh://bob@far"))
 
     def test_end_left_worker_names_each_container(self):  # the same in internal/runner/abandoned_test.go
         began = {"started_at": "2026-01-02T10:00:00.000Z", "pid": 99999999, "process_record": "x"}

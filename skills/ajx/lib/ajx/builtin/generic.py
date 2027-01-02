@@ -28,7 +28,7 @@ from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
+from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, without_password, write_json
 from ..wrapper_prefix import POSIX, Prefix, code_reader, text_in_line
 
 
@@ -494,7 +494,7 @@ class DockerRunner(Runner):
         if ctx.get("pulled"):   # the image is here, and nothing is started
             ctx["pulled"]()
         # which docker: the trial can name another one by the time the container is ended
-        where = {k: env[k] for k in _DOCKER_PLACE if env.get(k)}
+        where = {k: without_password(env[k]) for k in _DOCKER_PLACE if env.get(k)}
         if not where:   # then docker's own choice counts, and `docker context use` changes it
             code, name, _ = _docker(env, 5, "context", "show")
             where = {"DOCKER_CONTEXT": name.strip()} if code == 0 and len(name.split()) == 1 else {}
@@ -535,7 +535,7 @@ class DockerRunner(Runner):
                     f"docker is not on the PATH that this trial gives the worker ({env.get('PATH', '')})"), ""
         probe = ask("docker", "ps", "-q")
         if not probe["ok"]:
-            said = " ".join(probe["output"].split())
+            said = " ".join(without_password(probe["output"]).split())
             return f"Docker does not answer ({probe_failure(probe)}): " + (said if len(said) <= 300 else said[:297] + "..."), ""
         image = str(self.conf.get("image") or "")
         if not ask("docker", "image", "inspect", image)["ok"]:
@@ -751,7 +751,7 @@ def _docker(env, limit, *args):
         return None, "", f"docker {args[0]} did not finish in {limit} seconds"
     except OSError as exc:
         return None, "", f"{type(exc).__name__}: {exc}"[-600:]
-    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
+    return proc.returncode, proc.stdout.strip(), without_password(proc.stderr.strip())[-600:]
 
 
 def _pull(env, limit, image):
