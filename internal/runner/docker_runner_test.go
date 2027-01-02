@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -283,7 +284,7 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 				folder := filepath.Join(util.LeftDir, fmt.Sprintf(".ajx-left-%d", os.Geteuid()))
 				if strings.Contains(name, "journey") { // the worker itself is on record as ended
 					state := util.ReadMap(filepath.Join(r.RunDir, "state.json"))
-					state["worker_cleanup"] = M{"status": "stopped", "confirmed": true}
+					state["worker_cleanup"] = M{"status": util.WorkerUnproven, "confirmed": runtime.GOOS == "linux"} // see workerEnded
 					note["token"] = strings.Repeat("b", 64)
 					if err := errors.Join(util.WriteJSON(filepath.Join(r.RunDir, "state.json"), state), util.WriteJSON(filepath.Join(r.RunDir, "narrate.process.json"), note)); err != nil {
 						t.Fatal(err)
