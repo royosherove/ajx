@@ -34,7 +34,7 @@ type sequenceMsg []Cmd
 // none it returns nil, if there is exactly one it returns that command
 // directly, else it returns the non-nil commands as type T.
 func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
-	var validCmds []Cmd
+	validCmds := make([]Cmd, 0, len(cmds))
 	for _, c := range cmds {
 		if c == nil {
 			continue
@@ -53,7 +53,8 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 	}
 }
 
-// Every is a command that ticks in sync with the system clock. So, if you
+// Every returns a command that ticks in sync with the system clock.
+// Each invocation waits until the next duration boundary. So, if you
 // wanted to tick with the system clock every second, minute or hour you
 // could use this. It's also handy for having different things tick in sync.
 //
@@ -100,22 +101,33 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 //
 // Every is analogous to Tick in the Elm Architecture.
 func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
-	n := time.Now()
-	d := n.Truncate(duration).Add(duration).Sub(n)
-	t := time.NewTimer(d)
 	return func() Msg {
-		ts := <-t.C
-		t.Stop()
-		for len(t.C) > 0 {
-			<-t.C
-		}
-		return fn(ts)
+		return fn(<-time.After(untilNextTick(time.Now(), duration)))
 	}
 }
 
-// Tick produces a command at an interval independent of the system clock at
-// the given duration. That is, the timer begins precisely when invoked,
-// and runs for its entire duration.
+// untilNextTick returns how long it is from now until the clock in now's time
+// zone next reaches a multiple of d. Truncate counts from the zero time in UTC,
+// so the zone's offset is added first; otherwise hourly ticks would land on
+// the half hour in zones such as UTC+05:30.
+func untilNextTick(now time.Time, d time.Duration) time.Duration {
+	_, offset := now.Zone()
+	wall := now.Add(time.Duration(offset) * time.Second)
+	wait := wall.Truncate(d).Add(d).Sub(wall)
+
+	// When the clocks change before the tick, a longer interval would end that
+	// much too early or too late. A shorter one still ends on a multiple of d,
+	// and a time the clock skips comes as soon as it has changed.
+	_, next := now.Add(wait).Zone()
+	change := time.Duration(next-offset) * time.Second
+	if _, zone := now.Add(wait - change).Zone(); d > change.Abs() && zone == next {
+		wait -= change
+	}
+	return wait
+}
+
+// Tick returns a command that ticks independently of the system clock.
+// Each invocation starts a new timer that runs for the full duration.
 //
 // To produce the command, pass a duration and a function which returns
 // a message containing the time at which the tick occurred.
@@ -152,14 +164,8 @@ func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
 //	    return m, nil
 //	}
 func Tick(d time.Duration, fn func(time.Time) Msg) Cmd {
-	t := time.NewTimer(d)
 	return func() Msg {
-		ts := <-t.C
-		t.Stop()
-		for len(t.C) > 0 {
-			<-t.C
-		}
-		return fn(ts)
+		return fn(<-time.After(d))
 	}
 }
 

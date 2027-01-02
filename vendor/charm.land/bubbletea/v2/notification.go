@@ -295,21 +295,22 @@ const notifyMaxPayload = 2048
 // variables set by known terminals. OSC 777 is preferred over OSC 9 where both
 // work because it carries a title.
 func notifyProtocolFromEnv(env uv.Environ) notifyProtocol {
-	termName := env.Getenv("TERM")
-	termProg := env.Getenv("TERM_PROGRAM")
+	termName := strings.ToLower(env.Getenv("TERM"))
+	termProg := strings.ToLower(env.Getenv("TERM_PROGRAM"))
+	lcTerm := strings.ToLower(env.Getenv("LC_TERMINAL"))
 	has := func(key string) bool { return env.Getenv(key) != "" }
 
 	switch {
 	case has("KITTY_WINDOW_ID") || strings.Contains(termName, "kitty"):
 		return notifyOSC99
 	case termProg == "ghostty" || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
-		termProg == "WezTerm" || has("WEZTERM_EXECUTABLE"),
+		termProg == "wezterm" || has("WEZTERM_EXECUTABLE"),
 		strings.HasPrefix(termName, "foot"),
 		strings.HasPrefix(termName, "rxvt-unicode"),
 		has("VTE_VERSION"),
 		has("WT_SESSION"): // Windows Terminal 1.26+, with allowOSC777 on
 		return notifyOSC777
-	case termProg == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2":
+	case termProg == "iterm.app" || lcTerm == "iterm2":
 		return notifyOSC9
 	}
 	return notifyNone
@@ -351,7 +352,11 @@ func canQueryNotifications(env uv.Environ) bool {
 // or "" if there is nothing to send. id is used for OSC 99 when n has no ID,
 // and clicks enables click reports.
 func notificationSequence(proto notifyProtocol, n Notification, id string, clicks bool, env uv.Environ) string {
-	title, body := n.Title, n.Body
+	// Clean first: a title or body made only of control characters is
+	// empty once cleaned, and must not produce an empty notification or
+	// hide a real body behind an empty title.
+	title := cleanNotificationText(n.Title, proto != notifyOSC99)
+	body := cleanNotificationText(n.Body, proto != notifyOSC99)
 	if title == "" {
 		title, body = body, ""
 	}
@@ -362,13 +367,13 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 	var seq string
 	switch proto {
 	case notifyOSC9:
-		text := cleanNotificationText(title, true)
+		text := title
 		if body != "" {
-			text += ": " + cleanNotificationText(body, true)
+			text += ": " + body
 		}
 		seq = ansi.Notify(text)
 	case notifyOSC777:
-		seq = ansi.URxvtExt("notify", cleanNotificationText(title, true), cleanNotificationText(body, true))
+		seq = ansi.URxvtExt("notify", title, body)
 	case notifyOSC99:
 		if userID := cleanNotificationID(n.ID); userID != "" {
 			id = userID
@@ -403,14 +408,16 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 			meta = append(meta, "u=2")
 		case UrgencyNormal:
 		}
-		seq = ansi.DesktopNotification(encodeNotificationText(title), meta...)
+		parts := make([]string, len(rest)+1)
+		parts[0] = ansi.DesktopNotification(encodeNotificationText(title), meta...)
 		for i, p := range rest {
 			partMeta := []string{"i=" + id, "e=1", "p=" + p.kind}
 			if i < len(rest)-1 {
 				partMeta = append(partMeta, "d=0")
 			}
-			seq += ansi.DesktopNotification(p.data, partMeta...)
+			parts[i+1] = ansi.DesktopNotification(p.data, partMeta...)
 		}
+		seq = strings.Join(parts, "")
 	default:
 		return ""
 	}
@@ -512,6 +519,9 @@ func parseNotificationReply(seq string) Msg {
 		}
 		return notificationQueryReplyMsg{clicks: clicks}
 	case "":
+		if id == "" {
+			return nil
+		}
 		return NotificationClickedMsg{ID: id}
 	}
 	return nil
@@ -600,7 +610,8 @@ func (p *Program) notify(n Notification) {
 		p.startNotifyQuery(false)
 		return
 	}
-	if n.OnlyWhenUnfocused && p.focusKnown && p.focused {
+	// OSC 99 checks focus on delivery, when our last report may be stale.
+	if n.OnlyWhenUnfocused && p.notifyProto != notifyOSC99 && p.focusKnown && p.focused {
 		return
 	}
 	p.notifyCount++

@@ -58,15 +58,27 @@ type picture struct {
 	canvas *image.NRGBA
 	pic    image.Rectangle
 
-	// id is the Kitty image ID, or zero when the image isn't uploaded, and fg
-	// the foreground of its placeholders.
-	id int
-	fg ansi.IndexedColor
+	// parts are the Kitty images the canvas is uploaded as, row by row, see
+	// [kittyMaxCells]. Most pictures have one.
+	parts []kittyPart
 
 	// seqs are the Sixel and iTerm2 sequences of the images showing the
 	// picture, so images showing the same part over the same backgrounds
 	// share one.
 	seqs map[seqKey]string
+}
+
+// kittyMaxCells is the most columns and rows a Kitty image can have. There are
+// only this many diacritics to number them in its Unicode placeholders, so
+// bigger pictures are uploaded in parts.
+const kittyMaxCells = 297
+
+// kittyPart is a part of a picture uploaded as a Kitty image.
+type kittyPart struct {
+	// id is the Kitty image ID, or zero when the part isn't uploaded, and fg
+	// the foreground of its placeholders.
+	id int
+	fg ansi.IndexedColor
 }
 
 // seqKey tells apart the Sixel and iTerm2 sequences of a picture: the pixels
@@ -107,10 +119,13 @@ type screenImage struct {
 	under []color.Color
 
 	// For Sixel and iTerm2: seq is the key of the sequence the image was last
-	// drawn with, and drawnAt are the cells it was drawn at, if drawn.
-	seq     seqKey
-	drawn   bool
-	drawnAt uv.Rectangle
+	// drawn with. The screen cells can stay the same as a picture scrolls
+	// behind a clip, so remember both the cells and the offset into the box.
+	seq      seqKey
+	drawn    bool
+	drawnAt  uv.Rectangle
+	drawnOff image.Point
+	layer    int // position in the last frame, back to front
 }
 
 // imageCell marks a cell covered by an image that's drawn over the text,
@@ -270,34 +285,70 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 		case ImageProtocolHalfBlocks:
 			s.drawHalfBlocks(e)
 		case ImageProtocolKitty:
-			if e.id == 0 {
-				e.id, e.fg = s.nextKittyID()
-				_, _ = s.scr.WriteString(kittyUpload(e.canvasFor(e.cellW, e.cellH), e.id, e.cols, e.rows, s.kittyWrap))
-			}
-			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
-				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
-					row, col := y-e.vis.Min.Y+e.off.Y, x-e.vis.Min.X+e.off.X
-					s.cellbuf.SetCell(x, y, &uv.Cell{
-						Content: string([]rune{
-							kitty.Placeholder,
-							kitty.Diacritic(row), kitty.Diacritic(col), kitty.Diacritic(e.id >> 24),
-						}),
-						Width: 1,
-						Style: uv.Style{Fg: e.fg, Bg: s.cellBg(x, y)},
-					})
-				}
-			}
+			s.drawKitty(e)
 		default:
 			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 					c := imageCell
 					c.Style.Bg = s.cellBg(x, y)
+					c.Link = s.cellLink(x, y)
 					s.cellbuf.SetCell(x, y, &c)
 				}
 			}
 		}
 	}
 	return deletes
+}
+
+// drawKitty writes the Unicode placeholders of the visible cells of a Kitty
+// image, uploading the parts of the picture they show first.
+func (s *cursedRenderer) drawKitty(e *screenImage) {
+	const size = kittyMaxCells
+	partCols := ceilDiv(e.cols, size)
+	if e.parts == nil {
+		e.parts = make([]kittyPart, partCols*ceilDiv(e.rows, size))
+	}
+	origin := e.vis.Min.Sub(e.off) // the first cell of the box, on the screen
+	rel := e.vis.Sub(origin)       // the visible cells, relative to the box
+	for py := rel.Min.Y / size; py*size < rel.Max.Y; py++ {
+		for px := rel.Min.X / size; px*size < rel.Max.X; px++ {
+			cells := image.Rect(px*size, py*size, min((px+1)*size, e.cols), min((py+1)*size, e.rows))
+			part := &e.parts[py*partCols+px]
+			if part.id == 0 {
+				part.id, part.fg = s.nextKittyID()
+				canvas := e.canvasFor(e.cellW, e.cellH).SubImage(image.Rect(
+					cells.Min.X*e.cellW, cells.Min.Y*e.cellH, cells.Max.X*e.cellW, cells.Max.Y*e.cellH))
+				_, _ = s.scr.WriteString(kittyUpload(canvas, part.id, cells.Dx(), cells.Dy(), s.kittyWrap))
+			}
+			shown := cells.Intersect(rel)
+			for row := shown.Min.Y; row < shown.Max.Y; row++ {
+				for col := shown.Min.X; col < shown.Max.X; col++ {
+					x, y := origin.X+col, origin.Y+row
+					s.cellbuf.SetCell(x, y, &uv.Cell{
+						Content: string([]rune{
+							kitty.Placeholder,
+							kitty.Diacritic(row - cells.Min.Y), kitty.Diacritic(col - cells.Min.X), kitty.Diacritic(part.id >> 24),
+						}),
+						Width: 1,
+						Style: uv.Style{Fg: part.fg, Bg: s.cellBg(x, y)},
+						Link:  s.cellLink(x, y),
+					})
+				}
+			}
+		}
+	}
+}
+
+// deleteKitty returns the sequence deleting the Kitty images of a picture.
+func (s *cursedRenderer) deleteKitty(p *picture) string {
+	var dels strings.Builder
+	for _, part := range p.parts {
+		if part.id != 0 {
+			dels.WriteString(s.kittyWrap(kittyDelete(part.id)))
+		}
+	}
+	p.parts = nil
+	return dels.String()
 }
 
 // bgAt returns the background of the text under the cell x, y of the image.
@@ -317,22 +368,37 @@ func (s *cursedRenderer) cellBg(x, y int) color.Color {
 	return nil
 }
 
+// cellLink returns the hyperlink of a cell of the screen buffer. Images keep
+// it, so a link under an image still works where the terminal allows.
+func (s *cursedRenderer) cellLink(x, y int) uv.Link {
+	if c := s.cellbuf.CellAt(x, y); c != nil {
+		return c.Link
+	}
+	return uv.Link{}
+}
+
 // eraseImage erases the cells of an image on screen to the background of the
 // text under it. The text renderer leaves the pen reset, and so does this.
 func (s *cursedRenderer) eraseImage(e *screenImage) {
 	r := e.vis
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		for x := r.Min.X; x < r.Max.X; {
-			bg := e.bgAt(s, x, y)
+			bg, link := e.bgAt(s, x, y), s.cellLink(x, y)
 			n := 1
-			for x+n < r.Max.X && colorEqual(e.bgAt(s, x+n, y), bg) {
+			for x+n < r.Max.X && colorEqual(e.bgAt(s, x+n, y), bg) && s.cellLink(x+n, y) == link {
 				n++
 			}
 			s.scr.MoveTo(x, y)
-			if bg != nil {
-				st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile)
+			switch st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile); {
+			case link.URL != "":
+				// Erasing would drop the link, so write blanks. They move the
+				// cursor, except past the right edge: go to a known column.
+				_, _ = s.scr.WriteString(st.String() + ansi.SetHyperlink(link.URL, link.Params) +
+					strings.Repeat(" ", n) + ansi.ResetHyperlink() + ansi.ResetStyle + "\r")
+				s.scr.SetPosition(0, y)
+			case bg != nil:
 				_, _ = s.scr.WriteString(st.String() + ansi.EraseCharacter(n) + ansi.ResetStyle)
-			} else {
+			default:
 				_, _ = s.scr.WriteString(ansi.EraseCharacter(n))
 			}
 			x += n
@@ -348,20 +414,14 @@ func (s *cursedRenderer) eraseImage(e *screenImage) {
 // upload sent while it redraws the window after the switch.
 func (s *cursedRenderer) kittyDeletes(gone []*screenImage, switchScreen bool) string {
 	var dels strings.Builder
-	del := func(p *picture) {
-		if p.id != 0 {
-			dels.WriteString(s.kittyWrap(kittyDelete(p.id)))
-			p.id = 0
-		}
-	}
 	for _, e := range gone {
 		if !slices.ContainsFunc(s.images, func(o *screenImage) bool { return o.picture == e.picture }) {
-			del(e.picture)
+			dels.WriteString(s.deleteKitty(e.picture))
 		}
 	}
 	if switchScreen && !s.imgCaps.tmux {
 		for _, e := range s.images {
-			del(e.picture)
+			dels.WriteString(s.deleteKitty(e.picture))
 		}
 	}
 	return dels.String()
@@ -384,6 +444,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 		}
 	}
 	redraw := make([]bool, len(s.images))
+	highest := -1
 	for i, e := range s.images {
 		if e.drawn && e.drawnAt != e.vis {
 			dirty = append(dirty, e.drawnAt)
@@ -392,7 +453,15 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 			e.drawn = false
 			continue
 		}
-		if erased || !e.drawn || e.drawnAt != e.vis || s.scr.Painted(e.vis) {
+		// An image can come to the front without moving. Check for a
+		// previously higher layer only if the order changed.
+		raised := e.drawn && e.layer < highest && slices.ContainsFunc(s.images[:i], func(prev *screenImage) bool {
+			return prev.drawn && prev.layer > e.layer && prev.vis.Overlaps(e.vis)
+		})
+		if e.drawn {
+			highest = max(highest, e.layer)
+		}
+		if erased || !e.drawn || e.drawnAt != e.vis || e.drawnOff != e.off || raised || s.scr.Painted(e.vis) {
 			redraw[i] = true
 			dirty = append(dirty, e.vis)
 		}
@@ -422,10 +491,11 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 	// them instead, see sixelSpareRow.
 	bottom := min(s.cellbuf.Height(), s.height-1)
 	for i, e := range s.images {
+		e.layer = i
 		if !redraw[i] {
 			continue
 		}
-		e.drawn, e.drawnAt = true, e.vis
+		e.drawn, e.drawnAt, e.drawnOff = true, e.vis, e.off
 		draw := e.vis
 		if s.imgCaps.protocol == ImageProtocolSixel {
 			draw.Max.Y = min(draw.Max.Y, bottom)
@@ -464,10 +534,7 @@ func (s *cursedRenderer) imageCellRows() map[int]bool {
 // when the renderer closes, before another program gets the terminal.
 func (s *cursedRenderer) clearImages() {
 	for _, e := range s.images {
-		if e.id != 0 {
-			_, _ = s.scr.WriteString(s.kittyWrap(kittyDelete(e.id)))
-			e.id = 0
-		}
+		_, _ = s.scr.WriteString(s.deleteKitty(e.picture))
 		if s.lastView != nil && s.lastView.AltScreen {
 			// Leaving the alt screen takes the images with it.
 			continue
@@ -503,7 +570,7 @@ func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
 		// Without colors, half blocks would only show their shape.
 		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 			for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
-				s.cellbuf.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: e.bgAt(s, x, y)}})
+				s.cellbuf.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: e.bgAt(s, x, y)}, Link: s.cellLink(x, y)})
 			}
 		}
 		return
@@ -513,6 +580,7 @@ func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
 		for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 			cx, cy := x-e.vis.Min.X+e.off.X, 2*(y-e.vis.Min.Y+e.off.Y)
 			c := halfBlockCell(canvas.NRGBAAt(cx, cy), canvas.NRGBAAt(cx, cy+1), e.bgAt(s, x, y))
+			c.Link = s.cellLink(x, y)
 			s.cellbuf.SetCell(x, y, &c)
 		}
 	}
@@ -673,9 +741,9 @@ func (s *cursedRenderer) nextKittyID() (int, ansi.IndexedColor) {
 	return int(s.kittyHi)<<24 | int(s.kittyLo), ansi.IndexedColor(s.kittyLo)
 }
 
-// kittyUpload returns the sequence sending a picture to the terminal and
+// kittyUpload returns the sequence sending a canvas to the terminal and
 // placing it on the Unicode placeholders of a cols×rows box.
-func kittyUpload(canvas *image.NRGBA, id, cols, rows int, wrap func(string) string) string {
+func kittyUpload(canvas image.Image, id, cols, rows int, wrap func(string) string) string {
 	var buf bytes.Buffer
 	_ = kitty.EncodeGraphics(&buf, canvas, &kitty.Options{
 		Action:           kitty.TransmitAndPut,

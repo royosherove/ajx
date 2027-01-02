@@ -3172,8 +3172,10 @@ class StopAllCommandTest(unittest.TestCase):
         # Shortened flags stay accepted everywhere else, also next to --all.
         code, out, _, calls = self._run(cli, ["console", "stop", "--all", "--js"])
         self.assertEqual((code, json.loads(out)["count"], calls), (0, 0, 1))
-        code, out, _, _ = self._run(cli, ["status", str(HERE), "--ta", "1"])
-        self.assertEqual(code, 0, out)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "matrix-plan.json").write_text("{}")   # an output folder
+            code, _, err, _ = self._run(cli, ["status", tmp, "--ta", "1"])
+        self.assertEqual(code, 0, err)
 
     def test_stop_all_says_what_it_stops_first(self):
         with tempfile.TemporaryDirectory() as tmp:

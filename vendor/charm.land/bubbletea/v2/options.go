@@ -131,9 +131,9 @@ func WithoutRenderer() ProgramOption {
 //		return msg
 //	}
 //
-//	p := tea.NewProgram(Model{}, tea.WithFilter(filter));
+//	p := tea.NewProgram(myModel{}, tea.WithFilter(filter))
 //
-//	if _,err := p.Run(); err != nil {
+//	if _, err := p.Run(); err != nil {
 //		fmt.Println("Error running program:", err)
 //		os.Exit(1)
 //	}
@@ -173,9 +173,13 @@ func WithImageProtocol(protocol ImageProtocol) ProgramOption {
 // Tea will try to detect the terminal's color profile from environment
 // variables and terminfo capabilities. Use [tea.WithEnvironment] to set custom
 // environment variables.
+//
+// A profile set with this option is not upgraded when the terminal reports
+// that it supports more colors.
 func WithColorProfile(profile colorprofile.Profile) ProgramOption {
 	return func(p *Program) {
 		p.profile = &profile
+		p.forcedProfile = true
 	}
 }
 
