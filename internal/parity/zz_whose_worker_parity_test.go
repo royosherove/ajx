@@ -65,6 +65,17 @@ func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
 				a = old
 			}
 			// What stood at a is at b now. At a: another folder, or nothing.
+			if strings.Contains(c.scene, "without reports") { // typed anywhere, the reports go to the folder that they are of, and no worker ends
+				back := regexp.MustCompile("`ajx put-back ([^`]+)`").FindStringSubmatch(runCLI(t, c.which, b, "status", "trial.toml").stdout)
+				if back == nil {
+					t.Fatal("no way back is printed")
+				}
+				r := runCLI(t, c.which, a, "put-back", back[1])
+				if r.code != 0 || !here(b+"own/runs/a-r1") || here(a+"own/runs") || syscall.Kill(mine, 0) != nil || syscall.Kill(theirs, 0) != nil {
+					t.Fatalf("%d %s", r.code, r.stdout+r.stderr)
+				}
+				gone(t, b+"own")
+			}
 			if c.scene != "renamed" {
 				said := runCLI(t, c.which, a, "status", "trial.toml")
 				if text := said.stdout + said.stderr; strings.Contains(text, " STILL RUNS, with no time limit") && strings.Contains(text, "trial.toml' --end-left-worker --output '"+a) {

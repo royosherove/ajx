@@ -233,6 +233,7 @@
   "Uses the login and settings this agent CLI": "the page",
   "an attempt can change things of yours outside its workspace, and none starts": "how a console asks",
   "and an export would replace them": "an export",
-  "changed on disk (by your agent or an editor)": "the page"
+  "changed on disk (by your agent or an editor)": "the page",
+  "Nothing is deleted, and until your next command": "the question after a kill"
  }
 }
