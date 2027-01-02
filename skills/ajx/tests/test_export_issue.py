@@ -507,8 +507,16 @@ class AskIssueTest(unittest.TestCase):
                 f"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint={row}\n| 0c:0d |\nok 10:00:01")
         left = export_issue.issue_left.words_left("Falcon2019!") + export_issue.issue_left.rows_left(text)
         self.assertEqual(export_issue.issue_left.told(left, "x.md").split("\n")[1:], [
-            "  line 1: Falcon2019!", "In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:",
+            "  line 1: Falcon2019!", "In x.md, each of these rows of bytes could be a key, a password or only a fingerprint. Take out what is a secret before you post, and the rows right above and below that belong to it:",
             "  lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...", "  lines 9 to 10: a4:b1:c2:a4:b1:c2:a4:b1..."])
+
+    def test_the_bytes_of_a_dump_are_hidden_with_its_text_or_named(self):
+        """Real output of xxd, hexdump and od for made-up values. The list is shared with the Go CLI's TestTheBytesOfADumpAreHiddenOrNamed."""
+        for case in json.loads((HERE / "fixtures" / "issue-bytes.json").read_text(encoding="utf-8")):
+            with self.subTest(case["what"]):
+                got = export_issue.mask(case["text"])
+                self.assertEqual(got, case["text"] if case["masked"] is True else case["masked"])
+                self.assertEqual([item["lines"] for item in export_issue.issue_left.rows_left(got)], case["rows"])
 
     def test_a_word_hidden_at_one_place_is_named_at_the_other(self):
         """A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase."""
