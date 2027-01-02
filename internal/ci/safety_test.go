@@ -183,6 +183,61 @@ func TestOutputLockCoversDoctorAndWorker(t *testing.T) {
 	lock.Close()
 }
 
+// While ajx asks the product for its version, the job can be killed: the files of the last job must not answer for it with "passed".
+func TestNoOlderPassStandsWhileTheVersionIsAsked(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	out, seen := filepath.Join(t.TempDir(), "out"), filepath.Join(t.TempDir(), "seen")
+	evaluate(t, Options{Trial: trial, Output: out}, hooks(0, fakeRun(passedAttempts(), nil)))
+	for _, id := range []string{"a-r1", "b-r1"} {
+		if err := util.WriteJSON(filepath.Join(out, "runs", id, "environment.json"),
+			util.M{"product_version_before": "1", "product_version_after": "1", "product_version_outside": "1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, err := os.ReadFile(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"ci-result.json", "ci-summary.md", "junit.xml"}
+	look := "mkdir -p '" + seen + "'; cd '" + out + "'; cp " + strings.Join(names, " ") + " '" + seen + "'; echo 2"
+	mustWrite(t, trial, strings.Replace(string(text), "[trial]\n", "[trial]\nproduct_version_cmd = \"\"\""+look+"\"\"\"\n", 1))
+	code, res, _ := evaluate(t, Options{Trial: trial, Output: out, AllowReuse: true}, mustNotRun(t))
+	if code == ExitPassed {
+		t.Errorf("exit %d, %s", code, codes(res))
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(filepath.Join(seen, name))
+		if err != nil || strings.Contains(string(data), "passed\"") || !strings.Contains(string(data), "has not finished") {
+			t.Errorf("%s while the version is asked: %v\n%s", name, err, data)
+		}
+	}
+	if list := util.Maps(res["reasons"]); len(list) != 1 {
+		t.Errorf("reasons of the refusal: %v", list)
+	}
+}
+
+// A reused "passed" says that ajx did not look at a script of the project that a check calls, also in the files that others read.
+func TestAReusedPassNamesTheChecksThatReadWhatIsNotCompared(t *testing.T) {
+	const told = "Not compared: files outside the trial folder that a check can read (checks: ok)."
+	for run, tells := range map[string]bool{`sh \"$AJX_TRIAL_DIR/../scripts/check.sh\"`: true, `sh \"$AJX_TRIAL_DIR/check.sh\"`: false} {
+		trial, out := writeTrial(t, 1, strings.Replace(oneCheck, `"true"`, `"`+run+`"`, 1)), filepath.Join(t.TempDir(), "out")
+		for _, reuse := range []bool{false, true} { // the first makes the attempts
+			var said []string
+			code, res, _ := evaluate(t, Options{Trial: trial, Output: out, AllowReuse: true, Say: func(line string) { said = append(said, line) }}, hooks(0, fakeRun(passedAttempts(), nil)))
+			summary, err := os.ReadFile(filepath.Join(out, "ci-summary.md"))
+			if err != nil || code != ExitPassed {
+				t.Fatalf("exit %d, %v", code, err)
+			}
+			reasons, _ := json.Marshal(res["reasons"])
+			for where, text := range map[string]string{"log": strings.Join(said, "\n"), "result": string(reasons), "summary": string(summary)} {
+				if n := strings.Count(text, told); n != map[bool]int{true: 1}[tells && reuse] {
+					t.Errorf("%s, reuse %v: told %d times in the %s\n%s", run, reuse, n, where, text)
+				}
+			}
+		}
+	}
+}
+
 func passedAttempts() map[string]attempt {
 	return map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}
 }
