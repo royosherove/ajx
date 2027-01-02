@@ -2644,7 +2644,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         # as it was written: ready says what was accepted too
         _write_private(_readiness_path(trial), {**read_json(_readiness_path(trial), {}), "plan": info["sha"]})
         if kind == "fresh_output":
-            _release_abandoned(out)
+            _release_abandoned(out, trial)
             _tell_old_logs(trial, out)
     return proc, entry
 
@@ -2863,7 +2863,7 @@ def _write_again(trial, mode, spec, base_sha, actor):
     text, kind, fields = _build_again(trial, mode, spec, _file_text(trial), read_entries(trial)[0])
     sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
     if kind == "fresh_output":
-        _release_abandoned(output_dir(trial, spec))
+        _release_abandoned(output_dir(trial, spec), trial)
         _tell_old_logs(trial, output_dir(trial, spec))
     return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
 
@@ -3348,7 +3348,7 @@ def left_says(trial):
     return left_cleanups.says(trial, output_dir(trial, load(trial)[0]), _run_state)
 
 
-def _release_abandoned(out):
+def _release_abandoned(out, trial=None):
     """Stop what a killed attempt in `out` left behind: only a later start in the same folder would, and a
     fresh folder never does. Its owner is reached through the launch record and proves itself with the
     record's token; one that cannot be reached is left. Side by side: giving up takes seconds."""
@@ -3359,8 +3359,8 @@ def _release_abandoned(out):
         except (OSError, RuntimeError):
             pass
 
-    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None, False)),   # one whose reports are gone, too
-               threading.Thread(target=project_files.end_left_before, args=(out,))]
+    named = trial and specmod.output_name(trial, _output_name(trial))
+    threads = [threading.Thread(target=left_worker.end, args=(out, named, lambda line: None, False))]   # one whose reports are gone, too
     for thread in threads:
         thread.start()
     for record in Path(out).glob("runs/*/execute.process.json"):

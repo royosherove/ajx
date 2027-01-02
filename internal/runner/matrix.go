@@ -448,7 +448,7 @@ func howBack(sp M, out string, paths []string) string {
 		from, _ := locate(dir, states[i], sp)
 		was := filepath.Dir(filepath.Dir(util.OrStr(wasIn(dir, states[i], from), dir)))
 		if left, _ := LeftTexts(was, "", util.S(sp["path"]), false); left != "" && util.Get(states[i], "project_folder", "not_looked") == stoppedBefore &&
-			len(util.GlobIn(filepath.Dir(spec.KeptFor(was).Reports()), "all-*/f")) > 0 {
+			len(util.GlobIn(filepath.Dir(spec.KeptFor(out).Reports()), "all-*/f")) > 0 {
 			return ". ajx has a copy of your project from before " + filepath.Base(dir) + ", and can look what is gone only when nothing of that attempt runs any more: " + left + " Then type this command again"
 		}
 	}
@@ -766,6 +766,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	another := false
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
+		_ = spec.KeptFor(out).Follow(func(path string) bool { return LockError(path) != nil })
 		for _, line := range heldThere(sp, out, !o.Anew && !util.Truthy(sp["_cleanup_only"])) {
 			log("NOTE " + line)
 		}
@@ -1075,11 +1076,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
 	reports.Begin()
-	if store := spec.KeptFor(out).Reports(); isDir(store) { // not in the plan: `cp` over that one writes into its copy too
-		place := placeOf(out)
-		place["trial"] = trialPlace(sp)
-		_ = util.WriteJSON(filepath.Join(store, placeFile), place)
-	}
+	spec.NoteOwner(out, M{"changed": changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))})
 	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some
@@ -1122,6 +1119,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err != nil {
 		stoppedSays(sp, runs, log)
 	}
+	util.Outputs.Store(filepath.Clean(out), reports.Hold) // the report of all attempts can take a paid call, and another project come here
+	defer util.Outputs.Delete(filepath.Clean(out))
 	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)

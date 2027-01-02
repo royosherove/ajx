@@ -96,7 +96,7 @@ func TestParityNoAttemptIsPaidAgainInSilence(t *testing.T) {
 				says := regexp.MustCompile("a-r2 was made [^`]*in `([^`]+)`, and ajx still has its reports: a start here pays for it a second time")
 				for _, args := range [][]string{{"status", "trial.toml"}, {"run", "trial.toml", "--dry-run"}, runTrial} {
 					r := runCLI(t, other, today, args...)
-					if said := r.stdout + r.stderr; says.MatchString(said) != scene.told && !(scene.told && r.code == 2) || !scene.told && (r.code == 2 || strings.Contains(said, "first move")) || strings.Contains(said, "says no more of this") {
+					if said := r.stdout + r.stderr; says.MatchString(said) != scene.told && !(scene.told && (r.code == 2 || strings.Contains(said, "a-r2: reports of it are gone from") || args[0] == "run" && args[len(args)-1] == "--dry-run" && !here(today+"own/runs"))) || !scene.told && (r.code == 2 || strings.Contains(said, "first move")) || strings.Contains(said, "says no more of this") {
 						t.Fatal(args, r.code, said)
 					}
 				}
@@ -105,34 +105,36 @@ func TestParityNoAttemptIsPaidAgainInSilence(t *testing.T) {
 	}
 }
 
-// TestParityNoWayBackLeadsToAnotherFoldersAttempt: a clone stands at the old path and has an attempt of its own that waits. Every command for that path is about that
-// one, so the renamed folder hears where its reports lie, and of no move, until the clone's is settled.
+// TestParityNoWayBackLeadsToAnotherFoldersAttempt: a clone stands at the old path and has an attempt of its own that waits. The printed way for the cleanup of the
+// renamed one ends in its own attempt, and the clone's stays as it was.
 func TestParityNoWayBackLeadsToAnotherFoldersAttempt(t *testing.T) {
 	bothWays(t, func(t *testing.T, first, other string) {
 		dir := copiesTrial(t)
 		beside := filepath.Dir(filepath.Clean(dir))
 		put(t, notes(dir)+"bad", "") // its cleanup fails
-		runCLI(t, first, dir, runTrial...)
+		runCLI(t, first, dir, append(runTrial, "--runs", "a-r1")...)
 		for _, path := range []string{dir + "own", notes(dir) + "starts", notes(dir) + "bad"} {
-			if err := os.RemoveAll(path); err != nil {
-				t.Fatal(err)
-			}
+			gone(t, path)
 		}
 		moved(t, dir, beside+"/moved")
 		copyTree(t, beside+"/moved", dir)
-		look := func() string {
-			r := runCLI(t, other, beside+"/moved/", "status", "trial.toml")
-			return r.stdout + r.stderr
-		}
-		if said := look(); !strings.Contains(said, "first move `") {
-			t.Fatal("before the clone has an attempt:", said)
-		}
 		killedAtTheSecond(t, first, dir, runTrial...)
-		if err := os.RemoveAll(dir + "own"); err != nil {
-			t.Fatal(err)
+		gone(t, dir+"own")
+		theirs, made := asked(t, first, dir, runTrial...), things(dir)
+		r := runCLI(t, other, beside+"/moved/", "status", "trial.toml")
+		way := regexp.MustCompile("Move what stands at `([^`]+)` now aside. Move `([^`]+)` back to `([^`]+)`, type `(ajx run [^`]+)`").FindStringSubmatch(says(r))
+		if way == nil {
+			t.Fatal(says(r))
 		}
-		if said := look(); strings.Contains(said, "first move `") || !strings.Contains(said, "Another folder stands at that path now") {
-			t.Fatal(said)
+		moved(t, way[1], beside+"/clone")
+		moved(t, way[2], way[3])
+		if putBack(t, typed(t, first, dir, way[4])) {
+			typed(t, first, dir, way[4])
+		}
+		moved(t, way[3], way[2])
+		moved(t, beside+"/clone", way[1])
+		if r = runCLI(t, other, beside+"/moved/", "status", "trial.toml"); things(dir) != made-1 || strings.Contains(says(r), "not confirmed") || asked(t, other, dir, runTrial...) != theirs {
+			t.Fatal(made, things(dir), says(r))
 		}
 	})
 }
@@ -249,7 +251,8 @@ func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
 				}
 				r := runCLI(t, other, today, "run", file, "--dry-run")
 				said := r.stdout + r.stderr
-				if told := strings.Contains(said, "a-r1 was made in `"+whole+"/one/own`, and ajx still has its reports: a start here pays for it a second time"); told == (scene == "another trial of the project") || r.code != 0 ||
+				asks := strings.Contains(said, "a-r1: reports of it are gone from `"+today+"/own`") // the ordinary question, where the folder is now
+				if told := strings.Contains(said, "a-r1 was made in `"+whole+"/one/own`, and ajx still has its reports: a start here pays for it a second time"); (told || asks) == (scene == "another trial of the project") || r.code != 0 ||
 					told && (strings.Contains(said, "ove `") || strings.Contains(said, "type `") || !strings.Contains(said, "/apart/")) {
 					t.Fatal(r.code, said)
 				}

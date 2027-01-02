@@ -443,7 +443,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 					err = runner.Question(path, false)
 				}
 				if err == nil {
-					for _, line := range runner.HeldElsewhere(sp) {
+					for _, line := range runner.HeldElsewhere(sp, false) {
 						r.line("    NOTE %s", line)
 					}
 				}

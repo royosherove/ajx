@@ -85,19 +85,17 @@ type Kept struct {
 	told     sync.Map
 	noClone  map[uint64]bool
 	open     map[string]bool // attempts that have not looked again
+	owner    M               // the folder of its trial (owner.go), nil when none is known
 }
 
-// KeptFor is the store of an output folder.
-func KeptFor(out string) *Kept { return KeptAt(Resolve(out)) }
-
-// KeptAt is KeptFor for the path that a store or an attempt has on record: a link can stand there now, and lead to the renamed folder.
-func KeptAt(out string) *Kept {
-	k, _ := keptStores.LoadOrStore(KeptHome()+"\x00"+out, newKept(out))
+// keptAt is the store in the folder dir, for this output folder: KeptFor finds it.
+func keptAt(out, dir string) *Kept {
+	k, _ := keptStores.LoadOrStore(dir+"\x00"+out, newKept(out, dir))
 	return k.(*Kept)
 }
 
-func newKept(out string) *Kept {
-	return &Kept{out: out, dir: filepath.Join(KeptHome(), keptID(out)), have: map[[2]string]string{}, noClone: map[uint64]bool{}, open: map[string]bool{}}
+func newKept(out, dir string) *Kept {
+	return &Kept{out: out, dir: dir, have: map[[2]string]string{}, noClone: map[uint64]bool{}, open: map[string]bool{}}
 }
 
 func keptID(out string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(out)))[:12] }
@@ -146,9 +144,17 @@ func (k *Kept) begin(say func(string)) error {
 	if err := os.WriteFile(k.dir+"/.gitignore", []byte("*\n"), 0o600); err != nil { // the home can be a repository, and a copy a .env
 		return err
 	}
-	if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
-		return err
+	if !lexistsThere(k.dir + "/of") { // else Follow sees to it
+		if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
+			return err
+		}
 	}
+	if record := k.ownerNow(); record != nil && filepath.Base(k.dir) != keptID(k.out) && !lexistsThere(k.dir+"/"+ownerFile) {
+		if err := util.WriteJSON(k.dir+"/"+ownerFile, record); err != nil {
+			return err
+		}
+	}
+	forgetFound()
 	waits := k.waits()
 	for _, name := range allsIn(k.dir) {
 		path := k.dir + "/" + name
@@ -432,6 +438,7 @@ func dropEmptyKept(folder string) {
 	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") && !lexistsThere(folder+"/apart") {
 		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
+		_ = os.Remove(folder + "/" + ownerFile)
 		_ = os.Remove(folder + "/runs")
 		_ = os.Remove(folder)
 	}
@@ -439,12 +446,10 @@ func dropEmptyKept(folder string) {
 
 // sweepKept: what no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now.
 func sweepKept(place, mine string, say func(string)) {
-	stores, _ := os.ReadDir(place)
-	for _, e := range stores {
-		folder := filepath.Join(place, e.Name())
-		out, ok := storedPath(readList(folder+"/of"), 1)
-		if !e.IsDir() || !ok || e.Name() != keptID(out) {
-			continue // none of ajx's
+	for _, s := range Stores() {
+		folder, out := s.Dir, s.Of
+		if at := util.S(util.Get(s.Owner, "trial", "path")); at != "" && !SameFolder(util.Map(s.Owner["trial"]), at, s.written) {
+			out = folder + "/none" // another folder stands there, or nothing: the days count
 		}
 		old := func(path, reports string) {
 			if st, err := os.Lstat(path); err != nil || !st.IsDir() {
@@ -633,7 +638,7 @@ func (c *keptCopy) run() (err error) {
 	if len(c.marks) == 0 {
 		return nil
 	}
-	return cmp.Or(util.WriteJSON(c.dir+"/"+folderFile, M{"dev": c.look.Dev, "ino": c.look.Ino}), writeRecords(c.dir+"/marks", []any{1, encoded(c.look.Folder), len(c.marks)}, c.marks)) // last: only now it counts
+	return cmp.Or(util.WriteJSON(c.dir+"/"+folderFile, M{"dev": c.look.Dev, "ino": c.look.Ino, "born": c.look.Born}), writeRecords(c.dir+"/marks", []any{1, encoded(c.look.Folder), len(c.marks)}, c.marks)) // last: only now it counts
 }
 
 // databases sees to it that the files of a database are of one moment: none changed between the first copy and the last.
@@ -1380,7 +1385,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 	if !isDir(l.before.Folder) {
 		head[0] = 2 // the folder itself was gone: it is made again
 	}
-	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head), util.WriteJSON(tmp+"/"+folderFile, M{"dev": l.before.Dev, "ino": l.before.Ino})); err != nil {
+	if err := cmp.Or(writeRecords(tmp+"/names", append(slices.Clone(head), len(copied)), copied), util.WriteJSON(tmp+"/to", head), util.WriteJSON(tmp+"/"+folderFile, M{"dev": l.before.Dev, "ino": l.before.Ino, "born": l.before.Born})); err != nil {
 		return "", err
 	}
 	return folder, os.Rename(tmp, folder)
@@ -1589,6 +1594,10 @@ func readKept(folder, moved string) (units map[string]keptUnit, away map[string]
 			}
 		}
 	} else if away := inAnother(folder, project, top); away != "" { // so no reader of copies has to ask
+		units, gone, err := readKept(folder, project)
+		if err == nil && len(missingOf(gone)) == 0 && !slices.ContainsFunc(util.SortedKeys(units), func(place string) bool { return !units[place].isBack(place, false) }) {
+			return units, gone, nil // it has all of them: nobody is to hear of it
+		}
 		return nil, nil, anotherFolder(away)
 	}
 	repos, commits, reports := map[string]bool{}, map[string]keptUnit{}, map[string]bool{}
@@ -1940,17 +1949,18 @@ func inoOf(copies string) string { return util.S(util.ReadMap(copies + "/" + fol
 
 // inAnother is what to say when another folder stands at the path of the project that these copies are of, "" when it is that one, nothing, or not known.
 func inAnother(copies, project, top string) string {
-	if !IsAnother(inoOf(copies), project) {
+	if file := copies + "/" + folderFile; !IsAnother(util.ReadMap(file), project, file) {
 		return ""
 	}
 	return fmt.Sprintf("Another folder stands at `%s` now, not the one that these files came from, so ajx puts nothing into it. %s Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.",
 		project, liesIn(copies, top))
 }
 
-// IsAnother: the folder at that path is not the one with this number.
-func IsAnother(ino, project string) bool {
-	_, is := util.FileID(project)
-	return ino != "" && is != "" && is != ino
+// IsAnother: another folder stands at the path that the one of this record had then. No record, or nothing there: that is not known.
+func IsAnother(then M, project string, written ...string) bool {
+	then = util.Copy(then)
+	then["path"] = Resolve(project)
+	return util.S(then["ino"]) != "" && lexistsThere(project) && !SameFolder(then, project, written...)
 }
 
 // liesIn prints no command: ajx lays copies nowhere but back into the very folder that they came from. In another one a database of two times loses
@@ -2012,10 +2022,10 @@ func PutBack(folder string) (said string, err error) {
 		fmt.Fprintf(os.Stderr, "NOTE ajx has no note of which folder these copies came from (an older ajx made none), so it cannot tell whether `%s` is still the folder that they came from. It writes there.\n", project)
 	}
 	if first := slices.IndexFunc(places, func(place string) bool { return units[place].root == project }); !isDir(project) && first >= 0 && units[places[first]].foldersTo(project) == nil {
-		dev, is := util.FileID(project) // before anything is in it: a put-back that is stopped can go on
+		now := Folder(project) // before anything is in it: a put-back that is stopped can go on
 		for _, folder := range all {
 			if ino != "" && inoOf(folder) == ino {
-				_ = util.WriteJSON(folder+"/"+folderFile, M{"dev": dev, "ino": is})
+				_ = util.WriteJSON(folder+"/"+folderFile, M{"dev": now["dev"], "ino": now["ino"], "born": now["born"]})
 			}
 		}
 	}

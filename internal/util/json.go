@@ -239,6 +239,7 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	_, err = f.Write(data)
 	if err = errors.Join(err, f.Close()); err == nil {
+		othersFirst(path)
 		err = os.Rename(tmp, path)
 	}
 	if err != nil {

@@ -38,6 +38,7 @@ func (r *Reports) goesBack(id, from string, all bool, names ...string) error {
 	}
 	attempts[id] = M{"run_token": token, "files": files}
 	r.undone = M{"about": "Files that somebody changed or deleted while ajx worked, and that ajx put back or made from what it had read before. ajx names them until you delete this file.", "attempts": attempts}
+	util.Wrote(r.kept.out+"/"+CutFile, false) // the hook of util.Outputs would ask for the lock again
 	return util.WriteJSON(r.kept.out+"/"+CutFile, r.undone)
 }
 

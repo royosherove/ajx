@@ -69,7 +69,7 @@ func OwnInputs(data []byte) bool {
 // readInputs is the record in out; empty when there is none that ajx wrote.
 func readInputs(out string) M {
 	path := filepath.Join(out, InputsFile)
-	if k := KeptFor(out); isFile(k.Reports()+"/"+InputsFile) && otherThan(InputsFile, path, k.Reports()+"/"+InputsFile) {
+	if k := KeptFor(out); (k.begun || k.holdsAttempts()) && isFile(k.Reports()+"/"+InputsFile) && otherThan(InputsFile, path, k.Reports()+"/"+InputsFile) {
 		path = k.Reports() + "/" + InputsFile // an older one came in its place
 	}
 	if data, err := os.ReadFile(path); err == nil && OwnInputs(data) {

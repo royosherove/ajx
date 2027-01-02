@@ -27,6 +27,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from .util import stop_requested, write_json, wrote
+from . import owner  # noqa: E402 - it imports this module
 
 FEW = 200 << 20   # bytes of commits, for a disk without links to them
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
@@ -55,13 +56,16 @@ def home():
 
 
 def store(out):
-    return store_at(os.path.realpath(out))
+    """The store of an output folder for the trial that this process works for (owner.store_of)."""
+    dir, whose = owner.store_of(out := os.path.realpath(out))
+    found = store_in(out, dir)
+    found.owner = whose
+    return found
 
 
-def store_at(out):
-    """store() for the path that a store or an attempt has on record: a link can stand there now, and lead to the renamed folder."""
+def store_in(out, dir):
     with _guard:
-        return _stores.setdefault((home(), out), Store(out, real=False))
+        return _stores.setdefault((dir, out), Store(out, dir))
 
 
 def state_of(info):
@@ -140,9 +144,9 @@ def _drop(path):
 class Store:
     """What is kept for one output folder. One ajx at a time works there: the lock of its reports sees to it."""
 
-    def __init__(self, out, real=True):
-        self.out = os.path.realpath(out) if real else out
-        self.dir = f"{home()}/{_id(self.out)}"
+    def __init__(self, out, dir=""):
+        self.out = out if dir else os.path.realpath(out)
+        self.dir, self.owner = dir or f"{home()}/{_id(self.out)}", None
         self.lock, self.have, self.begun, self.told, self.no_clone = threading.RLock(), {}, False, set(), set()
         self.open = set()   # attempts that have not looked again
         self.held = False   # also when that cannot be written down
@@ -172,7 +176,11 @@ class Store:
             if info.st_mode & 0o7777 != 0o700:
                 os.chmod(folder, 0o700)
         Path(f"{self.dir}/.gitignore").write_text("*\n")   # the home can be a repository, and a copy a .env
-        write_json(f"{self.dir}/of", [1, _b64(self.out)])
+        if not os.path.lexists(f"{self.dir}/of"):   # else owner.follow sees to it
+            write_json(f"{self.dir}/of", [1, _b64(self.out)])
+        if (record := owner.record_of(self)) and os.path.basename(self.dir) != _id(self.out) and not os.path.lexists(f"{self.dir}/{owner.OWNER}"):
+            write_json(f"{self.dir}/{owner.OWNER}", record)
+        owner.forget_found()
         waits = self.waits()
         for name in _alls(self.dir):
             path = f"{self.dir}/{name}"
@@ -203,7 +211,7 @@ class Store:
                         self.drop_run(f"{self.dir}/runs/{name}")   # the same bytes stand in the project
         self.begun = True
         with suppress(OSError):
-            _sweep(place, self.dir, say)
+            _sweep(self.dir, say)
 
     def waits(self):
         """An attempt has not looked again yet."""
@@ -231,6 +239,10 @@ class Store:
         """Where the reports of an attempt lie, or one of OUT_FILES."""
         from .kept_reports import OUT_FILES   # it imports this module
         return f"{self.out}/{name}" if name in OUT_FILES else f"{self.runs()}/{name}"
+
+    def holds_attempts(self):
+        """What lies beside them in the store says something about these only. Who deletes them as ajx says can leave it there."""
+        return bool(glob.glob(f"{glob.escape(self.dir)}/reports/runs/*"))
 
     def looks(self):
         """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
@@ -341,18 +353,20 @@ def _drop_empty(folder):
     if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports") and not os.path.lexists(f"{folder}/apart"):
         Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
+        Path(f"{folder}/{owner.OWNER}").unlink(missing_ok=True)
         os.rmdir(f"{folder}/runs")
         os.rmdir(folder)
 
 
-def _sweep(place, mine, say):
+def _sweep(mine, say):
     """What no report tells of any more goes when it is 90 days old: reports can be moved, or lie on a disk that is not there now."""
-    for ident in os.listdir(place):
-        folder = f"{place}/{ident}"
+    for one in owner.stores():
+        folder, out = one.dir, one.of
         try:
-            out = os.fsdecode(base64.b64decode(json.loads(Path(f"{folder}/of").read_text())[1]))
-            if os.path.islink(folder) or ident != _id(out):
+            if os.path.islink(folder):
                 continue   # none of ajx's
+            if one.trial.get("path") and not owner.same_folder(one.trial, one.trial["path"], one.written):
+                out = f"{folder}/none"   # another folder stands there, or nothing: the days count
             for path, reports in [(f"{folder}/{name}", out) for name in [*_alls(folder), *(["reports"] if os.path.isdir(f"{folder}/reports") else [])]] + [
                     (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)] + [
                     (path, "") for path in glob.glob(f"{glob.escape(folder)}/apart/*")]:   # of these the days are counted from the start
@@ -461,7 +475,7 @@ class _Copy:
                     else:
                         del look.reports[name]
             if self.marks:
-                write_json(f"{self.dir}/{FOLDER_FILE}", {"dev": look.dev, "ino": look.ino})
+                write_json(f"{self.dir}/{FOLDER_FILE}", {"dev": look.dev, "ino": look.ino, "born": look.born})
                 write_records(f"{self.dir}/marks", [1, _b64(look.folder), len(self.marks)], self.marks)   # last: only now it counts
         except BaseException:
             for key in self.marks:
@@ -970,7 +984,7 @@ class _Lost:
             head = [1 if os.path.isdir(self.before.folder) else 2, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]   # 2: the folder itself was gone, and is made again
             write_records(f"{tmp}/names", [*head, len(copied)], copied)
             write_json(f"{tmp}/to", head)
-            write_json(f"{tmp}/{FOLDER_FILE}", {"dev": self.before.dev, "ino": self.before.ino})
+            write_json(f"{tmp}/{FOLDER_FILE}", {"dev": self.before.dev, "ino": self.before.ino, "born": self.before.born})
             os.rename(tmp, folder)
         except BaseException:
             _drop(tmp)
@@ -1559,7 +1573,10 @@ def _read(folder, project=""):
         path = os.fsdecode(base64.b64decode(text))
         return project + path[len(was):] if project and f"{path}/".startswith(f"{was}/") else path
     if text := not project and in_another(folder, *_project_in(folder)):   # so no reader of copies has to ask
-        raise AnotherFolder(text)
+        units, gone = _read(folder, was)
+        if _missing_of(gone) or not all(unit.is_back(place) for place, unit in units.items()):   # else it has all of them: nobody is to hear of it
+            raise AnotherFolder(text)
+        return units, gone
     head, units, away, repos, commits, reports = _head_of(folder), {}, None, set(), {}, set()
     with suppress(OSError, ValueError):
         copied = read_records(f"{folder}/names")[1]
@@ -1671,7 +1688,7 @@ def _made_from(units):
     return made
 
 
-FOLDER_FILE = "place.json"   # beside copies of a project: which folder that was, by its number on the disk; a clone or another project can stand at its path now
+FOLDER_FILE = "place.json"   # beside copies of a project: which folder that was (owner.py); a clone or another project can stand at its path now
 
 
 def number_of(folder):
@@ -1680,38 +1697,6 @@ def number_of(folder):
         return str(info.st_dev), str(info.st_ino)
     except OSError:
         return "", ""
-
-
-def ino_at(folder):
-    return number_of(folder)[1]
-
-
-def _born(path):
-    """When the file or folder was made, in ns: no copy, move or change gives it another time. 0 when the disk does not tell."""
-    with suppress(OSError, AttributeError, ValueError):
-        if hasattr(info := os.stat(path), "st_birthtime"):
-            return int(info.st_birthtime * 1e9)
-        import ctypes
-        found = ctypes.create_string_buffer(256)   # struct statx
-        if _libc().statx(-100, os.fsencode(path), 0, 0x800, found) == 0 and int.from_bytes(found[0:4], sys.byteorder) & 0x800:
-            return int.from_bytes(found[80:88], sys.byteorder) * 10**9 + int.from_bytes(found[88:92], sys.byteorder)
-    return 0
-
-
-def same_folder(place, project, *written):
-    """project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so the folder has
-    to be made before ajx wrote then. Where the disk does not tell that, something in it has to be older: a clone or an unpacked folder is newer as a whole.
-    written: these files."""
-    place, (dev, ino) = place if isinstance(place, dict) else {}, number_of(project)
-    if not ino or ino != str(place.get("ino")) or dev != str(place.get("dev")):
-        return False
-    last = 0
-    for path in written:
-        with suppress(OSError):
-            last = max(last, os.stat(path).st_mtime_ns)
-    if last > time.time_ns():   # the clock went back since
-        return False
-    return born < last if (born := _born(project)) else holds_older(project, *written)
 
 
 def holds_older(folder, *written):
@@ -1741,7 +1726,7 @@ def _of_folder(copies, project):
         place = json.loads(Path(f"{copies}/{FOLDER_FILE}").read_text())
     except (OSError, ValueError, RecursionError):
         return False
-    return same_folder(place, project, f"{copies}/{FOLDER_FILE}")
+    return owner.same_folder(place, project, f"{copies}/{FOLDER_FILE}")
 
 
 def _ino_of(copies):
@@ -1751,15 +1736,19 @@ def _ino_of(copies):
         return ""
 
 
-def is_another(ino, project):
-    """The folder at that path is not the one with this number."""
-    return bool(ino) and ino_at(project) not in ("", ino)
+def is_another(then, project, *written):
+    """Another folder stands at the path that the one of this record had then. No record, or nothing there: that is not known."""
+    return isinstance(then, dict) and bool(then.get("ino")) and os.path.lexists(project) and not owner.same_folder({**then, "path": os.path.realpath(project)}, project, *written)
 
 
 def in_another(copies, project, top):
     """What to say when another folder stands at the path of the project that these copies are of, "" when it is that one, nothing, or not known."""
+    try:
+        then = json.loads(Path(f"{copies}/{FOLDER_FILE}").read_text())
+    except (OSError, ValueError, RecursionError):
+        return ""
     return (f"Another folder stands at `{project}` now, not the one that these files came from, so ajx puts nothing into it. {_lies_in(copies, top)} "
-            "Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.") if is_another(_ino_of(copies), project) else ""
+            "Or move your project back to that path (and what stands there now aside), and ask `ajx status` again.") if is_another(then, project, f"{copies}/{FOLDER_FILE}") else ""
 
 
 def _lies_in(copies, top):
@@ -1785,8 +1774,7 @@ class AnotherFolder(ValueError):
 
 def away_at(out, ino, project):
     """What to say of an attempt that did not look again and began in the folder with this number, when another one stands there now."""
-    place = store(out).dir
-    return next((in_another(f"{place}/{name}", os.path.realpath(project), "f") for name in sorted(_alls(place)) if _ino_of(f"{place}/{name}") == (ino or "")), "")
+    return next((in_another(f"{place}/{name}", os.path.realpath(project), "f") for place, of in _outputs() if of == out for name in sorted(_alls(place)) if _ino_of(f"{place}/{name}") == (ino or "")), "")
 
 
 def put_back(folder):
@@ -1820,10 +1808,10 @@ def put_back(folder):
     if first and not os.path.isdir(of):
         with suppress(OSError):
             first._folders_to(of)
-            dev, is_now = number_of(of)   # before anything is in it: a put-back that is stopped can go on
+            here = owner.folder(of)   # before anything is in it: a put-back that is stopped can go on
             for one in all:
                 if ino and _ino_of(one) == ino:
-                    write_json(f"{one}/{FOLDER_FILE}", {"dev": dev, "ino": is_now})
+                    write_json(f"{one}/{FOLDER_FILE}", {key: here.get(key) for key in ("dev", "ino", "born")})
     for place in places:
         try:
             units[place].put_back(place)
@@ -2174,12 +2162,7 @@ def now_of(records, asked=None):
 
 def _outputs():
     """(the folder of a store, the output folder that it is for)"""
-    place = home()
-    for folder in sorted(glob.glob(f"{glob.escape(place)}/*")) if place else ():
-        with suppress(OSError, ValueError, TypeError, IndexError, KeyError):   # none of ajx's
-            out = os.fsdecode(base64.b64decode(json.loads(Path(f"{folder}/of").read_text())[1]))
-            if os.path.basename(folder) == _id(out):
-                yield folder, out
+    return [(one.dir, one.of) for one in owner.stores()]
 
 
 def of_project(project):
@@ -2197,21 +2180,26 @@ def of_project(project):
 
 def orphans(project):
     """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
-    [(the store, the output folder, where the copies lie, what to say when they came from another folder)]"""
+    [(the store, the output folder, where the copies lie, what to say when they came from another folder, whether the reports are there: a folder that nobody can
+    tell to be the first one went on with the attempt (project_files.settles))]"""
     from . import kept_reports   # it imports this module
     found = []
     for place, out in _outputs():
-        if not os.path.isdir(f"{out}/runs") and (not glob.glob(f"{glob.escape(place)}/reports/runs/*") or store_at(out).looks()):   # else it was looked at since
+        went = os.path.isdir(f"{out}/runs") and not os.path.lexists(f"{place}/reports") and not store_in(out, place).looks()
+        if (went or not os.path.isdir(f"{out}/runs")) and (not glob.glob(f"{glob.escape(place)}/reports/runs/*") or store_in(out, place).looks()):   # else it was looked at since
             of, away, today, project = [], "", out, os.path.realpath(project)
             for name in sorted(_alls(place)):
+                if went and os.path.lexists(f"{place}/{name}/held"):
+                    continue   # the attempt tells of these
                 with suppress(OSError, ValueError, TypeError, IndexError):
                     was = os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1]))
-                    if was == project or _of_folder(f"{place}/{name}", project):
+                    file = f"{place}/{name}/{FOLDER_FILE}"
+                    if (was == project or _of_folder(f"{place}/{name}", project)) and not owner.surely_another(json.loads(Path(file).read_text()) if os.path.exists(file) else {}, project, file):
                         of.append(f"`{place}/{name}/f`")
                         away, today = away or in_another(f"{place}/{name}", project, "f"), moved(was, project, out)
-            if today != out:   # what went along with the project is looked at there
-                left = [path for path in store_at(out).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
+            if today != out and not went:   # what went along with the project is looked at there
+                left = [path for path in store_in(out, place).looks() if kept_reports.token_of(path.parent) != kept_reports.token_of(f"{today}/runs/{path.parent.name}")]
                 if not left and (os.path.isdir(f"{today}/runs") or glob.glob(f"{glob.escape(place)}/reports/runs/*")):
                     continue
-            found += [(place, out, of, away)] if of else []
+            found += [(place, out, of, away, went)] if of else []
     return found

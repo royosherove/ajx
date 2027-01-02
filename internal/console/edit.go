@@ -372,14 +372,13 @@ var stopRecorded = util.StopRecordedProcess
 // launch record beside that state and proves itself with the record's token.
 // One that cannot be reached is left. The attempts are released side by
 // side: an unreachable owner takes seconds to give up on.
-func releaseAbandoned(out string) {
+func releaseAbandoned(trial, out string) {
 	records, _ := filepath.Glob(filepath.Join(out, "runs", "*", "execute.process.json"))
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { // one whose reports are gone, too
 		defer wg.Done()
-		runner.EndLeftWorkers(out, "", false, func(string) {})
-		runner.EndLeftBefore(out)
+		runner.EndLeftWorkers(out, lockName(trial), false, func(string) {})
 	}()
 	for _, record := range records {
 		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
@@ -423,7 +422,7 @@ func writeAgain(trial, mode string, sp M, baseSha, actor string) (M, error) {
 		return nil, err
 	}
 	if edit.kind == "fresh_output" {
-		releaseAbandoned(outputDir(trial, sp))
+		releaseAbandoned(trial, outputDir(trial, sp))
 		tellOldLogs(trial, outputDir(trial, sp))
 	}
 	return M{"sha256": sha, "output_dir": edit.fields["output_dir"], "attempts": edit.fields["attempts"]}, nil

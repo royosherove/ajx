@@ -149,7 +149,7 @@ func TestOnlyWhatIsAjxsOwnGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, days := range map[string]int{"old": 91, "new": 89} {
-		other := newKept(root + "/gone/" + name)
+		other := newKept(root+"/gone/"+name, KeptHome()+"/"+keptID(root+"/gone/"+name))
 		if err := other.begin(func(string) {}); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +209,7 @@ func TestAStopWhileTheCopiesGoLeavesNoneThatCounts(t *testing.T) {
 	if err := os.WriteFile(root+"/p/a", []byte("3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	next := newKept(root + "/out")
+	next := newKept(root+"/out", KeptHome()+"/"+keptID(root+"/out"))
 	if err := next.Keep(look(), "a", func(line string) { t.Error(line) }, notStopped); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestTheFilesOfADatabaseAreOfOneMoment(t *testing.T) {
 		}
 	}
 	busy = 1 << 30
-	if err := newKept(root+"/out").Keep(look(), "a", func(line string) { said += line }, notStopped); err != nil ||
+	if err := newKept(root+"/out", KeptHome()+"/"+keptID(root+"/out")).Keep(look(), "a", func(line string) { said += line }, notStopped); err != nil ||
 		said != "NOTE ajx keeps no copy of 1 MB of your folder: a.db. Back it up if a command of the trial could change it." {
 		t.Error(err, said)
 	}

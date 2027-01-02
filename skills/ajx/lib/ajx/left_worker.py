@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import abandoned, cut_docker, kept, leftover, older, reporter, runner, util, worker_owner
+from . import abandoned, cut_docker, kept, leftover, older, owner, reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -27,8 +27,9 @@ def look(out, named=None, every=False, holds=False):
     `holds`: this process has the lock of the report, so no other report is at work."""
     files, trial, known = {}, str(named or "").partition("\0")[2], _on_record(out)
     paths = [path for name in runner._output_names(out, named) for path in worker_owner.left_files(name)]
-    if every and trial:   # the folder can have had another name when they were started
+    if trial:   # the folder can have had another name when they were started
         paths += _left_before(out, trial)
+    if every:
         paths += [path for token, own in known.items() if token and (_made_here(own) or not worker_owner.copied(own)) for path in worker_owner.left_files(token=str(token))]
     for path in paths:
         record = _read(path)
@@ -95,20 +96,18 @@ def own_of(left, trial="", named=None):
 
 def _started_by(one, trial):
     """This trial file lies in the very folder that the worker was started from, whatever path it has now. trial: "" when nobody
-    named one: then the folder has to be still at its path, or nothing is there. Returns (whether, whether that is proven)."""
+    named one: then the folder has to be still at its path. Returns (whether, whether that is proven)."""
     on_record = bool(one["on_record"]) and _made_here(one["on_record"])
     if not trial:
         trial = one["trial"]
-        if on_record or not os.path.lexists(os.path.dirname(trial)):
+        if on_record:
             return True, True
     folder, was = os.path.dirname(trial), one.get("trial_folder") if isinstance(one.get("trial_folder"), dict) else {}
     if was and util.file_id(folder) != (was.get("dev"), was.get("ino")):
-        # A person says so (see Run.refuse_place), or only the trial's folder was made anew: what lies in the output folder is at its place, and a run ends it.
-        return on_record and (older.read(Path(one["on_record"]).with_name("state.json")).get("place") == "here"
-                              or trial == one["trial"] and os.path.realpath(one["on_record"]).startswith(one["output"] + "/")), True
-    if not was or not kept._born(folder):   # of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
+        return on_record and older.read(Path(one["on_record"]).with_name("state.json")).get("place") == "here", True   # a person says so: see Run.refuse_place
+    if not was or not owner._born(folder):   # of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
         return on_record, on_record
-    return kept.same_folder(was, folder, one["path"]), True
+    return owner.same_folder({**was, "path": os.path.realpath(os.path.dirname(one["trial"]))}, folder, one["path"]), True
 
 
 def _made_here(record):
@@ -144,10 +143,9 @@ def then(of, trial, workers, only=False):
 
 def of_another(path, trial):
     """leave() for the worker whose launch record lies at path, when it may still run and is of another folder than this trial; else ""."""
-    token = (_read(path) or {}).get("token")
-    for copy in worker_owner.left_files(token=token) if token else ():
+    for copy in launch_notes(path):
         if record := _read(copy):
-            one = _one(copy, record, _state(copy, record))
+            one = _one(copy, record, _state(copy, record), "" if runner._ajxs_copy(Path(path).parent) else str(path))
             if one["state"] != worker_owner.HAS_ENDED and not _started_by(one, trial)[0]:
                 return leave([one])
     return ""

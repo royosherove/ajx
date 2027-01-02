@@ -133,9 +133,11 @@ def _write_synced(path, value):
             fh.write(json.dumps(value) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
         if __package__:   # not as a script
-            from .util import outputs_at, wrote
+            from .util import others_first, outputs_at, wrote
+            others_first(path)
+        os.replace(tmp, path)
+        if __package__:
             wrote(path)
             outputs_at(folder)   # of a launch record: the worker can only be ended with it
     except BaseException:

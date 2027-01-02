@@ -2,7 +2,7 @@ package parity
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -184,8 +184,13 @@ func TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup(t *testing.T) {
 		if err := os.Rename(run, gone); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.RemoveAll(filepath.Join(home, ".local/state/ajx/kept", fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Join(base, "trial", "out"))))[:12], "reports")); err != nil { // else a-r1 comes back
-			t.Fatal(err)
+		for _, of := range util.GlobIn(home, ".local/state/ajx/kept/*/of") { // else a-r1 comes back
+			if strings.Contains(readFile(of), base64.StdEncoding.EncodeToString([]byte(filepath.Join(base, "trial", "out")))) {
+				gone := filepath.Dir(of) + "/reports"
+				if err := os.RemoveAll(gone); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		state := filepath.Join(gone, "state.json") // it says which cell it was made with
 		data, _ := os.ReadFile(state)

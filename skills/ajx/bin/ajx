@@ -52,7 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, given, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, cargo_folder, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, given, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, owner, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
 from ajx.payers import PAYER_CHANGES, commands_unset, for_commands, for_commands_alone, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
@@ -1584,7 +1584,7 @@ def _starts(args, spec, stages, only_runs, log):
         for warning in warnings:
             print(f"WARNING {warning}", file=sys.stderr)
         plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
-        for note in project_files.held_elsewhere(spec) + calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
+        for note in project_files.held_elsewhere(spec, dry_run=True) + calm + specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan) + specmod.left_out_notes(spec) + specmod.file_check_notes(spec) + unrun_setup.own_notes(spec, plan) + unrun_setup.payer_notes(spec, plan, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1905,10 +1905,11 @@ def _trial_of(out, spec):
     trial file is gone or has an error."""
     if spec is None:
         try:
-            spec = specmod.load((read_json(out / "matrix-plan.json", {}) or {})["trial_file"], cleanup_only=True)
+            spec = specmod.load(owner.trial_of_plan(out), cleanup_only=True)
         except Exception:  # noqa: BLE001 - a saved folder is read without its trial
             return None
         spec["trial"]["output_dir"] = str(out)
+        owner.note(spec)
     return spec
 
 

@@ -38,6 +38,7 @@ type Reports struct {
 	known   map[string]bool   // attempts of which this process knows each file that is their own
 	mine    bool              // the person asked for what is gone (PutBack)
 	runsWas *os.File          // the folder of the attempts, when the run began
+	trial   *os.File          // and that of the trial
 	undone  M                 // CutFile as this process knows it
 	Owed    func(string) bool // this attempt owes a cleanup: it gets a copy apart, so that it is told and can be done, also when the folder goes
 }
@@ -50,6 +51,9 @@ var holdsSignIns = regexp.MustCompile(`/(?:[a-z]+\.reporter|host-environment)$`)
 
 // outFiles stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json"}
+
+// tables are made from the attempts, each time anew.
+var tables = []string{"index.html", "matrix.json", "matrix.md"}
 
 // ReportsOf is how a run begins.
 func ReportsOf(out string, say func(string)) *Reports {
@@ -89,9 +93,20 @@ func OlderBeside(out string) (names []string) {
 
 // AnotherTrials: these copies are of another trial than the one that its file holds now.
 func AnotherTrials(out string) bool {
-	plan := util.ReadMap(KeptFor(out).Reports() + "/matrix-plan.json")
+	k := KeptFor(out)
+	plan := util.ReadMap(k.Reports() + "/matrix-plan.json")
+	if k.owner != nil {
+		return len(plan) > 0 && (plan["trial_id"] != k.owner["id"] || plan["product"] != k.owner["product"])
+	}
+	if now := util.ReadMap(k.out + "/matrix-plan.json"); len(plan) > 0 && len(now) > 0 && (now["trial_id"] != plan["trial_id"] || now["product"] != plan["product"]) {
+		return true // two trials with one output folder
+	}
 	var doc struct{ Trial M }
-	data, err := os.ReadFile(util.S(plan["trial_file"]))
+	trial := util.S(plan["trial_file"])
+	if at := util.S(util.Get(util.ReadMap(k.Reports()+"/"+folderFile), "trial", "path")); at != "" { // where it lies now
+		trial = filepath.Join(at, filepath.Base(trial))
+	}
+	data, err := os.ReadFile(trial)
 	return err == nil && toml.Unmarshal(data, &doc) == nil && doc.Trial != nil && (doc.Trial["id"] != plan["trial_id"] || doc.Trial["product"] != plan["product"])
 }
 
@@ -154,20 +169,6 @@ func DropApart(token string) {
 	}
 }
 
-// Settle drops one that its folder has under a new name. When its first look at the project is owed, that stays: with it the copies of the person's own files are found.
-func Settle(copied string) {
-	_ = os.Remove(copied + "/state.json") // first: a stop half way leaves nothing that counts
-	entries, _ := os.ReadDir(copied)
-	for _, e := range entries {
-		if dropKept(copied + "/" + e.Name()); e.Name() != "project-files" {
-			_ = os.Remove(copied + "/" + e.Name())
-		}
-	}
-	if !lexistsThere(copied + "/project-files") {
-		DropCopy(copied)
-	}
-}
-
 // DropCopy drops one, and what lies beside the last one.
 func DropCopy(copied string) {
 	dropKept(copied)
@@ -181,25 +182,33 @@ func DropCopy(copied string) {
 	}
 }
 
+// StoreOf is the folder of the store that path lies in.
+func StoreOf(path string) string {
+	rest, _ := strings.CutPrefix(path, KeptHome()+"/")
+	name, _, _ := strings.Cut(rest, "/")
+	return KeptHome() + "/" + name
+}
+
 // AllApart are the attempts in the copies apart of all output folders.
 func AllApart() (copies []string) {
 	eachStore(func(store, _ string) { copies = append(copies, util.GlobIn(store, "apart/*/runs/*")...) })
 	return copies
 }
 
-// Elsewhere are the copies of attempts that ajx has for other output folders than out, apart or not, and the folder of each. None for a copy of ajx's.
+// Elsewhere are the copies of attempts that ajx has for other output folders than out, apart or not, and where each of these lies now. None that is surely another folder's. None for a copy of ajx's.
 func Elsewhere(out string) map[string]string {
 	copies, out := map[string]string{}, Resolve(out)
 	if ApartFrom(out) != "" {
 		return copies
 	}
-	eachStore(func(store, of string) {
-		if of != out {
-			for _, copied := range append(util.GlobIn(store, "reports/runs/*"), util.GlobIn(store, "apart/*/runs/*")...) {
-				copies[copied] = of
+	mine := KeptFor(out)
+	for _, s := range Stores() {
+		if s.Dir != mine.dir && !s.Anothers(mine) {
+			for _, copied := range append(util.GlobIn(s.Dir, "reports/runs/*"), util.GlobIn(s.Dir, "apart/*/runs/*")...) {
+				copies[copied] = s.At()
 			}
 		}
-	})
+	}
 	return copies
 }
 
@@ -213,7 +222,11 @@ func AttemptAt(out, id string) string { return KeptFor(out).at(id) }
 func ApartFrom(place string) (of string) {
 	for _, store := range []string{filepath.Dir(place), filepath.Dir(filepath.Dir(place))} {
 		if filepath.Dir(store) == KeptHome() {
-			of, _ = storedPath(readList(store+"/of"), 1)
+			for _, s := range Stores() {
+				if s.Dir == store {
+					of = s.At()
+				}
+			}
 		}
 	}
 	return of
@@ -231,7 +244,7 @@ func ReportsMiss(copied, there string) bool {
 	if OtherReports(there, copied) {
 		return true
 	}
-	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
+	if state := copied + "/state.json"; !lexistsThere(state) || lexistsThere(there+"/state.json") && (archived(copied) && !sameBytes(state, there+"/state.json") || lastTime(there) > lastTime(copied)) {
 		return false
 	}
 	return len(Missing(copied, there)) > 0
@@ -308,6 +321,9 @@ func lastTimeIn(path string) string {
 // outOwn: what ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as
 // `ajx doctor` does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read.
 func (r *Reports) outOwn() {
+	if !r.begun && !r.kept.holdsAttempts() {
+		return
+	}
 	var older []string
 	aside := r.kept.out + "/replaced/" + randomName()
 	for _, name := range outFiles[1:] {
@@ -320,11 +336,19 @@ func (r *Reports) outOwn() {
 			older = append(older, name)
 		}
 	}
+	for _, name := range tables { // of the same attempts as that plan
+		if path := r.kept.out + "/" + name; slices.Contains(older, "matrix-plan.json") && lexistsThere(path) && !wroteNow(path) && r.moves(path, aside+"/"+name) == nil {
+			older = append(older, name)
+		}
+	}
 	if len(older) > 0 {
 		r.Again = true
 		r.say(fmt.Sprintf("NOTE other files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
 	}
 }
+
+// holdsAttempts: what lies beside them in the store says something about these only. Who deletes them as ajx says can leave it there.
+func (k *Kept) holdsAttempts() bool { return len(util.GlobIn(k.Reports(), "runs/*")) > 0 }
 
 // otherThan: what stands there beside the attempts is older than what ajx wrote last, or was made for another folder. The prompt has no time, and no
 // other ajx writes it.
@@ -495,7 +519,7 @@ func (r *Reports) own(id string) {
 			util.Wrote(path, false)
 			continue
 		}
-		uncut := isPrintedNote(name) && !util.WordsCut(path)
+		uncut := isPrintedNote(name) && TokenOf(from) == TokenOf(to) && !util.WordsCut(path)
 		if none == nil && !uncut && r.goesBack(id, to, false, name) != nil {
 			continue // a full disk: nothing goes back unsaid
 		}
@@ -554,6 +578,20 @@ func (r *Reports) cleaned() bool {
 	was, _ := r.runsWas.Stat() // it is open, so its number is not given again
 	is, err := os.Stat(r.kept.runs())
 	return err != nil || was == nil || !os.SameFile(is, was)
+}
+
+// away: the trial's folder has another name since the run began, and the folder of another trial stands at its path: no earlier attempt comes back into that. One that was
+// removed has no name, so what is there was made anew for it; a disk that tells no birth, as an overlay, does not show that.
+func (r *Reports) away() bool {
+	if r.trial == nil || util.MapOr(r.kept.owner)["born"] == nil || len(util.GlobIn(r.trial.Name(), "*.toml")) == 0 {
+		return false
+	}
+	was, err := r.trial.Stat()
+	if is, gone := os.Stat(r.trial.Name()); err != nil || gone == nil && os.SameFile(was, is) {
+		return false
+	}
+	st, ok := was.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink > 0
 }
 
 // keepFiles gives these files second names in to; came: one that was gone came back.
@@ -640,8 +678,12 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
 	r.undone = r.cuts()
+	for _, name := range tables {
+		util.Wrote(r.kept.out+"/"+name, false) // of this folder: only what comes later is another one's
+	}
 	at := r.kept.runs()
 	r.runsWas, _ = os.Open(at)
+	r.trial, _ = os.Open(util.S(util.MapOr(r.kept.owner)["path"]))
 	r.first = r.filled()
 	r.Leaves(nil)
 	if at != r.kept.out+"/runs" && r.keeps() && r.kept.begin(r.say) == nil && os.MkdirAll(r.kept.Reports(), 0o700) == nil {
@@ -761,6 +803,7 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	if r.runsWas != nil {
 		_ = r.runsWas.Close()
+		_ = r.trial.Close()
 	}
 	if !stays {
 		r.Leaves(r.Owed)
@@ -779,6 +822,9 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.room, r.Again, gone = reportsRoom, false, map[string]string{}
+	if r.away() {
+		return nil, gone, true
+	}
 	r.outOwn()
 	defer r.strangers()
 	defer r.cutsHold()
@@ -793,8 +839,10 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		made, err := 0, error(syscall.ENOENT)
 		madeHere := func() {
 			state := util.ReadMap(there + mark)
-			if place := util.Map(state["place"]); util.S(place["run_dir"]) == there { // no copy of an attempt that was made elsewhere
-				place["dev"], place["ino"] = util.FileID(there)
+			if place := util.Map(state["place"]); util.S(place["run_dir"]) == there || r.mine && place != nil { // no copy of an attempt that was made elsewhere. The path of then stays: the folder was renamed
+				now := Folder(there)
+				place["dev"], place["ino"], place["born"] = now["dev"], now["ino"], now["born"]
+				util.Wrote(there+mark, false) // in its place already
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}

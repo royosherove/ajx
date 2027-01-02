@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -37,16 +36,8 @@ func (n Now) End() string {
 
 // eachStore calls with the folder of each store and the output folder that it is for.
 func eachStore(with func(store, out string)) {
-	place := KeptHome()
-	if place == "" {
-		return
-	}
-	stores, _ := os.ReadDir(place)
-	for _, e := range stores {
-		store := filepath.Join(place, e.Name())
-		if out, ok := storedPath(readList(store+"/of"), 1); e.IsDir() && ok && e.Name() == keptID(out) {
-			with(store, out)
-		}
+	for _, s := range Stores() {
+		with(s.Dir, s.Of)
 	}
 }
 
@@ -62,25 +53,6 @@ func KeptOf(project string) (folders []string, outs map[string]string) {
 	})
 	slices.SortFunc(folders, func(a, b string) int { return cmp.Or(cmp.Compare(at[b], at[a]), cmp.Compare(a, b)) })
 	return folders, outs
-}
-
-// SameFolder: project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so
-// the folder has to be made before ajx wrote then. Where the disk does not tell that, something in it has to be older: a clone or an unpacked folder is newer
-// as a whole. written: these files.
-func SameFolder(place M, project string, written ...string) bool {
-	var last time.Time
-	for _, path := range written {
-		if is, err := os.Stat(path); err == nil && is.ModTime().After(last) {
-			last = is.ModTime()
-		}
-	}
-	dev, ino := util.FileID(project)
-	if ino == "" || ino != util.S(place["ino"]) || dev != util.S(place["dev"]) || last.After(time.Now()) { // the clock went back since
-		return false
-	} else if born := util.Born(project); !born.IsZero() {
-		return born.Before(last)
-	}
-	return HoldsOlder(project, written...)
 }
 
 // HoldsOlder: something in the folder is older than these files.
@@ -272,15 +244,17 @@ func LooksOwed(project string) map[string]string {
 	if project == "" { // no starting files; that is not the current folder
 		return outs
 	}
-	eachStore(func(_, out string) {
-		for _, path := range KeptAt(out).looks() {
+	eachStore(func(store, out string) {
+		for _, path := range keptAt(out, store).looks() {
 			look, err := ReadProjectFiles(path)
 			if err != nil {
 				continue
 			}
 			state := util.ReadMap(filepath.Dir(path) + "/state.json")
 			if look.Folder == Resolve(project) {
-				outs[path] = out
+				if !surelyAnother(util.MapOr(state["project_folder"]), project, path) {
+					outs[path] = out
+				}
 			} else if SameFolder(util.MapOr(state["project_folder"]), Resolve(project), path) {
 				now := Moved(look.Folder, Resolve(project), out)
 				there := now + "/runs/" + filepath.Base(filepath.Dir(path))
@@ -294,23 +268,15 @@ func LooksOwed(project string) map[string]string {
 }
 
 // AwayAt is what to say of an attempt that did not look again and began in the folder with this number, when another one stands there now.
-func AwayAt(out, ino, project string) string {
-	for _, copies := range util.GlobIn(filepath.Dir(KeptFor(out).Reports()), "all-*") {
-		if inoOf(copies) == ino {
-			return inAnother(copies, Resolve(project), "f")
-		}
-	}
-	return ""
-}
-
-// KilledIn are the output folders in which an ajx was killed or a cleanup is owed, by what lies in the store.
-func KilledIn() (outs []string) {
-	eachStore(func(store, out string) {
-		if isDir(store+"/reports/runs") || isDir(store+"/apart") {
-			outs = append(outs, out)
+func AwayAt(out, ino, project string) (away string) {
+	eachStore(func(store, of string) {
+		for _, name := range allsIn(store) {
+			if of == out && away == "" && inoOf(store+"/"+name) == ino {
+				away = inAnother(store+"/"+name, Resolve(project), "f")
+			}
 		}
 	})
-	return outs
+	return away
 }
 
 // Orphan are copies of a project that no report tells of: an ajx was killed, and then the reports were removed.
@@ -318,27 +284,32 @@ type Orphan struct {
 	Store, Out string
 	Places     []string // where the copies lie
 	Away       string   // what to say when they came from another folder
+	Went       bool     // the reports are there: a folder that nobody can tell to be the first one went on with the attempt (runner.settles)
 }
 
 // Orphans of this project.
 func Orphans(project string) (found []Orphan) {
 	eachStore(func(store, out string) {
-		one, now := Orphan{Store: store, Out: out}, out
+		looks := keptAt(out, store).looks()
+		one, now := Orphan{Store: store, Out: out, Went: isDir(out+"/runs") && !lexistsThere(store+"/reports") && len(looks) == 0}, out
 		for _, name := range allsIn(store) {
+			if one.Went && lexistsThere(store+"/"+name+"/held") {
+				continue // the attempt tells of these
+			}
 			head, _, err := readRecords(store + "/" + name + "/marks")
-			if of, ok := storedPath(head, 1); err == nil && ok && (of == Resolve(project) || isOfFolder(store+"/"+name, Resolve(project))) {
+			at := store + "/" + name + "/" + folderFile
+			if of, ok := storedPath(head, 1); err == nil && ok && !surelyAnother(util.ReadMap(at), project, at) && (of == Resolve(project) || isOfFolder(store+"/"+name, Resolve(project))) {
 				now = Moved(of, Resolve(project), out)
 				one.Places = append(one.Places, "`"+store+"/"+name+"/f`")
 				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, Resolve(project), "f"))
 			}
 		}
-		looks := KeptAt(out).looks()
 		if now != out { // what went along with the project is looked at there
 			looks = slices.DeleteFunc(looks, func(path string) bool {
 				return TokenOf(filepath.Dir(path)) == TokenOf(now+"/runs/"+filepath.Base(filepath.Dir(path)))
 			})
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (len(util.GlobIn(store, "reports/runs/*")) == 0 || len(looks) > 0) { // else it was looked at since
+		if len(one.Places) > 0 && (one.Went || !isDir(out+"/runs")) && (one.Went || now == out || len(looks) > 0 || !isDir(now+"/runs")) && (len(util.GlobIn(store, "reports/runs/*")) == 0 || len(looks) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})
