@@ -656,7 +656,7 @@ def put_back_reports(folder):
     lock = runner.acquire_lock(Path(out))
     try:
         back, gone = kept_reports.Reports(out, said.append).put_back()
-        for one in left_worker.look(out):   # its launch record came after the last second name: with it the worker can be ended
+        for one in left_worker.own_of(left_worker.look(out))[0]:   # its launch record came after the last second name: with it the worker can be ended
             path = Path(out) / "runs" / one["run"] / f"{one['stage']}.process.json"
             if one["run"] in back and not os.path.lexists(path):
                 with suppress(OSError, ValueError):
@@ -792,9 +792,8 @@ def _asks_elsewhere(out, asks=True):
         now, trial, has, settle, folder = kept.Now(), str(plan.get("trial_file") or ""), "its reports", "Settle it there", os.path.realpath(out)
         if trial and plan.get("output_dir") and os.path.isfile(at := os.path.normpath(os.path.join(folder, os.path.relpath(trial, str(plan["output_dir"]))))):
             trial = at   # it moved along
-        there, first = any(one[3] for one in found), kept.moved(os.path.realpath(out), of, trial) if trial else ""   # where the trial was then
-        # when another folder came to that path, a worker can be of that one
-        left = left_worker.text([one for one in left_worker.look(of) if not left_worker._comparison(one) and (first == trial or not os.path.lexists(first) or there or one["token"] in [mine for *_, mine in found])], trial, False)
+        there = any(one[3] for one in found)
+        left = left_worker.then(of, trial, [worker for *_, worker in found])
         if owes := [one for one in found if one[1]]:
             has += f", and the cleanup of {listed(owes)} is not confirmed"
         drop = sorted((f"`rm -r {shlex.quote(copy)}`" for _, _, copy, *_ in found if copy), key=os.fsencode)
@@ -866,7 +865,7 @@ def held_there(spec, out, starts=True):
         else:
             way = f"If this folder is not the one that stood there, there{way.removeprefix('Else there')}"
         worker = kept_reports._record(f"{copy}/execute.process.json").get("token")
-        left = left_worker.text([one for one in left_worker.look(of) if one["token"] == worker], trial, False)
+        left = left_worker.then(of, trial, [worker], only=True)
         said.append(f"{name} was made {when}in `{of}`, and {what}. What ajx has of it lies in `{copy}`. {way} {left}".strip())
     return said
 

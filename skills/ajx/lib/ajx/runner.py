@@ -930,8 +930,10 @@ def acquire_lock(out_dir, named=None):
 
 def note_launches(out, named=None):
     """Have each agent that this process starts for the output folder noted outside of it (worker_owner.OUTPUTS)."""
-    worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out),
-                                            "trial": str(named or "").partition("\0")[2]}
+    trial = str(named or "").partition("\0")[2]
+    dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
+    worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out), "trial": trial,
+                                            "trial_folder": {"dev": dev, "ino": ino} if ino else None}
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
@@ -2068,6 +2070,10 @@ class Run(held_sign_in.Holder):
     def refuse_place(self, stages):
         """Raise when these stages (none: a plain run) must not run on an attempt that was made in another
         folder, or whose folder was moved."""
+        if _ajxs_copy(self.run_dir):   # a cleanup of it ends its worker first
+            from . import left_worker   # it imports this module
+            if words := left_worker.of_another(self.process_record, self.spec["path"]):
+                raise specmod.SpecError(f"nothing was run: {words}")
         if not self.made_in:
             return
         kept = bool(self.state.get("paths")) and not self.done("archive")
@@ -6303,7 +6309,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             try:
                 project_files.question(out, mine=True)
             except specmod.SpecError:   # what still works has no time limit, whatever the answer is
-                left_worker._end([one for one in left_worker.look(out, named, every=True) if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
+                left_worker._end([one for one in left_worker.own_of(left_worker.look(out, named, every=True), spec["path"])[0] if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
                                   and kept_reports._record(out / "runs" / one["run"] / "state.json").get("stages", {}).get("execute", {}).get("status") == "running"], log)
                 raise
             if not another:

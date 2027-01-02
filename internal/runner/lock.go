@@ -116,8 +116,11 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 // outside of it (util.HoldOutput); done ends that.
 func NoteLaunches(output string, named ...string) (done func()) {
 	_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
-	at := resolvePath(output)
-	return util.HoldOutput(util.HeldOutput{Names: outputNames(output, named), Output: at, Trial: trial}, filepath.Clean(output), at)
+	at, folder := resolvePath(output), M(nil)
+	if dev, ino := util.FileID(filepath.Dir(trial)); trial != "" && ino != "" {
+		folder = M{"dev": dev, "ino": ino}
+	}
+	return util.HoldOutput(util.HeldOutput{Names: outputNames(output, named), Output: at, Trial: trial, TrialFolder: folder}, filepath.Clean(output), at)
 }
 
 // lockRecord adds who holds the lock: this process, and since when it runs.

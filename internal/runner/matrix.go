@@ -777,7 +777,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		} else {
 			if err := Question(out, true); err != nil {
-				endLeft(slices.DeleteFunc(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), func(l LeftWorker) bool { // it has no time limit, whatever the answer is
+				own, _ := ownLeft(allLeftWorkers(out, true, false, util.S(sp["_output_name"])), util.S(sp["path"]))
+				endLeft(slices.DeleteFunc(own, func(l LeftWorker) bool { // it has no time limit, whatever the answer is
 					return l.comparison() || l.OnRecord == "" || o.OnlyRuns != nil && !slices.Contains(o.OnlyRuns, l.Run) ||
 						len(o.OnlyCells) > 0 && !slices.Contains(o.OnlyCells, l.Run[:max(0, strings.LastIndex(l.Run, "-r"))]) || util.Get(savedState(sp, l.Run), "stages", "execute", "status") != "running"
 				}), log)

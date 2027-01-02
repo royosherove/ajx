@@ -90,7 +90,7 @@ func attemptWorker(runDir, stage string, state M) (string, []string) {
 	if worker != util.WorkerRuns && worker != util.WorkerChildRuns {
 		left = nil // whose they are is not proven
 	}
-	if was := util.S(util.Get(state, "execute", "process_record")); was != "" && !boxed && !lexists(record) && len(LeftWorkers(filepath.Dir(filepath.Dir(filepath.Dir(was))))) == 0 {
+	if was := util.S(util.Get(state, "execute", "process_record")); was != "" && !boxed && !lexists(record) && len(allLeftWorkers(filepath.Dir(filepath.Dir(filepath.Dir(was))), false, false)) == 0 {
 		return util.WorkerHasEnded, nil // the record went with the reports, and its other copy names no worker any more
 	}
 	if util.Get(state, "stages", "execute", "status") != "running" && !isFile(record) { // it came back, and no launch is on record

@@ -1,0 +1,96 @@
+package parity
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// TestParityEndLeftWorkerEndsOnlyItsOwn: two trial folders changed names, or a new one stands at the old path of a renamed one. The command that ends a left
+// worker, typed in a folder or printed for it, ends the worker that was started from that very folder and no other, whichever CLI started it.
+func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
+	for _, c := range []struct{ first, which, scene string }{
+		{"go", "py", "swap"}, {"py", "go", "swap"}, {"go", "go", "swap without reports"}, {"py", "py", "swap without reports"},
+		{"py", "go", "new one"}, {"go", "py", "new one"}, {"go", "go", "renamed"}, {"py", "py", "renamed"},
+	} {
+		t.Run(fmt.Sprint(c), func(t *testing.T) {
+			a := printedTrial(t, `echo $$ > HERE/worker.pid; sleep 300`, "true", "true", "")
+			root := strings.TrimSuffix(a, "/")
+			b, aside := root+"-b/", root+"-aside"
+			defer os.RemoveAll(strings.TrimSuffix(b, "/"))
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			clone := func(at string) {
+				must(os.MkdirAll(at, 0o755))
+				copyTree(t, a+"plugins", at+"plugins")
+				for _, name := range []string{"task-prompt.md", "fixture/a.txt"} {
+					put(t, at+name, readFile(a+name))
+				}
+				put(t, at+"trial.toml", strings.ReplaceAll(readFile(a+"trial.toml"), a, at))
+			}
+			start := func(dir string) int {
+				worker := killedCommand(t, dir, append(ajxArgv(c.first), "run", "trial.toml", "--no-synthesis")...)
+				t.Cleanup(func() { _ = syscall.Kill(worker, syscall.SIGKILL) })
+				if strings.Contains(c.scene, "without reports") {
+					must(os.RemoveAll(dir + "own"))
+				}
+				return worker
+			}
+			swap := strings.HasPrefix(c.scene, "swap")
+			if swap {
+				clone(b)
+			}
+			mine, theirs := start(a), 0
+			if swap {
+				theirs = start(b)
+				must(os.Rename(root, aside))
+				must(os.Rename(root+"-b", root))
+				must(os.Rename(aside, root+"-b"))
+			} else {
+				must(os.Rename(root, root+"-b"))
+			}
+			if c.scene == "new one" {
+				old := a
+				a = b
+				clone(old)
+				a = old
+			}
+			// What stood at a is at b now. At a: another folder, or nothing.
+			if c.scene != "renamed" {
+				said := runCLI(t, c.which, a, "status", "trial.toml")
+				if text := said.stdout + said.stderr; strings.Contains(text, " STILL RUNS, with no time limit") && strings.Contains(text, "trial.toml' --end-left-worker --output '"+a) {
+					t.Errorf("%s", text)
+				}
+				r := runCLI(t, c.which, a, "run", "trial.toml", "--end-left-worker")
+				if text := r.stdout + r.stderr; !strings.Contains(text, "so ajx does not end it from here") || strings.Contains(text, "nothing to end") || !swap && r.code != 1 {
+					t.Errorf("%d %s", r.code, text)
+				}
+				if syscall.Kill(mine, 0) != nil {
+					t.Fatal("the worker of the other folder was ended")
+				}
+				if theirs != 0 && !ended(theirs) {
+					t.Errorf("its own worker still runs: %s", r.stdout+r.stderr)
+				}
+			}
+			args := []string{"run", "trial.toml", "--end-left-worker"}
+			if strings.Contains(c.scene, "without reports") { // the printed line names the path of then
+				printed := regexp.MustCompile(`--end-left-worker --output '([^']+)'`).FindStringSubmatch(runCLI(t, c.which, b, "status", "trial.toml").stdout)
+				if printed == nil {
+					t.Fatal("no command for its own worker")
+				}
+				args = append(args, "--output", printed[1])
+			}
+			r := runCLI(t, c.which, b, args...)
+			if !ended(mine) || !strings.Contains(r.stdout, "ended execute of a-r1") {
+				t.Errorf("its own worker still runs: %d %s", r.code, r.stdout+r.stderr)
+			}
+		})
+	}
+}

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import abandoned, cut_docker, leftover, older, reporter, runner, util, worker_owner
+from . import abandoned, cut_docker, kept, leftover, older, reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -25,17 +25,20 @@ def look(out, named=None, every=False, holds=False):
     """[{path, state, run, stage, pid, at, output, trial, container}] of what may still run for this output folder and that no
     attempt there tells of; with `every` also what one tells of. While an ajx is at work in it, that one looks after its own.
     `holds`: this process has the lock of the report, so no other report is at work."""
-    files = {}
-    for name in runner._output_names(out, named):
-        for path in worker_owner.left_files(name):
-            record = _read(path)
-            if record:
-                files.setdefault(record["token"], (path, record))
+    files, trial, known = {}, str(named or "").partition("\0")[2], _on_record(out)
+    paths = [path for name in runner._output_names(out, named) for path in worker_owner.left_files(name)]
+    if every and trial:   # the folder can have had another name when they were started
+        paths += _left_before(out, trial)
+        paths += [path for token, own in known.items() if token and (_made_here(own) or not worker_owner.copied(own)) for path in worker_owner.left_files(token=str(token))]
+    for path in paths:
+        record = _read(path)
+        if record:
+            files.setdefault(record["token"], (path, record))
     _add_comparisons(out, files)
     if not files:
         return []
     at_work = (runner.live_record(out, named) or {"pid": os.getpid()})["pid"] != os.getpid()
-    known, found, reports = _on_record(out), [], not holds and _report_at_work(out)
+    found, reports = [], not holds and _report_at_work(out)
     for token, (path, record) in sorted(files.items(), key=lambda item: str(item[1][1].get("at"))):
         # `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its number says
         # nothing in another container.
@@ -54,10 +57,93 @@ def look(out, named=None, every=False, holds=False):
         if state == worker_owner.HAS_ENDED:
             worker_owner.forget_left(token)
         else:
-            found.append({"path": str(path), "state": state, "token": token, "on_record": known.get(token, ""), "pid": record["pid"], "container": _container(record),
-                          "copies": str(path.with_name("*-" + path.name.rpartition("-")[2])),
-                          **{key: str(record.get(key) or "").encode("utf-8", "replace").decode() for key in ("run", "stage", "at", "output", "trial")}})
+            found.append(_one(path, record, state, known.get(token, "")))
     return found
+
+
+def _one(path, record, state, on_record=""):
+    return {"path": str(path), "state": state, "token": record["token"], "on_record": on_record, "pid": record["pid"], "container": _container(record),
+            "copies": str(path.with_name("*-" + path.name.rpartition("-")[2])), "trial_folder": record.get("trial_folder"),
+            **{key: str(record.get(key) or "").encode("utf-8", "replace").decode() for key in ("run", "stage", "at", "output", "trial")}}
+
+
+def _left_before(out, trial):
+    """The records of workers that were started for this output folder before the folder of the trial got another name."""
+    found = []
+    for path in worker_owner.left_files():
+        record = _read(path) or {}
+        was = str(record.get("trial") or "")
+        if record.get("trial_folder") and was != trial and os.path.basename(was) == os.path.basename(trial) \
+                and kept.moved(was, trial, str(record.get("output"))) == os.path.realpath(out) and _started_by({**record, "path": str(path), "on_record": ""}, trial)[0]:
+            found.append(path)
+    return found
+
+
+def own_of(left, trial="", named=None):
+    """(those of this trial file, those of another folder). A path is no proof: after two folders changed names, or with a clone at
+    the old path, it leads to the worker of the other one, which nobody here may end."""
+    trial = trial or str(named or "").partition("\0")[2]
+    mine, others = [], []
+    for one in left:
+        is_own, proven = _started_by(one, trial)
+        (mine if is_own else others).append({**one, "unproven": not proven})
+    return mine, others
+
+
+def _started_by(one, trial):
+    """This trial file lies in the very folder that the worker was started from, whatever path it has now. trial: "" when nobody
+    named one: then the folder has to be still at its path, or nothing is there. Returns (whether, whether that is proven)."""
+    on_record = bool(one["on_record"]) and _made_here(one["on_record"])
+    if not trial:
+        trial = one["trial"]
+        if on_record or not os.path.lexists(os.path.dirname(trial)):
+            return True, True
+    folder, was = os.path.dirname(trial), one.get("trial_folder") if isinstance(one.get("trial_folder"), dict) else {}
+    if was and util.file_id(folder) != (was.get("dev"), was.get("ino")):
+        return False, True
+    if not was or not kept._born(folder):   # of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
+        return on_record, on_record
+    return kept.same_folder(was, folder, one["path"]), True
+
+
+def _made_here(record):
+    """The launch record lies in the very folder of its attempt, not in a copy."""
+    at = Path(record).parent
+    state = older.read(at / "state.json")
+    if not (isinstance(state.get("place"), dict) and state["place"].get("ino")):   # the call of a report, or an older ajx
+        return not worker_owner.copied(record)
+    return not runner.made_elsewhere(at, state)
+
+
+def leave(others):
+    """What to say of workers that are not surely of this folder, which ajx leaves alone."""
+    said = []
+    for one in others:
+        (name,), unsure = _names([one])
+        hand = ", ".join(not unsure and worker_owner.worker_left(one["path"]) or []) or "it"
+        said.append(f"{name} {'MAY STILL RUN' if unsure else 'STILL RUNS'}, for {one['output']}. ajx has no proof that it was started from this folder (two folders can have changed names, "
+                    "this one can be a new copy or on another disk, or an older ajx started it), so ajx does not end it from here. If its folder has another name now, type "
+                    f"`ajx run <its trial file> --end-left-worker` there. If it is of this folder, or its own was deleted, end {hand} by hand.{''.join(unsure)}")
+    return " ".join(said)
+
+
+def then(of, trial, workers, only=False):
+    """What to say of the workers that were left for the output folder `of`, where the folder of this trial can have been then: of its own ones
+    (only: of these), and of those of `workers` also when they are of another folder."""
+    mine, others = own_of(look(of), trial)
+    return " ".join(filter(None, (text([one for one in mine if (one["token"] in workers if only else not _comparison(one))], trial, False),
+                                  leave([one for one in others if one["token"] in workers]))))
+
+
+def of_another(path, trial):
+    """leave() for the worker whose launch record lies at path, when it may still run and is of another folder than this trial; else ""."""
+    token = (_read(path) or {}).get("token")
+    for copy in worker_owner.left_files(token=token) if token else ():
+        if record := _read(copy):
+            one = _one(copy, record, _state(copy, record))
+            if one["state"] != worker_owner.HAS_ENDED and not _started_by(one, trial)[0]:
+                return leave([one])
+    return ""
 
 
 def _comparison(one):
@@ -257,6 +343,19 @@ def text(left, trial="", own=None, cli="ajx"):
     """What a person has to hear before a start; "" when nothing is left."""
     if not left:
         return ""
+    names, unsure = _names(left)
+    runs = "MAY STILL RUN" if len(unsure) == len(left) else "STILL RUNS" if len(left) == 1 else "STILL RUN"
+    if _comparison(left[0]):
+        return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and nothing uses its "
+                f"answer. End it with: {command(left, trial, own, cli)}"
+                + (" (`ajx run` and `ajx report` end it too, before they go on)." if own and len(unsure) < len(left) else ".") + "".join(unsure))
+    return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and its reports in {left[0]['output']} were "
+            f"removed, moved or replaced since. A start now would be a second one beside it. End it with: "
+            f"{command(left, trial, own, cli)} (or put the moved folder back: `ajx run` then ends it and finishes that attempt).{''.join(unsure)}")
+
+
+def _names(left):
+    """The name of each of them, and for those that ajx cannot reach what to do when that is another program."""
     names, unsure = [], []
     for one in left:
         what = COMPARISON if _comparison(one) else f"the worker of {one['run']}" if one["stage"] == "execute" \
@@ -268,14 +367,7 @@ def text(left, trial="", own=None, cli="ajx"):
             files = ([] if one["path"] == one["on_record"] else [one["copies"]]) + ([one["on_record"]] if _comparison(one) and one["on_record"] else [])
             unsure.append(f" ajx cannot reach pid {one['pid']}, so this is not certain. If that is another program now (a restart, a "
                           f"new container), delete {' and '.join(files)} and go on.")
-    runs = "MAY STILL RUN" if len(unsure) == len(left) else "STILL RUNS" if len(left) == 1 else "STILL RUN"
-    if _comparison(left[0]):
-        return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and nothing uses its "
-                f"answer. End it with: {command(left, trial, own, cli)}"
-                + (" (`ajx run` and `ajx report` end it too, before they go on)." if own and len(unsure) < len(left) else ".") + "".join(unsure))
-    return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and its reports in {left[0]['output']} were "
-            f"removed, moved or replaced since. A start now would be a second one beside it. End it with: "
-            f"{command(left, trial, own, cli)} (or put the moved folder back: `ajx run` then ends it and finishes that attempt).{''.join(unsure)}")
+    return names, unsure
 
 
 def refuse(spec, cli="ajx"):
@@ -286,10 +378,13 @@ def refuse(spec, cli="ajx"):
 
 
 def texts(out, named=None, trial="", own=None, cli="ajx"):
-    """text() for an output folder: why a start would be refused, and what else is left there and blocks none (_comparison)."""
-    left = look(out, named)
+    """text() for an output folder: why a start would be refused, and what else is left there and blocks none (_comparison, or surely
+    of another folder)."""
+    left, others = own_of(look(out, named), trial, named)
     calls = [one for one in left if _comparison(one)]
-    return text([one for one in left if one not in calls], trial, own, cli), text(calls, trial, own, cli)
+    doubt = [one for one in others if one["unproven"] and not _comparison(one)]
+    return (" ".join(filter(None, (text([one for one in left if one not in calls], trial, own, cli), leave(doubt)))),
+            " ".join(filter(None, (text(calls, trial, own, cli), leave([one for one in others if one not in doubt])))))
 
 
 def problems_of(spec, cli="ajx"):
@@ -301,7 +396,11 @@ def problems_of(spec, cli="ajx"):
 def end(out, named, log, every=True):
     """End them, each through its owner, which proves itself with the record's token: no process is signalled by its number.
     `every`: also what an attempt tells of. Returns (how many ended, how many may still run)."""
-    ended, failed = _end(look(out, named, every), log)
+    mine, others = own_of(look(out, named, every), named=named)
+    ended, failed = _end(mine, log)
+    if every and others:
+        log(leave(others))
+        failed += not ended
     for path in sorted(Path(out).glob("runs/*/state.json")) if every else ():   # the copy in /tmp went with its docker client
         run_dir, state = path.parent, older.read(path)
         words = leftover.container_left(run_dir, state)
@@ -318,13 +417,13 @@ def end(out, named, log, every=True):
 def end_comparison(out, named, log, holds=False):
     """End the call of a killed report before another report or run goes on. One that gives no answer is left to end(), which
     waits for it."""
-    _end([one for one in look(out, named, holds=holds) if _comparison(one) and one["state"] != worker_owner.NOT_CERTAIN], log)
+    _end([one for one in own_of(look(out, named, holds=holds), named=named)[0] if _comparison(one) and one["state"] != worker_owner.NOT_CERTAIN], log)
 
 
 def end_lost_comparison(spec, log):
     """That for a call whose record went with the reports. (The others end under the lock of the report: a new call has the
     same record.)"""
-    _end([one for one in look(spec["trial"]["output_dir"], spec.get("_output_name"))
+    _end([one for one in own_of(look(spec["trial"]["output_dir"], spec.get("_output_name")), spec["path"])[0]
           if _comparison(one) and not one["on_record"] and one["state"] != worker_owner.NOT_CERTAIN], log)
 
 

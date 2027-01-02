@@ -1018,9 +1018,9 @@ def _load_record(path):
 # killed ajx while its worker goes on (`rm -rf ajx-reports`, `git clean -fdx`), and a start must still know of it. It goes
 # when the worker is on record as ended. The same files as in internal/util/left.go, in a folder of their own: /tmp can hold
 # thousands of others, and the page asks every second. /tmp, not TMPDIR: every start must look in one place.
-# shortcut: none where /tmp cannot be written, and none that a trial finds after its own folder got another name.
+# shortcut: none where /tmp cannot be written.
 LEFT_DIR = "/tmp"
-OUTPUTS = {}   # output folder that this process holds -> {"names", "output", "trial"}: runner.acquire_lock
+OUTPUTS = {}   # output folder that this process holds -> {"names", "output", "trial", "trial_folder"}: runner.acquire_lock
 
 
 def left_folder():
@@ -1076,7 +1076,8 @@ def _copy_record(path, record, container):
     for folder, held in OUTPUTS.items():
         if path.startswith(folder + os.sep):
             whole = {**record, "output": held["output"], "trial": held["trial"], "run": os.path.basename(os.path.dirname(path)),
-                     "stage": os.path.basename(path).removesuffix(".process.json"), "at": _stamp(), **({"container": container} if container else {})}
+                     "stage": os.path.basename(path).removesuffix(".process.json"), "at": _stamp(), **({"container": container} if container else {}),
+                     **({"trial_folder": held["trial_folder"]} if held.get("trial_folder") else {})}   # by its number on the disk: another folder can get its path
             for name in held["names"]:
                 try:
                     if _own_folder(left_folder()):

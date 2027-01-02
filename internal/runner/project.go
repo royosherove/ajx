@@ -493,10 +493,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 		if rel, err := filepath.Rel(util.S(plan["output_dir"]), trial); err == nil && isFile(filepath.Join(spec.Resolve(out), rel)) {
 			trial = filepath.Join(spec.Resolve(out), rel) // it moved along
 		}
-		first := spec.Moved(spec.Resolve(out), of, trial)                             // where the trial was then
-		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool { // when another folder came to that path, a worker can be of that one
-			return l.comparison() || first != trial && lexists(first) && !there[of] && !slices.Contains(workers[of], l.Token)
-		}), trial, false)
+		left := leftThen(of, trial, func(l LeftWorker) bool { return !l.comparison() }, workers[of])
 		if len(owed[of]) > 0 {
 			has = "its reports, and the cleanup of " + list(owed[of]) + " is not confirmed"
 		}
@@ -526,6 +523,15 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// leftThen is what to say of the workers that were left for the output folder of, where the folder of this trial can have been then: of its own ones (wanted), and of
+// the attempts told of (workers) also when they are of another folder.
+func leftThen(of, trial string, wanted func(LeftWorker) bool, workers []string) string {
+	own, others := ownLeft(allLeftWorkers(of, false, false), trial)
+	own = slices.DeleteFunc(own, func(l LeftWorker) bool { return !wanted(l) })
+	others = slices.DeleteFunc(others, func(l LeftWorker) bool { return !slices.Contains(workers, l.Token) })
+	return strings.TrimSpace(LeftText(own, trial, false) + " " + LeaveText(others))
 }
 
 // heldThere has a line for each attempt of this trial that ajx holds from another place, when this folder can be the one that it was made in: its cleanup is owed, or
@@ -590,9 +596,8 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		} else {
 			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
 		}
-		left := LeftText(slices.DeleteFunc(LeftWorkers(of), func(l LeftWorker) bool {
-			return l.Token != util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"])
-		}), trial, false)
+		worker := util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"])
+		left := leftThen(of, trial, func(l LeftWorker) bool { return l.Token == worker }, []string{worker})
 		lines = append(lines, strings.TrimSpace(fmt.Sprintf("%s was made %sin `%s`, and %s. What ajx has of it lies in `%s`. %s %s", id, when, of, what, copied, way, left)))
 	}
 	return lines
