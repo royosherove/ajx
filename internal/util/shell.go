@@ -1,6 +1,9 @@
 package util
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // ShellQuote quotes one argument for a POSIX shell, matching shlex.quote.
 // It leaves only the ASCII shell-safe character set unquoted.
@@ -26,6 +29,14 @@ func ShellJoin(argv []string) string {
 	return strings.Join(out, " ")
 }
 
+var passwordInAddress = regexp.MustCompile(`((?:^|://)[^/?#:\s]*):[^/?#\s]*@`) // docker takes one without tcp:// too
+
+// WithoutPassword is an address of docker, or docker's words with one, without the password in it: docker does not use one, and refuses
+// it for ssh. Its user stays.
+func WithoutPassword(address string) string {
+	return passwordInAddress.ReplaceAllString(address, "$1@")
+}
+
 // DockerPlace says which docker the variables of a container record name, also as
 // the command that a person types in any shell; no variables: not known.
 func DockerPlace(env map[string]string) (where map[string]string, docker string) {
@@ -36,7 +47,7 @@ func DockerPlace(env map[string]string) (where map[string]string, docker string)
 			docker = "env -u DOCKER_HOST " + docker
 		}
 	}
-	if host := env["DOCKER_HOST"]; host != "" { // docker takes it before the other
+	if host := WithoutPassword(env["DOCKER_HOST"]); host != "" { // docker takes it before the other; an older ajx recorded the password too
 		where["DOCKER_HOST"], docker = host, "docker --host "+ShellQuote(host)
 	}
 	return where, docker

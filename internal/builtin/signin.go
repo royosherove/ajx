@@ -472,7 +472,7 @@ func AskDocker(rn plugin.Runner, env map[string]string, ask func(argv ...string)
 		return "docker is not on the PATH that this trial gives the worker (" + env["PATH"] + ")", ""
 	}
 	if p := ask("docker", "ps", "-q"); !p.OK {
-		return "Docker does not answer (" + p.Failure() + "): " + util.OneLine(p.Output, 300), ""
+		return "Docker does not answer (" + p.Failure() + "): " + util.OneLine(util.WithoutPassword(p.Output), 300), ""
 	}
 	image := util.Str(rn.Base().Conf["image"])
 	if !ask("docker", "image", "inspect", image).OK {

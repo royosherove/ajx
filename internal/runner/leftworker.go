@@ -307,7 +307,7 @@ func (l LeftWorker) docker(limit time.Duration, args ...string) (said, problem s
 	var out, errText strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errText
 	if err := util.Answered(cmd.Run()); err != nil {
-		return "", util.OrStr(util.Tail(strings.TrimSpace(errText.String()), 300), err.Error())
+		return "", util.OrStr(util.Tail(util.WithoutPassword(strings.TrimSpace(errText.String())), 300), err.Error())
 	}
 	return strings.TrimSpace(out.String()), ""
 }

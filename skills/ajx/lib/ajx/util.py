@@ -437,10 +437,16 @@ UNPROVEN = "stopped_unproven"
 ENDED = "the worker and every process it started have ended"
 
 
+def without_password(address):
+    """An address of docker, or docker's words with one, without the password in it: docker does not use one, and refuses it for ssh. Its user stays."""
+    return re.sub(r"((?:^|://)[^/?#:\s]*):[^/?#\s]*@", r"\1@", address)   # docker takes one without tcp:// too
+
+
 def docker_place(env):
     """Which docker the variables of a container record name ({}: not known), also as the command that a person types in any shell."""
     env = {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT") and value}
-    if host := env.get("DOCKER_HOST"):   # docker takes it before the other
+    if host := without_password(env.get("DOCKER_HOST", "")):   # docker takes it before the other; an older ajx recorded the password too
+        env["DOCKER_HOST"] = host
         return env, f"docker --host {shlex.quote(host)}"
     if name := env.get("DOCKER_CONTEXT"):   # "default" means DOCKER_HOST, where the shell has one
         return env, f"{'env -u DOCKER_HOST ' if name == 'default' else ''}docker --context {shlex.quote(name)}"

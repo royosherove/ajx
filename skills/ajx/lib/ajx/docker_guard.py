@@ -435,18 +435,18 @@ def _where(run, ident):
     """Names it for the person: context (address, server)."""
     lines = _asks(run, "context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}")
     name, _, address = lines[0].partition("\t") if len(lines) == 1 else ("default", "", "address unknown")
-    address = re.sub(r"(?s)^(\w+://[^/?#]+)[/?#].+", r"\1/...", address)   # what follows the host can be a secret. A socket has no host
+    address = re.sub(r"(?s)^(\w+://[^/?#]+)[/?#].+", r"\1/...", util.without_password(address))   # what follows the host can be a secret. A socket has no host
     return f"{name} ({address}, server {ident[:8]})"
 
 
 def _moved(run, ident):
-    return f"docker led to another server than when this attempt began: {_where(run, ident)}, and not {run.state['docker_seen'].get('at') or ''}"
+    return f"docker led to another server than when this attempt began: {_where(run, ident)}, and not {util.without_password(run.state['docker_seen'].get('at') or '')}"   # an older ajx kept it
 
 
 def _usual(run):
     """What leads a command to its docker, as the script writes it."""
     env = _here(run, run.docker_ctx)[1]
-    return f"{env.get('DOCKER_HOST', '')} {env.get('DOCKER_CONTEXT', '')} {env.get('DOCKER_CONFIG') or env.get('HOME', '') + '/.docker'}"
+    return f"{util.without_password(env.get('DOCKER_HOST', ''))} {env.get('DOCKER_CONTEXT', '')} {env.get('DOCKER_CONFIG') or env.get('HOME', '') + '/.docker'}"
 
 
 def _right(run, ident):
@@ -469,7 +469,7 @@ def _said_yes(run, ident):
 
 def held_elsewhere(run):
     ident = _which(run) or "unknown"
-    then = run.state["docker_seen"].get("at") or ""
+    then = util.without_password(run.state["docker_seen"].get("at") or "")
     name, back = then.partition(" (")[0], "Lead docker back to that server"
     if name and not _where(run, ident).startswith(name + " ("):
         back += f" (`docker context use {shlex.quote(name)}`)"
