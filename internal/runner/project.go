@@ -938,6 +938,12 @@ func PutBackReports(folder string) (said string, err error) {
 		return "", err
 	}
 	defer lock.Close()
+	_, others := ownLeft(allLeftWorkers(out, true, false), "") // a run ends the worker of what is put back
+	if others = slices.DeleteFunc(others, func(l LeftWorker) bool {
+		return util.S(util.ReadMap(filepath.Join(folder, "runs", l.Run, "execute.process.json"))["token"]) != l.Token
+	}); len(others) > 0 {
+		return "", spec.Errorf("nothing was put back: %s", LeaveText(others))
+	}
 	back, gone := spec.ReportsOf(out, func(line string) { said += line + "\n" }).PutBack()
 	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
 		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {

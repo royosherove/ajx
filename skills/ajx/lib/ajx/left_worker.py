@@ -38,6 +38,9 @@ def look(out, named=None, every=False, holds=False):
     if not files:
         return []
     at_work = (runner.live_record(out, named) or {"pid": os.getpid()})["pid"] != os.getpid()
+    there = (runner.live_record(out, named) or {}).get("trial_folder") if at_work and trial else None
+    if isinstance(there, dict):   # the second lock goes by the path: that ajx can be at work in a folder that had it before
+        at_work = there.get("ino") == (runner.number_of(trial) or {}).get("ino")
     found, reports = [], not holds and _report_at_work(out)
     for token, (path, record) in sorted(files.items(), key=lambda item: str(item[1][1].get("at"))):
         # `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its number says
@@ -100,7 +103,9 @@ def _started_by(one, trial):
             return True, True
     folder, was = os.path.dirname(trial), one.get("trial_folder") if isinstance(one.get("trial_folder"), dict) else {}
     if was and util.file_id(folder) != (was.get("dev"), was.get("ino")):
-        return on_record and older.read(Path(one["on_record"]).with_name("state.json")).get("place") == "here", True   # a person says so: see Run.refuse_place
+        # A person says so (see Run.refuse_place), or only the trial's folder was made anew: what lies in the output folder is at its place, and a run ends it.
+        return on_record and (older.read(Path(one["on_record"]).with_name("state.json")).get("place") == "here"
+                              or trial == one["trial"] and os.path.realpath(one["on_record"]).startswith(one["output"] + "/")), True
     if not was or not kept._born(folder):   # of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
         return on_record, on_record
     return kept.same_folder(was, folder, one["path"]), True

@@ -913,9 +913,10 @@ def acquire_lock(out_dir, named=None):
             except LockedError:
                 release_lock(path)
                 raise
-            if start := _trial_path(named)[0]:   # one file for each folder: two runs of a trial can be at work at once
+            start, trial = _trial_path(named)
+            if start:   # one file for each folder: two runs of a trial can be at work at once
                 with suppress(LockedError):
-                    _lock_beside_as(path, _trial_folder(start, path.parent))
+                    _lock_beside_as(path, _trial_folder(start, path.parent), trial)
             return path
         finally:
             if fd is not None:
@@ -931,9 +932,14 @@ def acquire_lock(out_dir, named=None):
 def note_launches(out, named=None):
     """Have each agent that this process starts for the output folder noted outside of it (worker_owner.OUTPUTS)."""
     trial = str(named or "").partition("\0")[2]
-    dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
     worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out), "trial": trial,
-                                            "trial_folder": {"dev": dev, "ino": ino} if ino else None}
+                                            "trial_folder": number_of(trial)}
+
+
+def number_of(trial):
+    """The folder of a trial file by its number on the disk, or None."""
+    dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
+    return {"dev": dev, "ino": ino} if ino else None
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
@@ -1135,11 +1141,12 @@ def beside_why(out, info):
 def _lock_beside(lock, names):
     """Take the second lock under each of the names. A caller that is refused releases what was taken."""
     _BESIDE[str(lock)] = []
+    trial = next(filter(None, (name.partition("\0")[2] for name in names)), "")   # one of them names it, see spec.output_name
     for name in names:
-        _lock_beside_as(lock, _beside_path(name))
+        _lock_beside_as(lock, _beside_path(name), trial)
 
 
-def _lock_beside_as(lock, path):
+def _lock_beside_as(lock, path, trial=""):
     for attempt in range(10):
         fd = _open_beside(path, os.O_RDWR | os.O_CREAT)
         if fd is None:
@@ -1157,7 +1164,7 @@ def _lock_beside_as(lock, path):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
             os.ftruncate(fd, 0)
-            os.write(fd, (json.dumps({**_record_of_this(), "output": os.path.realpath(lock.parent)}) + "\n").encode())
+            os.write(fd, (json.dumps({**_record_of_this(), "output": os.path.realpath(lock.parent), "trial_folder": number_of(trial)}) + "\n").encode())
             kept = True
         except FileNotFoundError:
             continue

@@ -1381,7 +1381,8 @@ number on the disk and by when it was made, not by its path: a renamed folder en
 worker under the new name, and never that of a folder that has its old name now. Where ajx
 has no proof (a clone or a fresh checkout at the same path, a folder moved to another disk,
 a worker that an older ajx started and whose reports are gone), it ends nothing, says so and names
-the process, so that you can end it by hand. No process is ended by its number alone. When ajx cannot reach the worker (after a restart, in a new
+the process, so that you can end it by hand. `ajx put-back` brings no reports back while such a worker runs, for a run
+of them would end it. No process is ended by its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.
 
 The model call that compares the attempts goes on too when `ajx report` is killed, or

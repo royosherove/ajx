@@ -72,6 +72,13 @@ func TestParityEndLeftWorkerEndsOnlyItsOwn(t *testing.T) {
 				if text := r.stdout + r.stderr; !strings.Contains(text, "so ajx does not end it from here") || strings.Contains(text, "nothing to end") || !swap && r.code != 1 {
 					t.Errorf("%d %s", r.code, text)
 				}
+				if back := regexp.MustCompile("`ajx put-back ([^`]+)`").FindStringSubmatch(said.stdout); back != nil { // a run would end the worker of what it brings
+					if r := runCLI(t, c.which, a, "put-back", back[1]); r.code == 0 || !strings.Contains(r.stdout+r.stderr, "nothing was put back: the worker of a-r1") {
+						t.Errorf("%d %s", r.code, r.stdout+r.stderr)
+					}
+				} else if c.scene == "new one" {
+					t.Error("no way back is printed: this test looks at nothing")
+				}
 				if syscall.Kill(mine, 0) != nil {
 					t.Fatal("the worker of the other folder was ended")
 				}

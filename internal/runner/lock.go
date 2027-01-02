@@ -101,8 +101,8 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 			l.Close()
 			return nil, err
 		}
-		if path, _ := trialPath(named); path != "" { // one file for each folder: two runs of a trial can be at work at once
-			if own, _ := lockBesideAs(output, trialFolder(path, output)); own != nil {
+		if path, trial := trialPath(named); path != "" { // one file for each folder: two runs of a trial can be at work at once
+			if own, _ := lockBesideAs(output, trialFolder(path, output), trial); own != nil {
 				l.beside = append(l.beside, *own)
 			}
 		}
@@ -116,11 +116,17 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 // outside of it (util.HoldOutput); done ends that.
 func NoteLaunches(output string, named ...string) (done func()) {
 	_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
-	at, folder := resolvePath(output), any(nil)
-	if dev, ino := util.FileID(filepath.Dir(trial)); trial != "" && ino != "" {
-		folder = M{"dev": dev, "ino": ino}
+	at := resolvePath(output)
+	return util.HoldOutput(util.HeldOutput{Names: outputNames(output, named), Output: at, Trial: trial, TrialFolder: numberOf(trial)}, filepath.Clean(output), at)
+}
+
+// numberOf is the folder of a trial file by its number on the disk; nil: there is none.
+func numberOf(trial string) any {
+	dev, ino := util.FileID(filepath.Dir(trial))
+	if trial == "" || ino == "" {
+		return nil
 	}
-	return util.HoldOutput(util.HeldOutput{Names: outputNames(output, named), Output: at, Trial: trial, TrialFolder: folder}, filepath.Clean(output), at)
+	return M{"dev": dev, "ino": ino}
 }
 
 // lockRecord adds who holds the lock: this process, and since when it runs.
@@ -409,8 +415,14 @@ func BesideWhy(output string, record M) string {
 // lockBeside takes the second lock under each of the names, or under none.
 func lockBeside(output string, names []string) (besideLocks, error) {
 	var locks besideLocks
+	trial := ""
+	for _, name := range names { // one of them names it, see spec.OutputName
+		if _, path, found := strings.Cut(name, "\x00"); found {
+			trial = path
+		}
+	}
 	for _, name := range names {
-		l, err := lockBesideAs(output, besidePath(name))
+		l, err := lockBesideAs(output, besidePath(name), trial)
 		if err != nil {
 			locks.release()
 			return nil, err
@@ -422,7 +434,7 @@ func lockBeside(output string, names []string) (besideLocks, error) {
 	return locks, nil
 }
 
-func lockBesideAs(output, path string) (*besideLock, error) {
+func lockBesideAs(output, path, trial string) (*besideLock, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		f := openBeside(path, os.O_RDWR|os.O_CREATE)
 		if f == nil {
@@ -446,7 +458,7 @@ func lockBesideAs(output, path string) (*besideLock, error) {
 			continue
 		}
 		// The record only words a refusal: the kernel lock decides.
-		if data, err := util.MarshalIndent(lockRecord(M{"output": output})); err == nil && f.Truncate(0) == nil {
+		if data, err := util.MarshalIndent(lockRecord(M{"output": output, "trial_folder": numberOf(trial)})); err == nil && f.Truncate(0) == nil {
 			_, _ = f.Write(data)
 		}
 		return &besideLock{path, f}, nil

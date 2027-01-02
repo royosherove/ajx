@@ -655,6 +655,10 @@ def put_back_reports(folder):
     os.makedirs(out, exist_ok=True)
     lock = runner.acquire_lock(Path(out))
     try:
+        # a run ends the worker of what is put back
+        if others := [one for one in left_worker.own_of(left_worker.look(out, every=True))[1]
+                      if kept_reports._record(f"{folder}/runs/{one['run']}/execute.process.json").get("token") == one["token"]]:
+            return "", f"nothing was put back: {left_worker.leave(others)}"
         back, gone = kept_reports.Reports(out, said.append).put_back()
         for one in left_worker.own_of(left_worker.look(out))[0]:   # its launch record came after the last second name: with it the worker can be ended
             path = Path(out) / "runs" / one["run"] / f"{one['stage']}.process.json"

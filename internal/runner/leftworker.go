@@ -79,7 +79,9 @@ func (l LeftWorker) startedBy(trial string) (own, proven bool) {
 	folder, then := filepath.Dir(trial), util.Map(l.TrialFolder)
 	dev, ino := util.FileID(folder)
 	if len(then) > 0 && (dev != then["dev"] || ino != then["ino"]) {
-		return onRecord && util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here", true // a person says so: see placeProblem
+		// A person says so (see placeProblem), or only the trial's folder was made anew: what lies in the output folder is at its place, and a run ends it.
+		return onRecord && (util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here" ||
+			trial == l.Trial && strings.HasPrefix(resolvePath(l.OnRecord), l.Output+"/")), true
 	} else if len(then) == 0 || bornAt(folder).IsZero() { // of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
 		return onRecord, onRecord
 	}
@@ -146,6 +148,9 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 	}
 	live, _ := LockRecord(resolvePath(output), named...)
 	atWork := live != nil && RecordRuns(live) && lockPid(live["pid"]) != os.Getpid()
+	if _, trial := trialPath(named); atWork && util.Map(live["trial_folder"]) != nil && trial != "" { // the second lock goes by the path: that ajx can be at work in a folder that had it before
+		atWork = util.S(util.Map(live["trial_folder"])["ino"]) == util.S(util.Map(numberOf(trial))["ino"])
+	}
 	var found []LeftWorker
 	reports := !holds && reportAtWork(output)
 	for token, left := range files {
