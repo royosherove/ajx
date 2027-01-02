@@ -19,8 +19,7 @@ import (
 // skills/ajx/lib/ajx/worker_owner.py, in a folder of their own: /tmp can hold
 // thousands of others, and the page asks every second. /tmp, not TMPDIR: every
 // start must look in one place.
-// shortcut: none where /tmp cannot be written, and none that a trial finds after
-// its own folder got another name.
+// shortcut: none where /tmp cannot be written.
 
 // LeftDir is where that folder is.
 var LeftDir = "/tmp"
@@ -34,6 +33,8 @@ type LeftRecord struct {
 	Stage     string         `json:"stage"`
 	At        string         `json:"at"`
 	Container *LeftContainer `json:"container,omitempty"`
+	// TrialFolder is the folder of the trial file by its number on the disk (dev, ino): another folder can get its path.
+	TrialFolder any `json:"trial_folder,omitempty"` // a map; any, so that a damaged one does not hide the worker
 }
 
 // LeftContainer is where the agent itself runs, when the process that ajx
@@ -47,6 +48,7 @@ type LeftContainer struct {
 type HeldOutput struct {
 	Names         []string // those by which a start finds the folder
 	Output, Trial string
+	TrialFolder   any // LeftRecord.TrialFolder
 }
 
 var heldOutputs sync.Map // folder -> HeldOutput
@@ -98,7 +100,7 @@ func copyLaunch(path string, rec ProcessRecord, container *LeftContainer) {
 		}
 		held := value.(HeldOutput)
 		whole := LeftRecord{ProcessRecord: rec, Output: held.Output, Trial: held.Trial, Run: filepath.Base(filepath.Dir(path)),
-			Stage: strings.TrimSuffix(filepath.Base(path), ".process.json"), At: Now(), Container: container}
+			Stage: strings.TrimSuffix(filepath.Base(path), ".process.json"), At: Now(), Container: container, TrialFolder: held.TrialFolder}
 		data, err := json.Marshal(whole)
 		for _, name := range held.Names {
 			if err == nil && ownFolder(leftFolder()) {

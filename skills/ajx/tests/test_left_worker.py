@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from ajx import left_worker, runner, spec as specmod, util, worker_owner  # noqa: E402
+from ajx import kept, left_worker, runner, spec as specmod, util, worker_owner  # noqa: E402
 
 
 class LeftRecordTest(unittest.TestCase):
@@ -36,11 +36,12 @@ class LeftRecordTest(unittest.TestCase):
         self.addCleanup(self.stranger.wait)
         self.addCleanup(self.stranger.kill)
         self.out = self.dir / "out"
-        self.name = specmod.output_name("/t/trial.toml", str(self.out))
+        self.trial = str(self.dir / "trial.toml")
+        self.name = specmod.output_name(self.trial, str(self.out))
 
     def keep(self, text=None, **more):
         record = {"version": 1, "pid": self.stranger.pid, "host": socket.gethostname(), "started": "another start", "token": "a" * 64,
-                  "socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": False, "output": str(self.out), "trial": "/t/trial.toml",
+                  "socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": False, "output": str(self.out), "trial": self.trial, "trial_folder": dict(zip(("dev", "ino"), util.file_id(self.dir))),
                   "run": "c-r1", "stage": "execute", "at": "2026-01-01T00:00:00Z", **more}
         path = worker_owner.left_folder() / worker_owner.left_name(self.name, record["token"])
         path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -57,13 +58,38 @@ class LeftRecordTest(unittest.TestCase):
                 text = left_worker.text(left_worker.look(self.out, self.name), own=True)
                 self.assertIn(" MAY STILL RUN, ", text)
                 self.assertIn(f"delete {path.with_name('*-' + path.name.rpartition('-')[2])} and go on.", text)
-                self.assertIn("ajx run '/t/trial.toml' --end-left-worker", text)
+                self.assertIn(f"ajx run '{self.trial}' --end-left-worker", text)
                 self.assertIn(f"--end-left-worker --output '{self.out}'", left_worker.text(left_worker.look(self.out, self.name), own=False))
                 if "host" in more:   # the other one waits for its owner's answer
                     self.assertEqual(left_worker.end(self.out, self.name, lambda line: None), (0, 1))
                 path.unlink()
                 self.assertEqual(left_worker.look(self.out, self.name), [])
         self.assertIsNone(self.stranger.poll())
+
+    def test_only_the_folder_that_started_it_ends_it(self):
+        """A path is no proof of whose worker it is. internal/runner/leftworker_test.go has the same table."""
+        mine, other, later, record = (self.dir / name for name in ("mine", "other", "later", "left.json"))
+        mine.mkdir(), other.mkdir()
+        time.sleep(0.05)   # a disk counts time in steps
+        record.write_text("{}")
+        later.mkdir()
+        while kept._born(later) <= record.stat().st_mtime_ns:   # one that was made after the start
+            later.rmdir(), later.mkdir()
+        number = lambda path: dict(zip(("dev", "ino"), util.file_id(path)))  # noqa: E731
+        for what, folder, at, trial, silent, answer in (
+                ("the folder itself", number(mine), mine, mine, False, (True, True)),
+                ("renamed since", number(mine), self.dir / "gone", mine, False, (True, True)),
+                ("renamed since, no trial named", number(mine), other, "", False, (False, True)),
+                ("no trial named, it stands", number(mine), mine, "", False, (True, True)),
+                ("another folder at its path", number(other), mine, mine, False, (False, True)),
+                ("a later one with the number of a deleted", number(later), later, later, False, (False, True)),
+                ("another disk", {**number(mine), "dev": "another"}, mine, mine, False, (False, True)),
+                ("a disk that does not tell", number(mine), mine, mine, True, (False, False)),
+                ("an older ajx", None, mine, mine, False, (False, False)),
+                ("a damaged note", [1], mine, mine, False, (False, False))):
+            with self.subTest(what), mock.patch.object(kept, "_born", (lambda path: 0) if silent else kept._born):
+                one = {"trial": f"{at}/trial.toml", "trial_folder": folder, "path": str(record), "on_record": ""}
+                self.assertEqual(left_worker._started_by(one, trial and f"{trial}/trial.toml"), answer)
 
     def test_an_owner_that_ends_after_it_answered(self):
         """It gives no answer while it ends: that is no doubt. internal/runner/leftworker_test.go has the same case."""

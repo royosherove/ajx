@@ -913,9 +913,10 @@ def acquire_lock(out_dir, named=None):
             except LockedError:
                 release_lock(path)
                 raise
-            if start := _trial_path(named)[0]:   # one file for each folder: two runs of a trial can be at work at once
+            start, trial = _trial_path(named)
+            if start:   # one file for each folder: two runs of a trial can be at work at once
                 with suppress(LockedError):
-                    _lock_beside_as(path, _trial_folder(start, path.parent))
+                    _lock_beside_as(path, _trial_folder(start, path.parent), trial)
             return path
         finally:
             if fd is not None:
@@ -930,8 +931,15 @@ def acquire_lock(out_dir, named=None):
 
 def note_launches(out, named=None):
     """Have each agent that this process starts for the output folder noted outside of it (worker_owner.OUTPUTS)."""
-    worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out),
-                                            "trial": str(named or "").partition("\0")[2]}
+    trial = str(named or "").partition("\0")[2]
+    worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out), "trial": trial,
+                                            "trial_folder": number_of(trial)}
+
+
+def number_of(trial):
+    """The folder of a trial file by its number on the disk, or None."""
+    dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
+    return {"dev": dev, "ino": ino} if ino else None
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
@@ -1133,11 +1141,12 @@ def beside_why(out, info):
 def _lock_beside(lock, names):
     """Take the second lock under each of the names. A caller that is refused releases what was taken."""
     _BESIDE[str(lock)] = []
+    trial = next(filter(None, (name.partition("\0")[2] for name in names)), "")   # one of them names it, see spec.output_name
     for name in names:
-        _lock_beside_as(lock, _beside_path(name))
+        _lock_beside_as(lock, _beside_path(name), trial)
 
 
-def _lock_beside_as(lock, path):
+def _lock_beside_as(lock, path, trial=""):
     for attempt in range(10):
         fd = _open_beside(path, os.O_RDWR | os.O_CREAT)
         if fd is None:
@@ -1155,7 +1164,7 @@ def _lock_beside_as(lock, path):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
             os.ftruncate(fd, 0)
-            os.write(fd, (json.dumps({**_record_of_this(), "output": os.path.realpath(lock.parent)}) + "\n").encode())
+            os.write(fd, (json.dumps({**_record_of_this(), "output": os.path.realpath(lock.parent), "trial_folder": number_of(trial)}) + "\n").encode())
             kept = True
         except FileNotFoundError:
             continue
@@ -1813,8 +1822,9 @@ def _copy_of(place, folder):
 def was_in(run_dir, state, made):
     """The run folder in which the first look at the project was taken, "" when it is this one: since then a folder was renamed. made: as _locate says."""
     place = state.get("place")
-    was = str(place.get("was") or "" if isinstance(place, dict) else "") or made
-    return was if was and os.path.realpath(was) != os.path.realpath(run_dir) else ""
+    place = place if isinstance(place, dict) else {}
+    was = str(place.get("was") or made or place.get("run_dir") or "")   # on record without links: one can stand there now
+    return was if was != os.path.realpath(run_dir) and not _ajxs_copy(run_dir) else ""
 
 
 def _made_in(run_dir, state, spec=None):
@@ -2067,6 +2077,10 @@ class Run(held_sign_in.Holder):
     def refuse_place(self, stages):
         """Raise when these stages (none: a plain run) must not run on an attempt that was made in another
         folder, or whose folder was moved."""
+        if _ajxs_copy(self.run_dir):   # a cleanup of it ends its worker first
+            from . import left_worker   # it imports this module
+            if words := left_worker.of_another(self.process_record, self.spec["path"]):
+                raise specmod.SpecError(f"nothing was run: {words}")
         if not self.made_in:
             return
         kept = bool(self.state.get("paths")) and not self.done("archive")
@@ -4348,6 +4362,7 @@ class Run(held_sign_in.Holder):
                      f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again{still}")
         if still and (file := taken_out.output_changed(self.run_dir, self.state)):
             self.log(f"[{self.run_id}] NOTE {file}{taken_out.WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
+            self._goes("journey.md", "asks.json")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4366,6 +4381,11 @@ class Run(held_sign_in.Holder):
         places = shlex.quote(str(self.out_dir)) + (" " + shlex.quote(f"{self.out_dir}/runs/") if (self.out_dir / "runs").is_symlink() else "")   # grep passes by a link in it
         return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file "
                 f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
+
+    def _goes(self, *names):
+        """And they stay on record (cut_again)."""
+        if self.reports:
+            self.reports.goes(self.run_id, *names)
 
     def _write_plain(self, name, text):
         """Writes a page without a mark. What a person wrote in the one of before is kept beside it."""
@@ -4449,6 +4469,7 @@ class Run(held_sign_in.Holder):
                 if file := taken_out.output_changed(self.run_dir, self.state):
                     self.log(f"[{self.run_id}] NOTE {file} was changed while the agent told its journey, and its session still had all of it"
                              + self._can_have_it("The journey, the pages made from it, and {} can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json"))
+                    self._goes("narrate.raw.jsonl", "telemetry.narrate.json")
         rejected = narration_rejection(text, ntel) if proc else None
         if proc and not rejected:
             restriction = proc.get("tools_disabled")
@@ -4616,6 +4637,7 @@ class Run(held_sign_in.Holder):
                 if os.lstat(self.run_dir / name).st_mtime_ns > os.lstat(self.run_dir / "events.jsonl").st_mtime_ns and taken_out.output_changed(self.run_dir, self.state) == name:
                     self.log(f"[{self.run_id}] NOTE {name}{taken_out.WAS_CHANGED}, after the events were made from it" + self._can_have_it(
                         "report.html and pretty-journey.html, which are made now, and {} can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json"))
+                    self._goes("events.jsonl", "journey.md", "asks.json")
         render.run_report(self.run_dir)
 
     def _purge_credentials(self, again=False):
@@ -6294,7 +6316,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
-            for line in project_files.later_there(out):
+            for line in project_files.held_there(spec, out, not recovery):
                 log(f"NOTE {line}")
             reports = kept_reports.Reports(out, log)
             reports.owed = lambda name: project_files.owes(out, name)
@@ -6302,7 +6324,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             try:
                 project_files.question(out, mine=True)
             except specmod.SpecError:   # what still works has no time limit, whatever the answer is
-                left_worker._end([one for one in left_worker.look(out, named, every=True) if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
+                left_worker._end([one for one in left_worker.own_of(left_worker.look(out, named, every=True), spec["path"])[0] if one["on_record"] and not left_worker._comparison(one) and (only_runs is None or one["run"] in only_runs) and (not only_cells or one["run"].rpartition("-r")[0] in only_cells)
                                   and kept_reports._record(out / "runs" / one["run"] / "state.json").get("stages", {}).get("execute", {}).get("status") == "running"], log)
                 raise
             if not another:

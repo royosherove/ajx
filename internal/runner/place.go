@@ -131,6 +131,18 @@ func (r *Run) settlePlace() {
 // placeProblem is why these stages (none: a plain run) must not run on an
 // attempt that was made in another folder, or whose folder was moved; nil: they may.
 func (r *Run) placeProblem(stages []string) error {
+	if ajxsCopy(r.RunDir) { // a cleanup of it ends its worker first
+		token := util.S(util.ReadMap(filepath.Join(r.RunDir, "execute.process.json"))["token"])
+		for _, path := range util.LeftFiles("", token) {
+			if rec, ok := readLeft(path); ok && token != "" {
+				l := LeftWorker{LeftRecord: rec, Path: path}
+				l.State = l.state()
+				if own, _ := l.startedBy(util.S(r.Spec["path"])); l.State != util.WorkerHasEnded && !own {
+					return spec.Errorf("nothing was run: %s", LeaveText([]LeftWorker{l}))
+				}
+			}
+		}
+	}
 	if r.madeIn == "" {
 		return nil
 	}
@@ -196,7 +208,8 @@ func (r *Run) workspaceMoved() bool {
 
 // wasIn is the run folder in which the first look at the project was taken, when it is not this one: since then a folder was renamed. madeIn: as locate says.
 func wasIn(runDir string, state M, madeIn string) string {
-	if was := util.OrStr(util.S(util.Get(state, "place", "was")), madeIn); was != "" && resolvePath(was) != resolvePath(runDir) {
+	was := util.OrStr(util.OrStr(util.S(util.Get(state, "place", "was")), madeIn), util.S(util.Get(state, "place", "run_dir")))
+	if was != "" && was != resolvePath(runDir) && !ajxsCopy(runDir) { // on record without links: one can stand there now
 		return was
 	}
 	return ""

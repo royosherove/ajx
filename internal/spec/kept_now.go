@@ -65,7 +65,8 @@ func KeptOf(project string) (folders []string, outs map[string]string) {
 }
 
 // SameFolder: project is the very folder that place names by its number on the disk, whatever path it had then. A number is given again after a delete, so
-// something in it has to be older than what ajx wrote then: a clone or an unpacked folder is newer as a whole. written: these files.
+// the folder has to be made before ajx wrote then. Where the disk does not tell that, something in it has to be older: a clone or an unpacked folder is newer
+// as a whole. written: these files.
 func SameFolder(place M, project string, written ...string) bool {
 	var last time.Time
 	for _, path := range written {
@@ -76,9 +77,21 @@ func SameFolder(place M, project string, written ...string) bool {
 	dev, ino := util.FileID(project)
 	if ino == "" || ino != util.S(place["ino"]) || dev != util.S(place["dev"]) || last.After(time.Now()) { // the clock went back since
 		return false
+	} else if born := util.Born(project); !born.IsZero() {
+		return born.Before(last)
 	}
-	entries, _ := os.ReadDir(project)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return util.ChangedBefore(filepath.Join(project, e.Name()), last) })
+	return HoldsOlder(project, written...)
+}
+
+// HoldsOlder: something in the folder is older than these files.
+func HoldsOlder(folder string, written ...string) bool {
+	entries, _ := os.ReadDir(folder)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return slices.ContainsFunc(written, func(path string) bool {
+			is, err := os.Stat(path)
+			return err == nil && util.ChangedBefore(filepath.Join(folder, e.Name()), is.ModTime())
+		})
+	})
 }
 
 // ApartAt are the folders of two paths that have another name; what is below them is the same.
@@ -246,7 +259,7 @@ func inNewer(brought map[string]bool, unit keptUnit, place string) bool {
 func (k *Kept) looks() []string {
 	paths := util.GlobIn(k.out, "runs/*/project-files")
 	for _, path := range util.GlobIn(k.Reports(), "runs/*/project-files") {
-		if !lexistsThere(k.out + filepath.Dir(path)[len(k.Reports()):] + "/state.json") {
+		if there := k.out + filepath.Dir(path)[len(k.Reports()):]; !lexistsThere(there+"/state.json") || TokenOf(there) != TokenOf(filepath.Dir(path)) { // or one of another project
 			paths = append(paths, path)
 		}
 	}
@@ -260,7 +273,7 @@ func LooksOwed(project string) map[string]string {
 		return outs
 	}
 	eachStore(func(_, out string) {
-		for _, path := range KeptFor(out).looks() {
+		for _, path := range KeptAt(out).looks() {
 			look, err := ReadProjectFiles(path)
 			if err != nil {
 				continue
@@ -319,13 +332,13 @@ func Orphans(project string) (found []Orphan) {
 				one.Away = util.OrStr(one.Away, inAnother(store+"/"+name, Resolve(project), "f"))
 			}
 		}
-		looks := KeptFor(out).looks()
+		looks := KeptAt(out).looks()
 		if now != out { // what went along with the project is looked at there
 			looks = slices.DeleteFunc(looks, func(path string) bool {
 				return TokenOf(filepath.Dir(path)) == TokenOf(now+"/runs/"+filepath.Base(filepath.Dir(path)))
 			})
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (!isDir(store+"/reports/runs") || len(looks) > 0) { // else it was looked at since
+		if len(one.Places) > 0 && !isDir(out+"/runs") && (now == out || len(looks) > 0 || !isDir(now+"/runs")) && (len(util.GlobIn(store, "reports/runs/*")) == 0 || len(looks) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})
