@@ -708,7 +708,7 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		{"materials-text", write([]byte(strings.Replace(string(good), `materials = ["orders-cli --help"]`, `materials = "orders-cli --help"`, 1))), true},
 		{"check-list", write([]byte(strings.Replace(string(good), "run = ", "run = [\"true\"]\nname2 = ", 1))), true},
 		{"cell-env", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nenv = 5", 1))), true},
-		{"model-list", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nmodel = [\"a\"]", 1))), true},
+		{"model-list", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nid = \"list\"\nharness = \"codex\"\nmodel = [\"a\"]\n\n[[cells]]", 1))), true},
 		{"prompt-not-text", func(trial string) error {
 			os.WriteFile(filepath.Join(filepath.Dir(trial), "task-prompt.md"), []byte("caf\xe9"), 0o644)
 			return os.WriteFile(trial, good, 0o644)

@@ -79,7 +79,7 @@ def _plugin_harness(name):
 
 def _need_expectations(check, field, starts):
     """What a check expects. The pattern is only asked before a start: it would stop the check after a paid worker, but
-    a cleanup or a report does not use it, and the Go CLI takes patterns that Python does not."""
+    a cleanup, a report and the console's page do not use it, and the Go CLI takes patterns that Python does not."""
     for key in {"shell": ("expect_stdout",), "file_exists": ("contains",), "http": ("expect_body",)}.get(check["type"], ()):
         _need_strings(check, field, key)
         if starts:
@@ -87,7 +87,7 @@ def _need_expectations(check, field, starts):
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     re.compile(check.get(key) or "")
-            except (re.error, OverflowError, RecursionError) as exc:
+            except (re.error, ValueError, OverflowError, RecursionError) as exc:
                 raise SpecError(f"{field}.{key} is not a valid regular expression: {exc}") from None
     for key in ("expect_exit", "expect_status"):
         try:
@@ -493,7 +493,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
                           f"verify[{i}].path must be a non-empty glob beneath the workspace, without '..'")
             if plugins.is_builtin("check", entry["type"]):   # a plugin of the trial reads its own values
                 _need(entry["timeout"] >= 1, f"{key}[{i}].timeout must be >= 1 second")
-                _need_expectations(entry, f"{key}[{i}]", starts and not cleanup_only)
+                _need_expectations(entry, f"{key}[{i}]", starts and readiness and not cleanup_only)
             if key in ("setup", "preflight"):
                 _need("signs_in" not in item or (names := item["signs_in"] if isinstance(item["signs_in"], list) else [item["signs_in"]])
                       and all(isinstance(name, str) and name for name in names),
@@ -539,8 +539,6 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     reporter.setdefault("model", None)
     reporter.setdefault("effort", None)
     reporter.setdefault("auth", None)
-    if not _plugin_harness(reporter["harness"]):
-        _need_strings(reporter, "reporter", "model", "effort")
     _need_string_lists(task, "task", "materials")
 
     spec = {
@@ -601,6 +599,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
         reporter["harness"] = candidate["harness"] if candidate else "claude-code"
         if candidate and not reporter.get("auth"):
             reporter["auth"] = candidate.get("auth")
+    if not _plugin_harness(reporter["harness"]):
+        _need_strings(reporter, "reporter", "model", "effort")
     _need(reporter["harness"] in harness_names(spec),
           f"unknown reporter.harness {reporter['harness']!r}")
     _need(harness_for(spec, reporter["harness"]).can_report,

@@ -267,10 +267,11 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
                             encoding="utf-8")
         write()
         self.assertEqual(self._run_cli("validate", str(path))[::2], (0, ""))
-        for pattern in ("(", "(" * 3000, "a{99999999999999999999}"):
+        for pattern in ("(", "(" * 3000, "a{99999999999999999999}", "(?a)(?u)x"):
             write("[verify]", f"expect_stdout = '{pattern}'")
             self.assertIn("verify[0].expect_stdout is not a valid regular expression: ", self._run_cli("validate", str(path))[2])
             self.assertEqual(self._run_cli("status", str(path))[::2], (0, ""), "a cleanup does not need the pattern")
+            self.assertTrue(specmod.load(path, readiness=False)["cells"], "the console shows the trial")
         write("[cells]", 'env = {A = "x", B = 1, C = true, D = 1.5}')
         self.assertEqual(self._run_cli("validate", str(path))[0], 0)
         for table, line, problem in cases:
@@ -291,9 +292,9 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         (self.root / "plugins" / "own_kinds.py").write_text(
             "from ajx.base import Check, Harness\nfrom ajx.plugins import register\n"
             "@register('check', 'own-kinds')\nclass C(Check): pass\n"
-            "@register('harness', 'own-kinds')\nclass H(Harness): pass\n", encoding="utf-8")
+            "@register('harness', 'own-kinds')\nclass H(Harness): can_report = True\n", encoding="utf-8")
         path = self.root / "trial.toml"
-        path.write_text('[trial]\nid = "t"\nproduct = "p"\n[task]\nprompt_file = "prompt.md"\n[reporter]\nharness = "codex"\n'
+        path.write_text('[trial]\nid = "t"\nproduct = "p"\n[task]\nprompt_file = "prompt.md"\n[reporter]\nmodel = ["a"]\n'
                         '[[verify]]\ntype = "own-kinds"\nexpect_status = [200, 204]\ntimeout = 0\n'
                         '[[cells]]\nid = "c"\nharness = "own-kinds"\nmodel = ["a", "b"]\n', encoding="utf-8")
         spec = specmod.load(path)
