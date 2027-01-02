@@ -19,6 +19,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/reporter"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -31,6 +32,7 @@ type LeftWorker struct {
 	Path     string
 	State    string // what util.RecordedWorker says, never util.WorkerHasEnded, or containerUp
 	OnRecord string // the launch record in the output folder, when there is one
+	Unproven bool   // ownLeft: it can be of this folder or of another one
 }
 
 // comparison: the call of a report, not of an attempt. It blocks no start: a run
@@ -44,19 +46,100 @@ const containerUp = "container" // its docker client has ended, its container ha
 // LeftWorkers are those that may still run for this output folder and that no
 // attempt there tells of. While an ajx is at work in it, that one looks after its own.
 func LeftWorkers(output string, named ...string) []LeftWorker {
-	return allLeftWorkers(output, false, false, named...)
+	own, _ := ownLeft(allLeftWorkers(output, false, false, named...), "", named...)
+	return own
+}
+
+// ownLeft parts the workers of this trial file from those of another folder. A path is no proof: after two folders changed
+// names, or with a clone at the old path, it leads to the worker of the other one, which nobody here may end.
+func ownLeft(left []LeftWorker, trial string, named ...string) (own, others []LeftWorker) {
+	if trial == "" {
+		_, trial = trialPath(named)
+	}
+	for _, l := range left {
+		if is, proven := l.startedBy(trial); is {
+			own = append(own, l)
+		} else {
+			l.Unproven = !proven
+			others = append(others, l)
+		}
+	}
+	return own, others
+}
+
+// startedBy: this trial file lies in the very folder that the worker was started from, whatever path it has now. trial: ""
+// when nobody named one: then the folder has to be still at its path, or nothing is there. proven: when not, it is surely another one.
+func (l LeftWorker) startedBy(trial string) (own, proven bool) {
+	onRecord := l.OnRecord != "" && madeHere(l.OnRecord)
+	if trial == "" {
+		if trial = l.Trial; onRecord || !lexists(filepath.Dir(trial)) {
+			return true, true
+		}
+	}
+	folder, then := filepath.Dir(trial), util.Map(l.TrialFolder)
+	dev, ino := util.FileID(folder)
+	if len(then) > 0 && (dev != then["dev"] || ino != then["ino"]) {
+		// A person says so (see placeProblem), or only the trial's folder was made anew: what lies in the output folder is at its place, and a run ends it.
+		return onRecord && (util.ReadMap(filepath.Join(filepath.Dir(l.OnRecord), "state.json"))["place"] == "here" ||
+			trial == l.Trial && strings.HasPrefix(resolvePath(l.OnRecord), l.Output+"/")), true
+	} else if len(then) == 0 || bornAt(folder).IsZero() { // of an older ajx; or the disk does not tell when a folder was made, and a number is given again after a delete
+		return onRecord, onRecord
+	}
+	return spec.SameFolder(then, folder, l.Path), true
+}
+
+// madeHere: the launch record lies in the very folder of its attempt, not in a copy, and not in ajx's own.
+func madeHere(record string) bool {
+	at := filepath.Dir(record)
+	if ajxsCopy(at) {
+		return false
+	}
+	state := util.ReadMap(filepath.Join(at, "state.json"))
+	if util.S(util.Get(state, "place", "ino")) == "" { // the call of a report, or an older ajx
+		return !util.CopiedRecord(record)
+	}
+	return !MadeElsewhere(at, state)
+}
+
+var bornAt = util.Born // tests stand in a disk that does not tell
+
+// LeaveText is what to say of workers that are not surely of this folder, which ajx leaves alone.
+func LeaveText(others []LeftWorker) string {
+	var said []string
+	for _, l := range others {
+		names, unsure := leftNames([]LeftWorker{l})
+		runs, hand := "STILL RUNS", "it"
+		if len(unsure) > 0 {
+			runs = "MAY STILL RUN"
+		} else if left := util.RecordedWorkerLeft(l.Path); len(left) > 0 {
+			hand = strings.Join(left, ", ")
+		}
+		said = append(said, fmt.Sprintf("%s %s, for %s. ajx has no proof that it was started from this folder (two folders can have changed names, this one can be a new copy or on another disk, "+
+			"or an older ajx started it), so ajx does not end it from here. If its folder has another name now, type `ajx run <its trial file> --end-left-worker` there. If it is of this folder, or its own was deleted, end %s by hand.%s",
+			names[0], runs, l.Output, hand, strings.Join(unsure, "")))
+	}
+	return strings.Join(said, " ")
 }
 
 // allLeftWorkers: with every also those that an attempt tells of. holds: this
 // process has the lock of the report, so no other report is at work.
 func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWorker {
-	files := map[string]LeftWorker{}
+	files, paths, known := map[string]LeftWorker{}, []string{}, launchesOnRecord(output)
 	for _, name := range outputNames(output, named) {
-		for _, path := range util.LeftFiles(name, "") {
-			rec, ok := readLeft(path)
-			if _, known := files[rec.Token]; ok && !known {
-				files[rec.Token] = LeftWorker{LeftRecord: rec, Path: path}
+		paths = append(paths, util.LeftFiles(name, "")...)
+	}
+	if _, trial := trialPath(named); every && trial != "" { // the folder can have had another name when they were started
+		paths = append(paths, leftBefore(output, trial)...)
+		for token, path := range known {
+			if token != "" && (madeHere(path) || !util.CopiedRecord(path)) {
+				paths = append(paths, util.LeftFiles("", token)...)
 			}
+		}
+	}
+	for _, path := range paths {
+		rec, ok := readLeft(path)
+		if _, known := files[rec.Token]; ok && !known {
+			files[rec.Token] = LeftWorker{LeftRecord: rec, Path: path}
 		}
 	}
 	comparisonsOnRecord(output, files)
@@ -65,8 +148,10 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 	}
 	live, _ := LockRecord(resolvePath(output), named...)
 	atWork := live != nil && RecordRuns(live) && lockPid(live["pid"]) != os.Getpid()
+	if _, trial := trialPath(named); atWork && util.Map(live["trial_folder"]) != nil && trial != "" { // the second lock goes by the path: that ajx can be at work in a folder that had it before
+		atWork = util.S(util.Map(live["trial_folder"])["ino"]) == util.S(util.Map(numberOf(trial))["ino"])
+	}
 	var found []LeftWorker
-	known := launchesOnRecord(output)
 	reports := !holds && reportAtWork(output)
 	for token, left := range files {
 		// `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its
@@ -95,6 +180,19 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].At < found[j].At })
 	return found
+}
+
+// leftBefore are the records of workers that were started for this output folder before the folder of the trial got another name.
+func leftBefore(output, trial string) (paths []string) {
+	for _, path := range util.LeftFiles("", "") {
+		if rec, ok := readLeft(path); ok && rec.Trial != trial && filepath.Base(rec.Trial) == filepath.Base(trial) && util.Map(rec.TrialFolder) != nil &&
+			spec.Moved(rec.Trial, trial, rec.Output) == resolvePath(output) {
+			if own, _ := (LeftWorker{LeftRecord: rec, Path: path}).startedBy(trial); own {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
 }
 
 // comparisonsOnRecord adds the calls that compare the attempts and whose record
@@ -324,7 +422,28 @@ func LeftText(left []LeftWorker, trial string, own bool) string {
 	if len(left) == 0 {
 		return ""
 	}
-	var names, unsure []string
+	names, unsure := leftNames(left)
+	runs := "STILL RUN"
+	if len(unsure) == len(left) {
+		runs = "MAY STILL RUN"
+	} else if len(left) == 1 {
+		runs = "STILL RUNS"
+	}
+	if left[0].comparison() {
+		too := "."
+		if own && len(unsure) < len(left) {
+			too = " (`ajx run` and `ajx report` end it too, before they go on)."
+		}
+		return fmt.Sprintf("%s %s, with no time limit. The ajx that started it is gone, and nothing uses its answer. End it with: %s%s%s",
+			strings.Join(names, ", "), runs, LeftCommand(left, trial, own), too, strings.Join(unsure, ""))
+	}
+	return fmt.Sprintf("%s %s, with no time limit. The ajx that started it is gone, and its reports in %s were removed, moved or replaced "+
+		"since. A start now would be a second one beside it. End it with: %s (or put the moved folder back: `ajx run` then ends it and finishes that attempt).%s", strings.Join(names, ", "), runs, left[0].Output,
+		LeftCommand(left, trial, own), strings.Join(unsure, ""))
+}
+
+// leftNames names each of them, and says of those that ajx cannot reach what to do when that is another program.
+func leftNames(left []LeftWorker) (names, unsure []string) {
 	for _, l := range left {
 		what, in := "the worker of "+l.Run, ""
 		if l.comparison() {
@@ -354,31 +473,17 @@ func LeftText(left []LeftWorker, trial string, own bool) string {
 				"new container), delete %s and go on.", l.PID, strings.Join(files, " and ")))
 		}
 	}
-	runs := "STILL RUN"
-	if len(unsure) == len(left) {
-		runs = "MAY STILL RUN"
-	} else if len(left) == 1 {
-		runs = "STILL RUNS"
-	}
-	if left[0].comparison() {
-		too := "."
-		if own && len(unsure) < len(left) {
-			too = " (`ajx run` and `ajx report` end it too, before they go on)."
-		}
-		return fmt.Sprintf("%s %s, with no time limit. The ajx that started it is gone, and nothing uses its answer. End it with: %s%s%s",
-			strings.Join(names, ", "), runs, LeftCommand(left, trial, own), too, strings.Join(unsure, ""))
-	}
-	return fmt.Sprintf("%s %s, with no time limit. The ajx that started it is gone, and its reports in %s were removed, moved or replaced "+
-		"since. A start now would be a second one beside it. End it with: %s (or put the moved folder back: `ajx run` then ends it and finishes that attempt).%s", strings.Join(names, ", "), runs, left[0].Output,
-		LeftCommand(left, trial, own), strings.Join(unsure, ""))
+	return names, unsure
 }
 
 // LeftTexts is LeftText for an output folder: why a start would be refused, and
-// what else is left there and blocks none (comparison).
+// what else is left there and blocks none (comparison, or surely of another folder).
 func LeftTexts(output, named, trial string, own bool) (problem, call string) {
-	left := LeftWorkers(output, named)
+	left, others := ownLeft(allLeftWorkers(output, false, false, named), trial, named)
 	calls := slices.DeleteFunc(slices.Clone(left), func(l LeftWorker) bool { return !l.comparison() })
-	return LeftText(slices.DeleteFunc(left, LeftWorker.comparison), trial, own), LeftText(calls, trial, own)
+	sure := slices.DeleteFunc(slices.Clone(others), func(l LeftWorker) bool { return l.Unproven && !l.comparison() })
+	others = slices.DeleteFunc(others, func(l LeftWorker) bool { return !l.Unproven || l.comparison() })
+	return strings.TrimSpace(LeftText(slices.DeleteFunc(left, LeftWorker.comparison), trial, own) + " " + LeaveText(others)), strings.TrimSpace(LeftText(calls, trial, own) + " " + LeaveText(sure))
 }
 
 // LeftProblem is LeftTexts for the output folder of a loaded trial.
@@ -391,7 +496,12 @@ func LeftProblem(sp M) (problem, call string) {
 // record's token: no process is signalled by its number.
 // every: also those that an attempt tells of.
 func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, failed int) {
-	ended, failed = endLeft(allLeftWorkers(output, every, false, named), log)
+	own, others := ownLeft(allLeftWorkers(output, every, false, named), "", named)
+	if ended, failed = endLeft(own, log); every && len(others) > 0 {
+		if log(LeaveText(others)); ended == 0 {
+			failed++
+		}
+	}
 	for _, path := range util.GlobIn(output, "runs/*/state.json") { // the copy in /tmp went with its docker client
 		runDir, state := filepath.Dir(path), util.ReadMap(path)
 		words := ContainerLeft(runDir, state)
@@ -411,14 +521,15 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 // endLeftComparison ends the call of a killed report before another report or run
 // goes on. One that gives no answer is left to EndLeftWorkers: that waits for it.
 func endLeftComparison(output, named string, holds bool, log func(string)) {
-	left := allLeftWorkers(output, false, holds, named)
+	left, _ := ownLeft(allLeftWorkers(output, false, holds, named), "", named)
 	endLeft(slices.DeleteFunc(left, func(l LeftWorker) bool { return !l.comparison() || l.State == util.WorkerNotCertain }), log)
 }
 
 // EndLostComparison does that for a call whose record went with the reports. (The
 // others end under the lock of the report: a new call has the same record.)
 func EndLostComparison(sp M, log func(string)) {
-	left := LeftWorkers(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
+	name := util.S(sp["_output_name"])
+	left, _ := ownLeft(allLeftWorkers(util.S(util.Get(sp, "trial", "output_dir")), true, false, name), "", name)
 	endLeft(slices.DeleteFunc(left, func(l LeftWorker) bool {
 		return !l.comparison() || l.OnRecord != "" || l.State == util.WorkerNotCertain
 	}), log)
