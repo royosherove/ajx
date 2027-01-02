@@ -1,12 +1,18 @@
 package parity
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // TestParityNoAttemptIsPaidAgainInSilence: an ajx was killed, its reports are gone or older ones stand there, and then folders got other names in ways that no rule
@@ -20,12 +26,6 @@ func TestParityNoAttemptIsPaidAgainInSilence(t *testing.T) {
 			t.Fatal(text)
 		}
 		put(t, trial, strings.Replace(text, from, to, 1))
-	}
-	gone := func(t *testing.T, path string) {
-		t.Helper()
-		if err := os.RemoveAll(path); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, scene := range []struct {
 		name string
@@ -163,4 +163,104 @@ func TestParityTwoThatSwappedNamesKeepTheirOwnFiles(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord: another trial worked at the old path of a renamed project, so ajx set its copy apart. The next start of the first
+// trial says so, at the new path and back at the old one. No command brings that copy back, so none is named. Another trial of the project hears nothing.
+func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
+	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "its folder number given again", "its disk has another number", "in a second trial file", "its emptied folder is in use", "another trial of the project"} {
+		t.Run(scene, func(t *testing.T) {
+			bothWays(t, func(t *testing.T, _, other string) {
+				dir := copiesTrial(t)
+				whole := filepath.Dir(filepath.Clean(dir)) + "/whole"
+				text := strings.Replace(readFile(dir+"trial.toml"), `fixture_dir = "fixture"`, `fixture_dir = ".."`, 1)
+				if scene == "with starting files outside" {
+					text = strings.Replace(text, `fixture_dir = ".."`, `fixture_dir = "`+dir+`fixture"`, 1)
+				}
+				plugin := whole + "/one/plugins/console_demo.py"
+				for _, name := range []string{"/one", "/two"} {
+					copyTree(t, dir, whole+name)
+					put(t, whole+name+"/trial.toml", text)
+				}
+				quick := readFile(plugin) // the cleanup is over when the reporter begins; only the Python CLI runs this file
+				put(t, plugin, strings.Replace(quick, "SLEEP = \"", "SLEEP = \"import os, time; open('"+dir+"worker.pid', 'w').write(str(os.getpid())); time.sleep(300); ", 1))
+				var printed strings.Builder
+				cmd := exec.Command(ajxArgv("py")[0], append(ajxArgv("py")[1:], "run", "trial.toml", "--runs", "a-r1", "--no-synthesis")...)
+				cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = whole+"/one", env(), &printed, &printed
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 600 && !here(dir+"worker.pid"); i++ {
+					time.Sleep(50 * time.Millisecond)
+				}
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				reporter, _ := strconv.Atoi(strings.TrimSpace(readFile(dir + "worker.pid")))
+				if reporter == 0 {
+					t.Fatal("not killed while the reporter was at work", printed.String())
+				}
+				_ = syscall.Kill(reporter, syscall.SIGKILL)
+				inside, _ := filepath.Glob(whole + "/one/own/*")
+				if hidden, _ := filepath.Glob(whole + "/one/own/.*"); scene == "its emptied folder is in use" {
+					inside = append(inside, hidden...)
+				} else {
+					inside = []string{whole + "/one/own"}
+				}
+				for _, path := range inside {
+					gone(t, path)
+				}
+				put(t, plugin, quick)
+				today, file := whole+"-new/one", "trial.toml"
+				if scene == "its emptied folder is in use" { // nothing was renamed: this trial goes on in a second file, and the other one works in its output folder
+					today, file = whole+"/one", "second.toml"
+					put(t, today+"/second.toml", strings.Replace(text, `"own"`, `"own2"`, 1))
+				} else {
+					moved(t, whole, whole+"-new")
+					copyTree(t, whole+"-new", whole)
+				}
+				put(t, whole+"/one/trial.toml", strings.Replace(text, `id = "t"`, `id = "another"`, 1))
+				runCLI(t, other, whole+"/one", "run", "trial.toml", "--runs", "a-r1", "--no-synthesis")
+				if strings.Contains(scene, " number") { // the disk does that now and then: here the record says it
+					places, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/apart/*/place.json")
+					for _, path := range places {
+						if place := util.ReadMap(path); util.Get(place, "trial", "path") == whole+"/one" {
+							written, _ := os.Stat(path)
+							if scene == "its disk has another number" {
+								util.Map(place["trial"])["dev"] = "999"
+							} else {
+								place["dev"], place["ino"] = util.FileID(whole + "/one/own")
+							}
+							if err := errors.Join(util.WriteJSON(path, place), os.Chtimes(path, written.ModTime(), written.ModTime())); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
+				if scene == "back at its old path" {
+					moved(t, whole, whole+"-clone")
+					moved(t, whole+"-new", whole)
+					today = whole + "/one"
+				} else if scene == "in a second trial file" { // the first one is another trial by now
+					file = "second.toml"
+					put(t, today+"/second.toml", readFile(today+"/trial.toml"))
+					put(t, today+"/trial.toml", strings.Replace(text, `id = "t"`, `id = "third"`, 1))
+				} else if scene == "another trial of the project" {
+					today = whole + "-new/two"
+				}
+				r := runCLI(t, other, today, "run", file, "--dry-run")
+				said := r.stdout + r.stderr
+				if told := strings.Contains(said, "a-r1 was made in `"+whole+"/one/own`, and ajx still has its reports: a start here pays for it a second time"); told == (scene == "another trial of the project") || r.code != 0 ||
+					told && (strings.Contains(said, "ove `") || strings.Contains(said, "type `") || !strings.Contains(said, "/apart/")) {
+					t.Fatal(r.code, said)
+				}
+			})
+		})
+	}
+}
+
+func gone(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
 }

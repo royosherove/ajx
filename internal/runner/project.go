@@ -480,7 +480,7 @@ func waitElsewhere(out string, asks bool) (parts []M) {
 			continue // it is here, or was made anew
 		}
 		plans[of] = util.ReadMap(filepath.Join(place, "matrix-plan.json"))
-		there[of], busy[of] = isDir(of) && stands(then, of, out), busy[of] || others(place, of, out)
+		there[of], busy[of] = isDir(of) && stands(then, of, out, place), busy[of] || others(place, of, out)
 		workers[of] = append(workers[of], util.S(util.ReadMap(filepath.Join(copied, "execute.process.json"))["token"]))
 		if waits[of] = append(waits[of], id); owes {
 			owed[of] = append(owed[of], id)
@@ -552,24 +552,30 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 	}
 	starts = starts && (len(plan) > 0 || util.OrStr(util.S(sp["_own_output_dir"]), out) == out) // `ajx ci --output` with a new folder orders new attempts
 	copies := spec.Elsewhere(out)
+	for _, copied := range util.GlobIn(filepath.Dir(spec.KeptFor(out).Reports()), "apart/*/runs/*") { // another trial worked here in between
+		copies[copied] = spec.Resolve(out)
+	}
 	for _, copied := range util.SortedKeys(copies) {
 		id, of, place := filepath.Base(copied), copies[copied], filepath.Dir(filepath.Dir(copied))
 		here, there, made := spec.AttemptAt(out, id), util.ReadMap(filepath.Join(place, placeFile)), util.ReadMap(filepath.Join(place, "matrix-plan.json"))
 		token, owes, file := spec.TokenOf(copied), owesIn(copied), util.S(made["trial_file"])
-		pays := starts && (filepath.Base(place) == "reports" || trial != file && spec.SameFolder(util.Map(there["trial"]), filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
-		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
+		dev, _ := util.FileID(filepath.Dir(trial)) // a disk can get another number
+		apart := filepath.Base(place) != "reports"
+		pays := starts && (!apart || spec.SameFolder(M{"dev": dev, "ino": util.Get(there, "trial", "ino")}, filepath.Dir(trial), filepath.Join(place, placeFile))) && util.Get(util.ReadMap(filepath.Join(copied, "state.json")), "stages", "execute", "status") != nil && sameTask(made, sp) && !isTerminal(util.S(util.Get(util.ReadMap(filepath.Join(here, "state.json")), "stages", "execute", "status"))) && spec.InPlan(out, sp, id)
+		sure := apart && pays // this is the very folder of its trial, whoever works at the old path now
+		if token == "" || token == spec.TokenOf(here) || !pays && (!owes || of == spec.Resolve(out)) || named(id, of, pays) || !sure && spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
+		} else if sameTrial := util.Map(there["trial"]); !sure && stands(there, of, out, place) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial), place) || stillBeside(filepath.Join(filepath.Dir(trial), filepath.Base(file)), trial, made, sure)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
-		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
+		} else if written := filepath.Join(place, placeFile); !sure && !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
 			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
 			!(sameTrial["dev"] != trialPlace(sp)["dev"] && slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) })) &&
 			!(owes && plan["output_dir"] == of && !lexists(of)) {
 			continue
 		}
-		when, what, way, comes := "", "its cleanup is not confirmed", "Else there is nothing to do here.", owes || filepath.Base(place) == "reports" // no command brings back what was set apart
+		when, what, way, comes := "", "its cleanup is not confirmed", "Else there is nothing to do here.", owes || !apart // no command brings back what was set apart
 		if exists(filepath.Join(here, "state.json")) {
 			if when = "earlier "; spec.OlderAttempt(here, copied) {
 				when = "later "
@@ -592,7 +598,7 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 			}
 			way = fmt.Sprintf("If this folder is the one that stood there, let no ajx work here, %smove `%s` back to `%s`, type `ajx status %s`, do what it says of %s, and move the folder here again. ",
 				taken(was, "move what stands at `"+was+"` now aside, then "), is, was, util.ShellQuote(of), id) + way
-		} else if trial == file && isDir(filepath.Dir(of)) {
+		} else if comes && trial == file && of != spec.Resolve(out) && isDir(filepath.Dir(of)) {
 			way = fmt.Sprintf("To go on with it, type `ajx status %s`, do what it says of %s, and set output_dir to that folder again. ", util.ShellQuote(of), id) + way
 		} else {
 			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
@@ -613,19 +619,29 @@ func HeldElsewhere(sp M) (lines []string) {
 	return append(lines, heldThere(sp, out, true)...)
 }
 
+// stillBeside: the first trial file is another one than mine, and stands beside it. strict: it is that trial still.
+func stillBeside(first, mine string, made M, strict bool) bool {
+	if filepath.Base(first) == filepath.Base(mine) || !strict {
+		return filepath.Base(first) != filepath.Base(mine) && exists(first)
+	}
+	sp, err := spec.Load(first, spec.LoadOpts{CleanupOnly: true})
+	return err == nil && util.Get(sp, "trial", "id") == made["trial_id"]
+}
+
 // sameTask: the same prompt and settings, so a new attempt would be that one a second time.
 func sameTask(made, sp M) bool {
 	prompt := util.S(util.Get(sp, "task", "prompt_sha256"))
 	return (prompt == "" || made["task_prompt_sha256"] == prompt) && (sp["cells"] == nil || len(ContractChanges(util.MapOr(made["cells_contract"]), CellsContract(sp))) == 0)
 }
 
-// stands: at that path is still the very folder that place names, not another one, no link to one, and not mine under a second path.
-func stands(place M, path, mine string) bool {
+// stands: at that path is still the very folder that a record in place names, not another one that got its number, no link to one, and not mine under a second path.
+func stands(folder M, path, mine, place string) bool {
 	dev, ino := util.FileID(path)
 	if d, i := util.FileID(mine); d == dev && i == ino {
 		return false
 	}
-	return ino != "" && spec.Resolve(path) == path && (place["ino"] == nil || util.S(place["ino"]) == ino)
+	written, err := os.Stat(filepath.Join(place, placeFile)) // where the disk tells no time of birth, the number alone counts
+	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || util.S(folder["ino"]) == ino && (err != nil || !util.Born(path).After(written.ModTime())))
 }
 
 // othersFirst stands for the way back while others is true.
@@ -636,7 +652,7 @@ const othersFirst = "Another folder stands at that path now, and ajx still has a
 func others(place, of, mine string) bool {
 	now, trial := spec.KeptAt(of).Reports(), func(at string) M { return util.MapOr(util.ReadMap(filepath.Join(at, placeFile))["trial"]) }
 	is := trial(now)
-	return now != place && len(util.GlobIn(now, "runs/*")) > 0 && is["ino"] != trial(place)["ino"] && stands(is, util.S(is["path"]), mine)
+	return now != place && len(util.GlobIn(now, "runs/*")) > 0 && is["ino"] != trial(place)["ino"] && stands(is, util.S(is["path"]), mine, now)
 }
 
 // changeTimes: a move to another disk keeps them, and so does `cp -a`, so they count only on another disk. Whole seconds can come from an archive of a commit.
