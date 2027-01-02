@@ -628,7 +628,7 @@ func stands(folder M, path, mine, place string) bool {
 	if d, i := util.FileID(mine); d == dev && i == ino {
 		return false
 	}
-	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || spec.SameFolder(folder, path, filepath.Join(place, placeFile)))
+	return ino != "" && spec.Resolve(path) == path && (folder["ino"] == nil || spec.SameFolder(M{"dev": dev, "ino": folder["ino"]}, path, filepath.Join(place, placeFile))) // a disk can get another number
 }
 
 // othersFirst stands for the way back while others is true.

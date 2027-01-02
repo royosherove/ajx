@@ -913,7 +913,7 @@ def _same_task(made, spec):
 def _stands(folder, path, mine, place):
     """At that path is still the very folder that a record in place names, not another one that got its number, no link to one, and not mine under a second path."""
     number = kept.number_of(path)
-    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or kept.same_folder(folder, path, f"{place}/{PLACE}"))
+    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or kept.same_folder({"dev": number[0], "ino": folder["ino"]}, path, f"{place}/{PLACE}"))   # a disk can get another number
 
 
 OTHERS_FIRST = "Another folder stands at that path now, and ajx still has attempts of that one. When those are settled there, this line says how to bring this one back."
