@@ -307,7 +307,7 @@ func (l LeftWorker) docker(limit time.Duration, args ...string) (said, problem s
 	var out, errText strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errText
 	if err := util.Answered(cmd.Run()); err != nil {
-		return "", util.OrStr(util.Tail(strings.TrimSpace(errText.String()), 300), err.Error())
+		return "", util.OrStr(util.Tail(util.WithoutPassword(strings.TrimSpace(errText.String())), 300), err.Error())
 	}
 	return strings.TrimSpace(out.String()), ""
 }
@@ -331,7 +331,13 @@ func containerLeft(runDir string) (state, words string) {
 	if !isFile(path) {
 		return "", ""
 	}
-	forget := "`rm " + util.ShellQuote(path) + "`"
+	forget := "`rm " + util.ShellQuote(path)
+	for _, launch := range util.GlobIn(runDir, "*.process.json") { // else containerBack has it again from there
+		for _, note := range launchNotes(launch) {
+			forget += " " + util.ShellQuote(note)
+		}
+	}
+	forget += "`"
 	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &l.Container) != nil || !l.contained() {
 		return util.WorkerNotCertain, "its container record cannot be read, so its container may still run: look for it with `docker ps -a`, remove it, then type " + forget
 	}

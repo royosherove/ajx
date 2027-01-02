@@ -134,9 +134,8 @@ func (r *Run) placeProblem(stages []string) error {
 		if ajxsCopy(r.RunDir) {
 			record = ""
 		}
-		token := util.S(util.ReadMap(filepath.Join(r.RunDir, "execute.process.json"))["token"])
-		for _, path := range util.LeftFiles("", token) {
-			if rec, ok := readLeft(path); ok && token != "" {
+		for _, path := range launchNotes(filepath.Join(r.RunDir, "execute.process.json")) {
+			if rec, ok := readLeft(path); ok {
 				l := LeftWorker{LeftRecord: rec, Path: path, OnRecord: record}
 				l.State = l.state()
 				if own, _ := l.startedBy(util.S(r.Spec["path"])); l.State != util.WorkerHasEnded && !own {

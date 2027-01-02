@@ -159,7 +159,7 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	} else if err != nil && e.Len() == 0 {
 		e.WriteString(err.Error())
 	}
-	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
+	return strings.TrimSpace(o.String()), util.Tail(util.WithoutPassword(strings.TrimSpace(e.String())), 600), err
 }
 
 // repeatsLine are docker's words for a line of an --env-file or --label-file
@@ -297,7 +297,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	where := map[string]string{} // which docker: the trial can name another one by the time the container is ended
 	for _, name := range dockerPlace {
 		if env[name] != "" {
-			where[name] = env[name]
+			where[name] = util.WithoutPassword(env[name])
 		}
 	}
 	if len(where) == 0 { // then docker's own choice counts, and `docker context use` changes it
@@ -352,6 +352,9 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	}
 	return []string{"docker", "start", "-a", "-i", id}, nil
 }
+
+// ContainerPlace is which docker has the container, as in its record.
+func (r *DockerRunner) ContainerPlace() map[string]string { return r.where }
 
 // StopWorker removes the container this run recorded, by its id, and proves
 // it is gone. nil: no container is recorded. Safe to call again.

@@ -622,6 +622,9 @@ def _ask_strangers(out):
                          f"and it does not have these reports, so nothing is started or handed out here. What ajx has of them lies in `{one.dir}`. If this is a copy or a clone, set a new output_dir: its own attempts are made there, and paid. "
                          f"If this folder is the one that the reports are of, only made anew, say so with `echo {shlex.quote(here)} > {word}`, and type your command again. "
                          f"Said in the wrong folder, this one gets the reports and the cleanup of the other one, and that one hears of them no more. Nothing is deleted, and until your next command `rm {word}` takes it back."]
+            if one.beside:
+                now.lines = [f"made in `{out}` with `{one.beside}`, which has the same output_dir, and ajx was stopped there. These reports are gone from there, and ajx still has its own in `{one.dir}`, "
+                             f"so nothing is started or handed out here. `ajx status {shlex.quote(one.beside)}` says how that one goes on. Set a new output_dir here: this one's own attempts are made there, and paid."]
             said.append(_part(inputfiles.listing(names), "", now, [], False, False) | {"reports": True})
     return said
 
@@ -766,10 +769,10 @@ def killed_elsewhere(trial, here):
 def _killed_elsewhere(trial, here):
     """[(that folder, its store)]"""
     from . import runner   # it imports this module
-    found, mine = [], kept.store(here).dir
+    found, mine = [], kept.store(here)
     for one in owner.stores() if trial else ():
         made = {_trial_file(place) for place in (*glob.glob(f"{glob.escape(one.dir)}/apart/*"), f"{one.dir}/reports")} - {""}
-        if one.dir != mine and not one.anothers() and (str(trial) in made or one.mine() and os.path.basename(trial) in map(os.path.basename, made)) and not runner.at_work(one.of) and not runner.at_work(one.at()):
+        if one.dir != mine.dir and not one.anothers(mine) and (str(trial) in made or one.mine(mine) and os.path.basename(trial) in map(os.path.basename, made)) and not runner.at_work(one.of) and not runner.at_work(one.at()):
             found.append((one.at(), one))
     return found
 
@@ -987,6 +990,13 @@ def _holds(out, copy):
     return token, bool(token) and token == kept_reports.token_of(copy) and not kept_reports.miss(copy, folder), not runner.made_elsewhere(folder, kept_reports._record(f"{folder}/state.json"))
 
 
+def settles(out):
+    """Drops the copies of attempts that this folder holds and looked after from the stores that nobody can tell to be its own: it was made anew, and went on with them."""
+    for copy, _ in kept_reports.elsewhere(out):
+        if os.path.basename(os.path.dirname(os.path.dirname(copy))) == "reports" and all(_holds(out, copy)[1:]) and not os.path.lexists(kept.store(out).at(os.path.basename(copy)) + f"/{FILE}"):
+            kept_reports.settle(copy)
+
+
 def attempts_of(out):
     """The attempts in out: [(name, folder)]."""
     return [(path.name, state_folder(out, path.name)) for path in sorted(Path(out).glob("runs/*")) if path.is_dir()]
@@ -1063,7 +1073,7 @@ def _owed_elsewhere(spec):
     trial, said = str(spec.get("path") or ""), []
     for out, one in _killed_elsewhere(trial, spec["trial"]["output_dir"]):
         was, store, here = renamed_from(out), kept_reports.place(out), os.path.dirname(trial)
-        if one.trial.get("path") == here and not one.mine():   # no command of this trial reaches into the attempt of that one
+        if one.trial.get("path") == here and not one.mine(kept.store(spec["trial"]["output_dir"])):   # no command of this trial reaches into the attempt of that one
             for copy in sorted(glob.glob(f"{glob.escape(one.dir)}/reports/runs/*")) + sorted(glob.glob(f"{glob.escape(one.dir)}/apart/*/runs/*")):
                 name, base = os.path.basename(copy), os.path.dirname(os.path.dirname(copy))
                 if cleanup_owed(trial, base, name, Path(copy)):

@@ -197,7 +197,7 @@ def file_id(path):
 # it tells them apart. A file is known by its number on the disk, with its size and time, as a number is given again. The Go CLI does
 # the same (util.Wrote).
 _WRITTEN = {}   # (device, number) -> (size, time); None while it can still grow
-OUTPUTS = {}    # folder of an attempt at work -> what to do when a command began to print into a file there, and when it ended: before ajx reads that file. And when its launch record was written
+OUTPUTS = {}    # folder of an attempt at work -> what to do when a command began to print into a file there, and when it ended: before ajx reads that file. And when its launch record was written, and before it writes over a file that is not its own
 
 
 def wrote(path, grows=False):
@@ -219,8 +219,16 @@ def wrote_it(info):
     return _WRITTEN.get((info.st_dev, info.st_ino), ()) in (None, (info.st_size, info.st_mtime_ns))
 
 
+def others_first(path):
+    """Before ajx writes over what stands at path: when it did not write that, another project can have come there, whose files go aside first."""
+    with suppress(OSError):
+        if not wrote_it(os.lstat(path)):
+            outputs_at(Path(path).parent)
+
+
 def write_text(path, text):
     """For a file of an attempt."""
+    others_first(path)
     try:
         Path(path).write_text(text, encoding="utf-8")
     finally:
@@ -247,6 +255,7 @@ def write_json(path, data):
     try:
         with handle:
             handle.write(text)
+        others_first(path)
         tmp.replace(path)
         wrote(path)
     except BaseException:
@@ -351,6 +360,7 @@ def write_page(path, text):
         tmp.write_text(mark_page(text), encoding="utf-8")
         if path.is_file():  # a page others may read stays one
             tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+        others_first(path)
         tmp.replace(path)
         wrote(path)
     finally:
@@ -427,10 +437,16 @@ UNPROVEN = "stopped_unproven"
 ENDED = "the worker and every process it started have ended"
 
 
+def without_password(address):
+    """An address of docker, or docker's words with one, without the password in it: docker does not use one, and refuses it for ssh. Its user stays."""
+    return re.sub(r"((?:^|://)[^/?#:\s]*):[^/?#\s]*@", r"\1@", address)   # docker takes one without tcp:// too
+
+
 def docker_place(env):
     """Which docker the variables of a container record name ({}: not known), also as the command that a person types in any shell."""
     env = {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT") and value}
-    if host := env.get("DOCKER_HOST"):   # docker takes it before the other
+    if host := without_password(env.get("DOCKER_HOST", "")):   # docker takes it before the other; an older ajx recorded the password too
+        env["DOCKER_HOST"] = host
         return env, f"docker --host {shlex.quote(host)}"
     if name := env.get("DOCKER_CONTEXT"):   # "default" means DOCKER_HOST, where the shell has one
         return env, f"{'env -u DOCKER_HOST ' if name == 'default' else ''}docker --context {shlex.quote(name)}"
@@ -970,6 +986,7 @@ class _capture:
     def __enter__(self):
         try:
             room = self.out_path.parent if self.owned else None
+            others_first(self.out_path)
             self.outputs.append(_Output(self.out_path, lines=True, room=room, pieces=self.pieces))
             if self.owned:
                 self.outputs.append(_Output(self.err_path, lines=False, room=room, note=self.outputs[0].file.note))

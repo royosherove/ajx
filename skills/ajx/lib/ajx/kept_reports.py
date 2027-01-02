@@ -111,6 +111,17 @@ def drop_copy(copy):
         kept._drop_empty(os.path.dirname(store) if os.path.basename(store) == "apart" else store)
 
 
+def settle(copy):
+    """Drops the copy of an attempt that the folder itself has, from a store that no run takes up any more, and with the last one what was kept of the project for it."""
+    drop_copy(copy)
+    store = store_around(copy)
+    if not os.path.lexists(f"{store}/reports") and not os.path.lexists(f"{store}/apart"):
+        for name in kept._alls(store):
+            if not os.path.lexists(f"{store}/{name}/held"):
+                kept._drop(f"{store}/{name}")
+        kept._drop_empty(store)
+
+
 def store_around(path):
     """The folder of the store that path lies in."""
     return f"{kept.home()}/{str(path).removeprefix(kept.home() + '/').partition('/')[0]}"
@@ -126,8 +137,8 @@ def elsewhere(out):
     here = os.path.realpath(out)
     if apart_from(here):
         return []
-    mine = kept.store(out).dir
-    return [(copy, at) for one in owner.stores() if one.dir != mine and not one.anothers() for at in [one.at()] for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(one.dir)}/{part}/runs/*")]
+    mine = kept.store(out)
+    return [(copy, at) for one in owner.stores() if one.dir != mine.dir and not one.anothers(mine) for at in [one.at()] for part in ("reports", "apart/*") for copy in glob.glob(f"{glob.escape(one.dir)}/{part}/runs/*")]
 
 
 def run_tokens(plan):
@@ -342,8 +353,8 @@ class Reports:
         self.begun = True
 
     def _keeps(self):
-        """There is a place for copies, and out is no copy itself and where it was."""
-        return bool(kept.home()) and not self.kept.out.startswith(f"{kept.home()}/") and not self._away()
+        """There is a place for copies, and out is no copy itself."""
+        return bool(kept.home()) and not self.kept.out.startswith(f"{kept.home()}/")
 
     def _filled(self):
         """The folders in runs/ that hold something now."""
@@ -405,7 +416,7 @@ class Reports:
         """What ajx wrote last beside the attempts holds as well. An older one goes aside. Another ajx can add to a record meanwhile, as `ajx doctor`
         does, so the times in it tell. shortcut: those of a record above 8 MB, some 50,000 files, are not read."""
         others, aside = [], f"{self.kept.out}/replaced/{secrets.token_hex(4)}"
-        for file in OUT_FILES[1:] if not self._away() and (self.begun or self.kept.holds_attempts()) else ():
+        for file in OUT_FILES[1:] if self.begun or self.kept.holds_attempts() else ():
             path, copy = f"{self.kept.out}/{file}", f"{self.kept.dir}/reports/{file}"
             if not kept.home() or not os.path.lexists(path) or not os.path.lexists(copy):
                 continue
@@ -414,6 +425,12 @@ class Reports:
                     self.cuts.goes_back("", f"{self.kept.dir}/reports", [file])
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
+                    others.append(file)
+        for file in ("index.html", "matrix.json", "matrix.md") if "matrix-plan.json" in others else ():   # of the same attempts as that plan
+            path = f"{self.kept.out}/{file}"
+            with suppress(OSError):
+                if not wrote_it(os.lstat(path)):
+                    self._moves(path, f"{aside}/{file}")
                     others.append(file)
         if others:
             self.again = True
@@ -474,7 +491,7 @@ class Reports:
 
     def _own(self, name):
         folder, copies = f"{self.kept.runs()}/{name}", f"{self.kept.dir}/reports/runs/{name}"
-        if name not in self.known or os.path.realpath(folder) != folder or self._away():
+        if name not in self.known or os.path.realpath(folder) != folder:
             return
         if kept.home() and os.path.isdir(copies):
             with suppress(OSError):
@@ -488,7 +505,7 @@ class Reports:
             if copy and (os.path.samestat(there, copy) or there.st_size == copy.st_size and _starts_as(second, path)):   # `git stash` and `pop` give the same again
                 wrote(path)
                 continue
-            uncut = _printed_note(file) and not util.words_cut(path)
+            uncut = _printed_note(file) and token_of(folder) == token_of(copies) and not util.words_cut(path)
             try:
                 if copy and not uncut:   # on a full disk nothing goes back unsaid
                     self.cuts.goes_back(name, copies, [file])
@@ -507,18 +524,18 @@ class Reports:
                      f"ajx put back what it has of its own, and moved the others to `{aside}`. If you took a secret out of them meanwhile, do it again.")
 
     def _away(self):
-        """The trial's folder has another name since the run began. What stands at its path is another one: nothing of this trial comes back into that, and nothing
-        there is kept as its own. One that was removed has no name, so what is there was made anew for it."""
-        was = self.trial is not None and os.fstat(self.trial)
-        with suppress(OSError):
-            if was and os.path.samestat(was, os.stat(self.kept.owner["path"])):
-                return False
-        return bool(was) and was.st_nlink > 0
+        """The trial's folder has another name since the run began, and the folder of another trial stands at its path: no earlier attempt comes back into that. One that
+        was removed has no name, so what is there was made anew for it; a disk that tells no birth, as an overlay, does not show that."""
+        at = (self.kept.owner or {}).get("path") or ""
+        if self.trial is None or not self.kept.owner.get("born") or not glob.glob(f"{glob.escape(at)}/*.toml"):
+            return False
+        was = os.fstat(self.trial)
+        return was.st_nlink > 0 and not os.path.samestat(was, os.stat(at))
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
         came = False
-        for file in names if not self._away() else ():
+        for file in names:
             path, at, new = f"{folder}/{file}", f"{copies}/{file}", f"{self.kept.dir}/reports/next"
             there, copy = _info(path), _info(at)
             if not there and copy and file != "state.json":

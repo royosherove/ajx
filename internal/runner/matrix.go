@@ -1077,6 +1077,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	spec.NoteOwner(out, M{"changed": changeTimes(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")))})
+	settles(out)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs { // a stop can come before the turn of some
 		reports.Starts(run.RunID, len(run.stages()) > 0)
@@ -1118,6 +1119,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err != nil {
 		stoppedSays(sp, runs, log)
 	}
+	util.Outputs.Store(filepath.Clean(out), reports.Hold) // the report of all attempts can take a paid call, and another project come here
+	defer util.Outputs.Delete(filepath.Clean(out))
 	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)

@@ -125,6 +125,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return nil, err
 	}
+	othersFirst(outPath)
 	out, err := os.Create(outPath)
 	if err != nil {
 		return nil, err
@@ -913,6 +914,7 @@ func writeSynced(path string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
+	othersFirst(path)
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
@@ -1601,6 +1603,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			}
 		}
 	}()
+	othersFirst(outPath)
 	out, err := os.Create(outPath)
 	if err != nil {
 		return nil, err

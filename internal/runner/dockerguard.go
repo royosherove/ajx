@@ -421,7 +421,7 @@ func (r *Run) heldDocker(names string) M {
 	if names == elsewhere {
 		docker, env := r.dockerNow()
 		now := util.OrStr(r.whichDocker(docker, env), "unknown")
-		back, then := "Lead docker back to that server", util.S(util.Map(r.State["docker_seen"])["at"])
+		back, then := "Lead docker back to that server", util.WithoutPassword(util.S(util.Map(r.State["docker_seen"])["at"]))
 		if name, _, _ := strings.Cut(then, " ("); name != "" && !strings.HasPrefix(r.whereDocker(docker, env, now), name+" (") {
 			back += " (`docker context use " + util.ShellQuote(name) + "`)"
 		}

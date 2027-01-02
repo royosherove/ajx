@@ -143,8 +143,7 @@ def then(of, trial, workers, only=False):
 
 def of_another(path, trial):
     """leave() for the worker whose launch record lies at path, when it may still run and is of another folder than this trial; else ""."""
-    token = (_read(path) or {}).get("token")
-    for copy in worker_owner.left_files(token=token) if token else ():
+    for copy in launch_notes(path):
         if record := _read(copy):
             one = _one(copy, record, _state(copy, record), "" if runner._ajxs_copy(Path(path).parent) else str(path))
             if one["state"] != worker_owner.HAS_ENDED and not _started_by(one, trial)[0]:
@@ -271,11 +270,20 @@ def _docker(record, *args, wait=10):
                               capture_output=True, text=True, errors="replace", timeout=wait, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as exc:
         return "", type(exc).__name__
-    return done.stdout.strip(), done.stderr.strip()[-300:] or "no answer" if done.returncode else ""
+    return done.stdout.strip(), util.without_password(done.stderr.strip())[-300:] or "no answer" if done.returncode else ""
 
 
 _SAID = {}   # container, or a docker that gave no answer -> (until when that counts, what it said, the problem)
 _SPENT = {}   # docker -> how long its answers took, together
+
+
+def launch_notes(launch):
+    """The notes beside the reports of the launch with this record."""
+    try:
+        token = json.loads(Path(launch).read_text(encoding="utf-8"))["token"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        token = None
+    return worker_owner.left_files(token=token) if isinstance(token, str) and token else []
 
 
 def container_left(run_dir):
@@ -285,7 +293,8 @@ def container_left(run_dir):
     path = Path(os.path.abspath(run_dir)) / "runner.container.json"
     if not path.is_file():
         return None
-    forget = f"`rm {shlex.quote(str(path))}`"
+    notes = [note for launch in sorted(path.parent.glob("*.process.json")) for note in launch_notes(launch)]   # else Run._container_back has it again from there
+    forget = f"`rm {' '.join(shlex.quote(str(name)) for name in (path, *notes))}`"
     try:
         record = {"container": json.loads(path.read_text(encoding="utf-8"))}
     except (OSError, ValueError, RecursionError):

@@ -78,7 +78,7 @@ def _same(then, now, *written):
 
 def _older(record, written):
     with contextlib.suppress(OSError):
-        return 0 < _ns(record.get("born")) < os.stat(written).st_mtime_ns
+        return 0 < _ns(record.get("born")) < os.stat(written).st_mtime_ns <= time.time_ns()   # else the clock went back
     return False
 
 
@@ -114,12 +114,13 @@ class Stored:
                 record = read_json(file, {})
                 if not self.owner and isinstance(record, dict) and isinstance(record.get("trial"), dict) and record["trial"].get("ino"):
                     self.owner, self.written = record, file
-        self.trial = self.owner.get("trial") or {}
+        self.trial, self.here = self.owner.get("trial") or {}, ""
+        with contextlib.suppress(OSError):
+            self.here = os.fsdecode(Path(f"{dir}/{HERE}").read_bytes()).rstrip("\r\n")
 
-    def mine(self):
-        """It is of the folder of a trial that this process works for."""
-        with _lock:
-            return any(_same(self.trial, now, self.written) for now in _trials.values())
+    def mine(self, out):
+        """It is of the folder of the trial that this output folder (its kept.store) is of. A page works for more trials than one."""
+        return bool(out.owner) and _same(self.trial, out.owner, self.written)
 
     def at(self):
         """Where the output folder of the store lies now: it moved along with the folder of a trial that this process works for."""
@@ -127,20 +128,16 @@ class Stored:
             now = next((now for now in _trials.values() if _same(self.trial, now, self.written)), None)
         return kept.moved(str(self.trial.get("path") or ""), now["path"], self.of) if now else self.of
 
-    def anothers(self):
-        """Surely of another trial's folder (surely_another)."""
-        with _lock:
-            return bool(_trials) and not self.mine() and all(_older(now, self.written) for now in _trials.values())
+    def anothers(self, out):
+        """Surely of another folder than that of this output folder's trial (surely_another)."""
+        return bool(out.owner) and not self.mine(out) and _older(out.owner, self.written)
 
     def fits(self, out, now):
         """How surely the store is the one of this output folder, for the trial's folder now: 0 not at all. The very output folder, or the same way to it from the
         trial's folder, or the same path outside of both."""
         if not self.owner:
             return int(self.plain and self.of == out)
-        here = ""
-        with contextlib.suppress(OSError, ValueError):
-            here = os.fsdecode(Path(f"{self.dir}/{HERE}").read_bytes()).rstrip("\r\n")
-        if here != now["path"] and not _same(self.trial, now, self.written):
+        if self.here != now["path"] and not _same(self.trial, now, self.written):
             return 0
         if self.owner.get("ino") and same_folder({**self.owner, "path": self.of}, out, self.written):
             return 4
@@ -174,6 +171,7 @@ def store_of(out):
         for now in _trials.values():
             if out in now["outs"]:
                 owner, known = now, True
+        for now in [now for now in _trials.values() if not known or out in now["outs"]]:   # a page works for more trials than one
             for one in all:
                 if fits := 2 * one.fits(out, now):
                     fits += bool(glob.glob(f"{glob.escape(one.dir)}/reports/runs/*"))   # of two of one folder the one with something in question
@@ -232,14 +230,15 @@ def follow(store, busy):
 
 def strangers(out):
     """The stores for this very path of which nobody can tell whether they are of the folder that stands there now: a clone looks the same as a folder that git made
-    anew. Surely another one is the folder of another trial, one that stands where it was, and one that was there when ajx wrote that."""
+    anew. Surely another one is the folder of another trial, and one that was there when ajx wrote that. One that stands where it was has the same output folder:
+    `beside` is its trial file."""
     mine, out = kept.store(out), os.path.realpath(out)
     for one in stores():
         plan, at = {}, str(one.trial.get("path") or "")
         with contextlib.suppress(OSError, ValueError, RecursionError):
             plan = read_json(f"{one.dir}/reports/matrix-plan.json", {})
-        if one.of == out and one.dir != mine.dir and not one.mine() and not one.anothers() and not (mine.owner and (plan.get("trial_id"), plan.get("product")) != (mine.owner["id"], mine.owner["product"])) \
-                and not (same_folder(one.trial, at, one.written) and os.path.isfile(str(plan.get("trial_file") or ""))):
+        one.beside = str(plan.get("trial_file") or "") if same_folder(one.trial, at, one.written) and os.path.isfile(str(plan.get("trial_file") or "")) else ""
+        if one.of == out and one.dir != mine.dir and not one.mine(mine) and (one.beside or not one.anothers(mine)) and not (mine.owner and (plan.get("trial_id"), plan.get("product")) != (mine.owner["id"], mine.owner["product"])):
             yield one
 
 

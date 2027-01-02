@@ -385,14 +385,14 @@ func KilledElsewhere(trial, here string) (outs []string) {
 
 // killedElsewhere are their stores, each Of the path that it has now.
 func killedElsewhere(trial, here string) (found []spec.Store) {
-	mine := filepath.Dir(spec.KeptFor(here).Reports())
+	mine := spec.KeptFor(here)
 	for _, s := range spec.Stores() {
 		out, asked := s.At(), false
 		for _, plan := range append(util.GlobIn(s.Dir, "apart/*/matrix-plan.json"), s.Dir+"/reports/matrix-plan.json") {
 			made := util.S(util.ReadMap(plan)["trial_file"])
-			asked = asked || made != "" && (made == trial || s.Mine() && filepath.Base(made) == filepath.Base(trial))
+			asked = asked || made != "" && (made == trial || s.Mine(mine) && filepath.Base(made) == filepath.Base(trial))
 		}
-		if asked && s.Dir != mine && !s.Anothers() && LockError(s.Of) == nil && LockError(out) == nil {
+		if asked && s.Dir+"/reports" != mine.Reports() && !s.Anothers(mine) && LockError(s.Of) == nil && LockError(out) == nil {
 			s.Of = out
 			found = append(found, s)
 		}
@@ -670,6 +670,15 @@ func holds(out, copied string) (token string, whole, own bool) {
 	return token, token != "" && token == spec.TokenOf(copied) && !spec.ReportsMiss(copied, dir), !MadeElsewhere(dir, util.ReadMap(filepath.Join(dir, "state.json")))
 }
 
+// settles drops the copies of attempts that this folder holds and looked after from the stores that nobody can tell to be its own: it was made anew, and went on with them.
+func settles(out string) {
+	for copied := range spec.Elsewhere(out) {
+		if _, whole, own := holds(out, copied); whole && own && filepath.Base(filepath.Dir(filepath.Dir(copied))) == "reports" && !lexists(filepath.Join(spec.AttemptAt(out, filepath.Base(copied)), projectFile)) {
+			spec.Settle(copied)
+		}
+	}
+}
+
 // AttemptsOf are the attempts in out.
 func AttemptsOf(out string) (ids []string) {
 	for _, path := range util.GlobIn(out, "runs/*/") {
@@ -720,7 +729,7 @@ func RenamedFrom(out string) string {
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, s := range killedElsewhere(trial, here) {
 		out, then := s.Of, util.MapOr(util.Get(s.Owner, "trial"))
-		another := then["path"] == filepath.Dir(trial) && !s.Mine()
+		another := then["path"] == filepath.Dir(trial) && !s.Mine(spec.KeptFor(here))
 		tell := func(id, folder string) {
 			if owed := cleanupOwed(trial, folder, id); owed != "" {
 				if was := RenamedFrom(folder); another { // no command of this trial reaches into the attempt of that one
@@ -866,6 +875,10 @@ func askStrangers(out string) (parts []M) {
 				"If this folder is the one that the reports are of, only made anew, say so with `echo %s > %s`, and type your command again. "+
 				"Said in the wrong folder, this one gets the reports and the cleanup of the other one, and that one hears of them no more. Nothing is deleted, and until your next command `rm %s` takes it back.",
 				out, was, s.Dir, util.ShellQuote(here), word, word)}}, nil, false, false)
+			if s.Beside != "" {
+				part = partOf(spec.InputList(ids), "", spec.Now{Lines: []string{fmt.Sprintf("made in `%s` with `%s`, which has the same output_dir, and ajx was stopped there. These reports are gone from there, and ajx still has its own in `%s`, "+
+					"so nothing is started or handed out here. `ajx status %s` says how that one goes on. Set a new output_dir here: this one's own attempts are made there, and paid.", out, s.Beside, s.Dir, util.ShellQuote(s.Beside))}}, nil, false, false)
+			}
 			part["reports"] = true
 			parts = append(parts, part)
 		}

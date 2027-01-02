@@ -97,7 +97,7 @@ func TestWhatAjxWroteLastHoldsUntilTheEnd(t *testing.T) {
 	}
 	said := run("[a-r2] stage archive: done", comes)
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && grep -q succeeded " + out + "/runs/a-r2/verify.json && ! grep -q '\"2009-' " + out + "/matrix-plan.json " + out + "/input-files.json && grep -q '\"2009-' " + out + "/replaced/*/input-files.json")
-	if !strings.Contains(said, "NOTE other files stood in the output folder: matrix-plan.json, input-files.json. ") {
+	if !strings.Contains(said, "NOTE other files stood in the output folder: matrix-plan.json, input-files.json, index.html, matrix.json, matrix.md. ") {
 		t.Fatal(said)
 	}
 	k.sh("rm -rf " + out)

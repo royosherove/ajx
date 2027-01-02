@@ -88,3 +88,20 @@ func TestReadinessAuthProbeDispatchesAdapterAndDoesNotReuseFailure(t *testing.T)
 		t.Fatalf("unknown identity promoted to success: %+v", p)
 	}
 }
+
+type placedRunner struct{ Runner }
+
+func (placedRunner) ContainerPlace() map[string]string {
+	return map[string]string{"DOCKER_CONTEXT": "here"}
+}
+
+// The note of a launch names the docker too, as the runner's record does: a cleanup can have only the note.
+func TestTheNoteOfALaunchNamesTheDocker(t *testing.T) {
+	argv := []string{"docker", "start", "-a", "-i", "x"}
+	if in := containerOf(placedRunner{}, argv, nil); in.ID != "x" || in.Env["DOCKER_CONTEXT"] != "here" {
+		t.Errorf("%+v", in)
+	}
+	if in := containerOf(nil, argv, map[string]string{"DOCKER_HOST": "h", "DOCKER_CONTEXT": ""}); len(in.Env) != 1 || in.Env["DOCKER_HOST"] != "h" {
+		t.Errorf("of another runner: %+v", in)
+	}
+}

@@ -703,7 +703,7 @@ class KeptTests(unittest.TestCase):
         said = run(comes)
         good = f"grep -q succeeded {out}/runs/a-r1/verify.json && grep -q succeeded {out}/runs/a-r2/verify.json && ! grep -q '\"2009-' {out}/input-files.json"
         self.sh(f"{good} {out}/matrix-plan.json && grep -q '\"2009-' {out}/replaced/*/input-files.json")
-        self.assertIn("NOTE other files stood in the output folder: matrix-plan.json, input-files.json. ", said)
+        self.assertIn("NOTE other files stood in the output folder: matrix-plan.json, input-files.json, index.html, matrix.json, matrix.md. ", said)
         self.sh(f"rm -rf {out}")
         run(f"rm -rf {out}/runs")
         self.sh(f"{good} && grep -A3 '\"archive\"' {out}/runs/a-r2/state.json | grep -q done")

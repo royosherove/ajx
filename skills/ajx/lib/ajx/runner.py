@@ -3655,15 +3655,14 @@ class Run(held_sign_in.Holder):
         ended = getattr(self.runner, "ended", None)
         return ended(ctx) if ended else ""
 
-    def _container_back(self):
-        """The record of the worker's container went with the reports. The note of its launch beside them has it too, as long as docker did
-        not say that the container ended; without it the end of the docker client would count as the end of the worker."""
+    def _container_back(self, launch):
+        """The record of the container of a launch, the worker's or that of its journey call, went with the reports. The note of the launch
+        beside them has it too, until an ajx has ended the docker client; without it that end would count as the end of the agent."""
         from . import left_worker   # it imports this module
         path = self.run_dir / "runner.container.json"
         if not hasattr(self.runner, "stop_worker") or os.path.lexists(path):
             return
-        token = inputfiles._dict(read_json(self.process_record, {})).get("token")
-        for note in worker_owner.left_files(token=token) if isinstance(token, str) and token else ():
+        for note in left_worker.launch_notes(launch):
             record = left_worker._read(note)
             if record and left_worker._container(record):
                 write_json(path, record["container"])
@@ -3719,7 +3718,7 @@ class Run(held_sign_in.Holder):
                 self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
                                             "no signal sent")
             elif ex.get("process_record"):
-                self._container_back()
+                self._container_back(self.process_record)
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
                     self.save()
@@ -5228,6 +5227,7 @@ class Run(held_sign_in.Holder):
             if record != self.process_record:   # a model call that a killed ajx left at work: this one would run beside it
                 for one in cut_docker.of_record(record):
                     self._note_stray(one)
+                self._container_back(record)
                 end_call(record, self.ctx())
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
@@ -6528,6 +6528,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
 
         reports.begin()
         owner.note_owner(out, changed=project_files._change_times(spec["path"], spec["task"].get("prompt_path")))
+        project_files.settles(out)
         try:
             if parallel == 1:
                 for run in runs:
@@ -6549,6 +6550,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             reports_end()
             kept.store(out).finish()
             end_owed_check_servers()
+            util.OUTPUTS[str(out)] = reports.hold   # the report of all attempts can take a paid call, and another project come here
             since = inputs_since(spec, skills=not recovery)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
@@ -6580,6 +6582,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             project_files.stopped_says(spec, runs, log)
             raise
     finally:
+        util.OUTPUTS.pop(str(out), None)
         try:
             if look:   # what ajx wrote last holds until it has read all of it: the report of all attempts can take a paid call
                 look(True)
