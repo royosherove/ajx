@@ -82,6 +82,11 @@ func TestAbandonedAttempt(t *testing.T) {
 		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", found.Repair(plan, "t", out, "a-r1", true, "")), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
 			t.Errorf("%s: %+v", c.what, found)
 		}
+		if said := ""; found != nil { // the trial file is not where it was: whether it names this folder is not known
+			if said = found.Repair(nil, "", out, "a-r1", true, ""); said != "Repair it with: ajx run <trial> --output '"+out+"' --runs a-r1" {
+				t.Errorf("%s: %s", c.what, said)
+			}
+		}
 		// it finished between the two reads
 		if err := util.WriteJSON(filepath.Join(run, "state.json"), M{"stages": M{"execute": M{"status": "done"}}}); err != nil {
 			t.Fatal(err)

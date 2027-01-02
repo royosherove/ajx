@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, given, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
+from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, given, held_sign_in, inputfiles, kept_reports, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
 from . import model_catalog, unrun_setup, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, ignore_marked, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -886,7 +886,7 @@ def active_job(trial, entries, out):
         ways = {"ways": f" since {lock.get('at')}, in {at}. {runner.trial_run_ways(lock, str(trial))}"} \
             if Path(trial).is_file() and at != str(_configured_output(trial)) else {}
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
-                "command": "ajx run (started outside the console)", "outside": True, **ways}
+                "command": "ajx run (started outside the console)", "outside": True, "elsewhere": runner.from_another_folder(lock, str(trial)), **ways}
     return None
 
 
@@ -1168,10 +1168,11 @@ def _cleanup_way(st, run_dir):
     return (why and f"{why[0].upper()}{why[1:]}. ") + render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
 
 
-def _held_steps(st, run_dir, trial):
+def _held_steps(st, run_dir, trial, spec=None):
     """The steps before a held cleanup is repeated, and the other ways, to be typed as they stand."""
     first, others = render.held_steps(st, leftover.cleanup_command(st, run_dir.name)) if _cleanup_way(st, run_dir) else ([], [])
-    return {name: [text.replace("<trial>", shlex.quote(str(trial))) for text in texts] for name, texts in (("first", first), ("others", others))}
+    named = lambda text: specmod.name_output({"trial": {"output_dir": str(run_dir.parent.parent)}, "_own_output_dir": str(spec["trial"]["output_dir"]) if spec else "?"}, text)  # noqa: E731
+    return {name: [named(text).replace("<trial>", shlex.quote(str(trial))) for text in texts] for name, texts in (("first", first), ("others", others))}
 
 
 def _recovery(run_dir, marks, teardown, env_cleanup):
@@ -1502,6 +1503,9 @@ def _journey_view(d, st):
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
     kept = project_files.state_folder(out, rid)   # of reports that are gone and come back with the next run
+    gone = not (d / "state.json").is_file() and bool(runner.lock_problem(out))   # deleted while an ajx works, which puts it back
+    if gone and ((copied := Path(kept_reports.place(out)) / "runs" / rid) / "state.json").is_file():
+        kept = copied
     st = _run_state(kept)
     may_run = older.note(st, d, live=bool(runner.lock_problem(out)))
     if older.setup_began(st, spec or {}, d):
@@ -1537,7 +1541,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
         complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
-    left = abandoned.look(d, st)
+    left = None if gone else abandoned.look(d, st)
     # Would a start after a stop, asked for now, run its worker? Not once [[setup]] began. After a [[preflight]] it does,
     # also when that one's own cleanup comes first (runner._preflight_owes).
     # One that is prepared already is not touched by the stop while it waits.
@@ -1550,7 +1554,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out, rid), CLI))}
+                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, bool(spec) and str(spec["trial"]["output_dir"]) == str(out), _refused(spec, out, rid), CLI))}
         if left["may_run"] and not may_run:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
@@ -1622,7 +1626,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
-        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None, "held_steps": _held_steps(st, d, _trial_path(spec, out)),
+        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None, "held_steps": _held_steps(st, d, _trial_path(spec, out), spec),
     }
     return view
 
@@ -1988,7 +1992,7 @@ def _process(trial, entries, job, out, ready, restarting=None):
                         and stop.get("job_n") == job.get("n"))
         view.update(state="stopping" if stopping else ("running" if job.get("job") in ("run", "stages") else "busy"),
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
-                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"),
+                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"), elsewhere=bool(job.get("elsewhere")),
                     paused=_suspended(job.get("pid")))
         if view["state"] == "running":
             view["unplaced"] = (_unplaced_job(trial, out, job) or {}).get("text")

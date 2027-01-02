@@ -498,7 +498,11 @@ func journalProgress(trial, out string, sp M) bool {
 
 func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
-	kept := filepath.Dir(runner.StateOf(out, rid)) // of reports that are gone and come back with the next run
+	kept := filepath.Dir(runner.StateOf(out, rid))                                  // of reports that are gone and come back with the next run
+	gone := !isFile(filepath.Join(d, "state.json")) && runner.LockError(out) != nil // deleted while an ajx works, which puts it back
+	if copied := filepath.Join(spec.KeptFor(out).Reports(), "runs", rid); gone && isFile(filepath.Join(copied, "state.json")) {
+		kept = copied
+	}
 	st := readMap(filepath.Join(kept, "state.json"))
 	older := util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 	if util.OlderSetupBegan(st, sp, d) {
@@ -642,9 +646,9 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		repair = recovery(out, rid, marks, nil, envCleanup)
 	}
 	var abandoned any
-	if left := runner.AbandonedAttempt(d, st); left != nil {
+	if left := runner.AbandonedAttempt(d, st); left != nil && !gone {
 		what := M{"stage": left.Stage, "worker": left.Worker, "left": append([]string{}, left.Left...), "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
-			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out, rid)))}
+			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, sp != nil && util.S(util.Get(sp, "trial", "output_dir")) == out, refused(sp, out, rid)))}
 		abandoned = what
 		if left.MayRun() && older == "" {
 			repair = append([]any{M{"stages": stopStages, "label": StageSets[stopStages],
@@ -688,7 +692,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	first, others := runner.HeldSteps(st, d)
 	for _, texts := range [][]string{first, others} { // to be typed as they stand
 		for i := range texts {
-			texts[i] = strings.ReplaceAll(texts[i], "<trial>", util.ShellQuote(trialPath(sp, out)))
+			texts[i] = strings.ReplaceAll(spec.NameOutput(M{"trial": M{"output_dir": out}, "_own_output_dir": util.OrStr(util.S(util.Get(sp, "trial", "output_dir")), "?")}, texts[i]), "<trial>", util.ShellQuote(trialPath(sp, out)))
 		}
 	}
 	waitsFor := ""
@@ -1499,6 +1503,7 @@ func processView(trial string, entries []M, job M, out string, ready M, restarts
 		}
 		view["state"], view["job"], view["pid"], view["since"], view["by"] = state, job["job"], job["pid"], job["at"], job["actor"]
 		view["command"], view["outside"], view["runs"] = job["command"], util.Truthy(job["outside"]), job["runs"]
+		view["elsewhere"] = util.Truthy(job["elsewhere"])
 		view["paused"] = util.Suspended(jobPid)
 		if state == "running" {
 			view["unplaced"] = unplacedJob(trial, out, job)["text"]

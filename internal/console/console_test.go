@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1111,6 +1112,14 @@ func TestStopInterruptsTheWorkerAndTakesTheHandledCleanup(t *testing.T) {
 	})
 	if got := util.Get(d.snap(), "process", "state"); got != "running" {
 		t.Fatalf("state %v", got)
+	}
+	// Its reports go while the worker works (`git clean -fdx`), and only ajx still has them: the page knows that it has one, and a stop ends that.
+	kept := spec.KeptFor(d.out()).Reports()
+	if err := errors.Join(os.MkdirAll(kept, 0o700), os.Rename(filepath.Join(d.out(), "runs"), filepath.Join(kept, "runs"))); err != nil {
+		t.Fatal(err)
+	}
+	if run := util.Maps(d.snap()["runs"])[0]; run["current"] != "execute" || run["after_stop"] != false || run["abandoned"] != nil || run["to_start"] != false {
+		t.Fatalf("its folder is gone: %v %v %v %v", run["current"], run["after_stop"], run["abandoned"], run["to_start"])
 	}
 	if _, err := Stop(d.trial, "user"); err != nil {
 		t.Fatal(err)

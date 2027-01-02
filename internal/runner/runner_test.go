@@ -103,6 +103,21 @@ func TestCellsContractAndChanges(t *testing.T) {
 	}
 }
 
+// [] takes the full approval away from an agent that has such options; for the others an empty key is no key.
+func TestAnEmptyListOfPermissionsIsASetting(t *testing.T) {
+	for harness, want := range map[string]int{"codex": 1, "gemini-cli": 1, "kiro-cli": 1, "claude-code": 0} {
+		with := func(args any, mode any) M {
+			return CellsContract(M{"cells": []any{M{"id": "a", "harness": harness, "permission_args": args, "permission_mode": mode}}})
+		}
+		if got := ContractChanges(with(nil, nil), with([]any{}, "")); len(got) != want {
+			t.Errorf("%s: added: %v", harness, got)
+		}
+		if got := ContractChanges(with([]any{}, nil), with(nil, "")); len(got) != want {
+			t.Errorf("%s: taken away: %v", harness, got)
+		}
+	}
+}
+
 func TestPythonFormatting(t *testing.T) {
 	if got := PyRepr(M{"a": []any{int64(1), 2.5, nil, true, "it's"}}); got != `{'a': [1, 2.5, None, True, "it's"]}` {
 		t.Fatal(got)

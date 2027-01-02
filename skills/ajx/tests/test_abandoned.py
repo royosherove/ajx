@@ -48,6 +48,8 @@ class AbandonedTest(unittest.TestCase):
                 if found:
                     self.assertIn("cannot tell whether its worker still runs; its cleanup did not run. Repair it with: "
                                   "ajx run 't' --runs a-r1", abandoned.text(found, "a-r1", abandoned.repair(found, plan, "t", temp, "a-r1", True)))
+                    # the trial file is not where it was: whether it names this folder is not known
+                    self.assertEqual(abandoned.repair(found, None, "", temp, "a-r1", True), f"Repair it with: ajx run <trial> --output '{temp}' --runs a-r1")
                 write_json(run / "state.json", {"stages": {"execute": {"status": "done"}}})
                 self.assertIsNone(abandoned.look(run, state), "it finished between the two reads")
 

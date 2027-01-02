@@ -497,6 +497,9 @@ test("a run whose trial file names another output folder now says so, and is not
   assert.match(ui.processCard(s).textContent, /This run writes to \/t\/old\. The trial file names \/t\/new\./);
   assert.match(ui.stopWords(s).ask, /It works in \/t\/old\./);
   assert.ok("disabled" in here());
+  assert.doesNotMatch(ui.stopWords(s).ask, /started from another folder/);
+  s.process.elsewhere = true;
+  assert.match(ui.stopWords(s).ask, /started from another folder, which was at this path then/);
   s.trial.output_dir = "/t/old";
   assert.doesNotMatch(ui.processCard(s).textContent, /The trial file names/);
   assert.ok(!("disabled" in here()));
@@ -896,6 +899,21 @@ test("an export line and its question belong to the attempt they are about", () 
   ui.pageState.exportAsks["/out|demo-r1|T1"] = [{ name: "report.html", sha256: "a" }, { name: "asks.md", sha256: "b" }];
   assert.match(text("/out", "T1"), /Did you change report\.html and asks\.md\?/);
   assert.doesNotMatch(text("/out-2", "T2"), /Did you change/);
+});
+
+test("what ajx export said beside its list of files stands under the button", () => {
+  const s = { output: { dir: "/out" }, process: { state: "idle" } }, r = { id: "demo-r1", complete: true, execute: { started_at: "T1" } };
+  const box = (said) => {
+    ui.pageState.exportAsks = {};
+    ui.pageState.exports["/out|demo-r1|T1"] = { dest: "~/share/demo-r1", files: ["share/demo-r1/asks.md"], output: "/out/share/demo-r1\n  asks.md\nreplacements: 2 x <home>\n" + said };
+    return ui.exportRow(s, r).filter(Boolean).find((n) => n.attributes["data-key"] === "export-notes-demo-r1");
+  };
+  const review = "Review before sharing: exported reports still contain the agent's commands.\n";
+  assert.equal(box(review), undefined);
+  const said = box("note: asks.md: changed after ajx wrote it\n" + review + "NOTE What was taken out can be back: `grep -rlF x /out` names it.\nA line of a newer ajx\n");
+  assert.equal(said.attributes.role, "alert");
+  assert.match(said.textContent, /asks\.md: changed after.*What was taken out can be back: grep -rlF x \/out names it\..*A line of a newer ajx/);
+  assert.doesNotMatch(said.textContent, /replacements|Review before|NOTE/);
 });
 
 test("a task that changed on disk while a person typed has no plain Save", () => {

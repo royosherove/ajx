@@ -106,7 +106,7 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     return ""
 
 
-_NAMES_ATTEMPTS = re.compile(r"(ajx run (?:<trial>|trial\.toml)) --runs ")
+_NAMES_ATTEMPTS = re.compile(r"(ajx run (?:<trial>|trial\.toml))( --runs |`)")
 
 
 def dead_output(spec):
@@ -142,7 +142,7 @@ def name_output(spec, text):
     out, own = spec["trial"]["output_dir"], spec.get("_own_output_dir")
     if not own or out == own:
         return text
-    return _NAMES_ATTEMPTS.sub(lambda m: f"{m[1]} --output {shlex.quote(str(out))} --runs ", text)
+    return _NAMES_ATTEMPTS.sub(lambda m: f"{m[1]} --output {shlex.quote(str(out))} --runs {'<attempt>`' if m[2] == '`' else ''}", text)   # it takes --output with --runs only
 
 
 def name_output_of(out, text):

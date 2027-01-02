@@ -578,3 +578,21 @@ func TestOutputFolderBesideTheTrialLoads(t *testing.T) {
 	}
 	mustLoad(t, p)
 }
+
+// Without --output a printed command works on the trial's own folder, and starts new attempts there.
+func TestEachCommandNamesAnotherFolder(t *testing.T) {
+	sp := M{"trial": M{"output_dir": "/o t"}, "_own_output_dir": "/own"}
+	for text, want := range map[string]string{
+		"`ajx run <trial> --runs a-r1`":            "`ajx run <trial> --output '/o t' --runs a-r1`",
+		"type `ajx run <trial>` again":             "type `ajx run <trial> --output '/o t' --runs <attempt>` again",
+		"the next `ajx run` of this trial looks":   "the next `ajx run` of this trial looks",
+		"`ajx run <trial> --end-left-worker` ends": "`ajx run <trial> --end-left-worker` ends",
+	} {
+		if got := NameOutput(sp, text); got != want {
+			t.Errorf("%s", got)
+		}
+		if got := NameOutput(M{"trial": M{"output_dir": "/own"}, "_own_output_dir": "/own"}, text); got != text {
+			t.Errorf("its own folder: %s", got)
+		}
+	}
+}

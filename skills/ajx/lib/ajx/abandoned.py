@@ -152,7 +152,7 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if found["no_retry"]:
         does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
     if not trial:
-        return f"{does}{cli} run <trial> --runs {run_id}"
+        return f"{does}{cli} run <trial> --output {quoted(out)} --runs {run_id}"   # whether it names out is not known: without it a run there is a new attempt
     if spec is None:  # which folder is its own is not known then
         return f"The trial file cannot be used now: repair it, then ask again with: {cli} status {quoted(out)}"
     cell = next((c for c, r in (runner.unplanned(spec, out)) if f"{c['id']}-r{r}" == run_id), None)

@@ -721,7 +721,7 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def _refresh_verdict(run, verify, state):
+def _refresh_verdict(run_dir, run, verify, state):
     """Give a saved run the verdict that verify.json and the worker's end have now; True when the run said
     something else. The checks can run again without the pages (`--stages verify`), and an older ajx saved
     "succeeded" for a worker that did not end well."""
@@ -732,10 +732,10 @@ def _refresh_verdict(run, verify, state):
         if run["task_outcome_verified"] == before[0]:
             return False
         why = envcheck.CHECK_CUT if envcheck.was_cut(state) else envcheck.worker_problem(state)
-        run["verification_scope"] = f"{why}; {before[1]}"
+        run["verification_scope"] = specmod.name_output_of(Path(run_dir).parent.parent, f"{why}; {before[1]}")
         return True
     run["task_outcome_verified"] = envcheck.task_outcome(verify.get("outcome"), state)
-    run["verification_scope"] = _verification_scope(verify, state)
+    run["verification_scope"] = specmod.name_output_of(Path(run_dir).parent.parent, _verification_scope(verify, state))
     run.pop("checks_with_auth_errors", None)
     if _auth_error_checks(verify, state):
         run["checks_with_auth_errors"] = _auth_error_checks(verify, state)
@@ -775,7 +775,7 @@ def refresh_outcome(run_dir):
     if not run or not isinstance(run, dict) or not isinstance(state, dict):
         return
     try:
-        if _refresh_verdict(run, verify if isinstance(verify, dict) else {}, state):
+        if _refresh_verdict(run_dir, run, verify if isinstance(verify, dict) else {}, state):
             run_report(run_dir, run.get("changed_since_this_run") or "")
     except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
         raise RefreshError("the pages of this run show another verdict than its checks, and could not be "
@@ -805,7 +805,7 @@ def as_on_disk(run_dir, changed):
     if not all(os.path.lexists(run_dir / name) for name in ("report.html", "pretty-journey.html", "asks.md")):
         return said   # a page that is missing is named by the export itself
     with suppress(Exception):   # whatever the saved files hold: the pages are copied all the same
-        other = _refresh_verdict(*records)
+        other = _refresh_verdict(run_dir, *records)
     if run.get("task_outcome_verified") not in (None, shown):
         verdict = f"an older verdict ({shown})" if shown is not None else "a verdict that is not on record in run.json"
         again = specmod.name_output_of(run_dir.parent.parent, f"`ajx run <trial> --runs {run_dir.name} --stages render --no-synthesis`")
@@ -844,7 +844,7 @@ def run_report(run_dir, changed_since=""):
     meas = read_json(run_dir / "measurements.json", {}) or {}
     state = read_json(run_dir / "state.json", {}) or {}
     verify = read_json(run_dir / "verify.json", {}) or {}
-    _refresh_verdict(run, verify, state)
+    _refresh_verdict(run_dir, run, verify, state)
     _note_older_worker(run, state, run_dir)
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)

@@ -129,6 +129,12 @@ func numberOf(trial string) any {
 	return M{"dev": dev, "ino": ino}
 }
 
+// FromAnotherFolder: the run with this lock was started when another folder stood where that of the trial file stands now.
+func FromAnotherFolder(lock M, trial string) bool {
+	was := util.Map(lock["trial_folder"])
+	return was != nil && util.S(was["ino"]) != util.S(util.Map(numberOf(trial))["ino"])
+}
+
 // lockRecord adds who holds the lock: this process, and since when it runs.
 func lockRecord(record M) M {
 	record["pid"], record["host"], record["at"] = int64(os.Getpid()), hostname(), util.Now()

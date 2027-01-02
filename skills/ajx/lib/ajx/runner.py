@@ -388,7 +388,9 @@ def cells_contract(spec):
     trial = spec["trial"]
     return {
         "cells": {c["id"]: {k: c.get(k) for k in inputfiles.CONTRACT_KEYS} | {"env": sorted(c.get("env") or {})}
-                  | {k: c.get(k) or None for k in ("permission_mode", "permission_args")}
+                  | {"permission_mode": c.get("permission_mode") or None}
+                  # [] takes the full approval away, where the agent has such options
+                  | ({} if c.get("permission_args") or specmod.takes(spec, c, "permission_args") else {"permission_args": None})
                   | ({"mounts": "beside trial.toml"} if specmod.mounts_beside(spec, c) else {}) for c in spec["cells"]},
         "trial": {"id": trial.get("id"), "product": trial.get("product")},
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort", "auth")},
@@ -940,6 +942,12 @@ def number_of(trial):
     """The folder of a trial file by its number on the disk, or None."""
     dev, ino = util.file_id(os.path.dirname(trial)) if trial else ("", "")
     return {"dev": dev, "ino": ino} if ino else None
+
+
+def from_another_folder(lock, trial):
+    """The run with this lock was started when another folder stood where that of the trial file stands now."""
+    was = lock.get("trial_folder")
+    return isinstance(was, dict) and was.get("ino") != (number_of(trial) or {}).get("ino")
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
@@ -3642,6 +3650,20 @@ class Run(held_sign_in.Holder):
         ended = getattr(self.runner, "ended", None)
         return ended(ctx) if ended else ""
 
+    def _container_back(self):
+        """The record of the worker's container went with the reports. The note of its launch beside them has it too, as long as docker did
+        not say that the container ended; without it the end of the docker client would count as the end of the worker."""
+        from . import left_worker   # it imports this module
+        path = self.run_dir / "runner.container.json"
+        if not hasattr(self.runner, "stop_worker") or os.path.lexists(path):
+            return
+        token = inputfiles._dict(read_json(self.process_record, {})).get("token")
+        for note in worker_owner.left_files(token=token) if isinstance(token, str) and token else ():
+            record = left_worker._read(note)
+            if record and left_worker._container(record):
+                write_json(path, record["container"])
+                return
+
     def _stop_runner_worker(self):
         """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises
         when the worker is not confirmed gone: cleanup must not be reported as clean."""
@@ -3692,6 +3714,7 @@ class Run(held_sign_in.Holder):
                 self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
                                             "no signal sent")
             elif ex.get("process_record"):
+                self._container_back()
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
                     self.save()

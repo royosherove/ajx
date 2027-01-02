@@ -1366,7 +1366,9 @@ When you removed or moved the reports after such a kill (`rm -rf ajx-reports`,
 note of each worker outside the reports, so `status`, `results`, `doctor`,
 `console since` and the console page say that it still runs, and `run`, `ci` and a
 start in the console refuse to start a second one beside it (`run` and `ci`: exit
-3). `ajx run <trial> --end-left-worker` ends it, and starts nothing; for a worker
+3). Only a worker that v1.2.3 or an older ajx started has no such note: when its reports are
+gone, no command names it, and a start makes a second one beside it, so look for it with `ps` first.
+`ajx run <trial> --end-left-worker` ends it, and starts nothing; for a worker
 of `ajx ci --output DIR` add `--output DIR`. It also ends a worker whose reports are
 still there; `ajx status` then names the command for its cleanup. (A worker in a container goes with
 its container, so a cleanup command inside it cannot run any more: use `ajx run`
