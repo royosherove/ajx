@@ -911,6 +911,15 @@ func TestWhatWasTakenOutWhileAjxWorkedStaysSaid(t *testing.T) {
 				return
 			}
 			k.sh("grep -q river1234 " + out + "/runs/a-r1/execute.raw.jsonl && ! grep river1234 " + out + "/cut-again.json")
+			r := spec.ReportsOf(out, func(string) {})
+			k.sh("mv " + out + "/runs/a-r1 aside") // the attempt is elsewhere for one run, and a command of that run deletes the record
+			r.Begin()
+			k.sh("rm " + out + "/cut-again.json")
+			r.End()
+			k.sh("mv aside " + out + "/runs/a-r1")
+			if said := k.gone(out); !strings.Contains(said, want) {
+				t.Fatal("lost:", said)
+			}
 			k.sh("rm " + out + "/cut-again.json") // as the line says, when the person is done
 			if said := k.gone(out); said != "" {
 				t.Fatal("done:", said)

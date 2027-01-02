@@ -1228,6 +1228,13 @@ class KeptTests(unittest.TestCase):
                 self.assertEqual(kept_reports.cut_again.text(self.out, True) == "", cut.endswith("true"))   # what is handed on
                 if want:
                     self.sh(f"grep -q river1234 {self.out}/runs/a-r1/execute.raw.jsonl && ! grep river1234 {record}")
+                    reports = kept_reports.Reports(self.out, self.said.append)
+                    self.sh(f"mv {self.out}/runs/a-r1 aside")   # the attempt is elsewhere for one run, and a command of that run deletes the record
+                    reports.begin()
+                    self.sh(f"rm {record}")
+                    reports.end()
+                    self.sh(f"mv aside {self.out}/runs/a-r1")
+                    self.assertIn(want, self.gone())
                     record.unlink()   # as the line says, when the person is done
                     self.assertEqual(self.gone(), "")
 

@@ -514,7 +514,6 @@ class Reports:
             there, copy = _info(path), _info(at)
             if not there and copy and file != "state.json":
                 os.makedirs(folder, exist_ok=True)
-                self.cuts.swept = self.cuts.swept or file == "matrix-plan.json"
                 if folder != self.kept.out:   # a person can have deleted it for what is in it
                     with suppress(OSError):
                         self.cuts.goes_back(os.path.basename(folder), copies, [file], self._cleaned())
@@ -619,7 +618,6 @@ class Reports:
                 if has and (not mark or miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
                         os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
-                        self.cuts.swept = self.cuts.swept or name == "matrix-plan.json"
                         gone_now = missing(copy, there)[:100] if mark else []   # shortcut: of a whole workspace the first ones tell enough
                         made = self._second(copy, there)
                         if made and gone_now:

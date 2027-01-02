@@ -46,9 +46,9 @@ func anotherToken(token string, one M) bool {
 	return token != "" && was != "" && token != was
 }
 
-// cuts is the record now. When a command of the trial cleaned the whole output folder, it went with it: else the person deleted it.
+// cuts is the record now. When it went while ajx works, a command of the trial can have deleted it: one line too many is better than none.
 func (r *Reports) cuts() M {
-	if doc := util.ReadMap(r.kept.out + "/" + CutFile); len(doc) > 0 || !r.swept {
+	if doc := util.ReadMap(r.kept.out + "/" + CutFile); len(doc) > 0 {
 		return doc
 	}
 	return r.undone
@@ -65,7 +65,7 @@ func (r *Reports) Goes(id string, names ...string) {
 
 // cutsHold: the record comes back with the reports. The caller holds the lock.
 func (r *Reports) cutsHold() {
-	if doc, path := r.cuts(), r.kept.out+"/"+CutFile; len(doc) > 0 && !lexistsThere(path) {
+	if doc, path := r.cuts(), r.kept.out+"/"+CutFile; len(doc) > 0 && !lexistsThere(path) && lexistsThere(r.kept.out) {
 		_ = util.WriteJSON(path, doc)
 	}
 }

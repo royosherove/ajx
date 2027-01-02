@@ -36,7 +36,6 @@ type Reports struct {
 	begun   bool              // this run has kept what was there before its first command
 	first   []string          // the folders in runs/ that held something then
 	known   map[string]bool   // attempts of which this process knows each file that is their own
-	swept   bool              // a command deleted the whole output folder while ajx was at work, and CutFile with it
 	mine    bool              // the person asked for what is gone (PutBack)
 	runsWas *os.File          // the folder of the attempts, when the run began
 	undone  M                 // CutFile as this process knows it
@@ -564,7 +563,7 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 		was, none := os.Lstat(to + "/" + name)
 		switch {
 		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
-			if r.swept = r.swept || name == "matrix-plan.json"; from != r.kept.out { // a person can have deleted it for what is in it
+			if from != r.kept.out { // a person can have deleted it for what is in it
 				_ = r.goesBack(filepath.Base(from), to, r.cleaned(), name)
 			}
 			linked, copied := give(to+"/"+name, from+"/"+name, true)
@@ -640,9 +639,6 @@ func (k *Kept) Reports() string { return k.dir + "/reports" }
 // Begin keeps what is there before the first command. What a killed ajx left has done its work: all of it is there.
 func (r *Reports) Begin() {
 	defer func() { r.begun = true }()
-	if CutAgain(r.kept.out, true) == "" {
-		_ = os.Remove(r.kept.out + "/" + CutFile) // their attempts are gone
-	}
 	r.undone = r.cuts()
 	at := r.kept.runs()
 	r.runsWas, _ = os.Open(at)
@@ -834,7 +830,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		if has && (mark == "" || ReportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			missing := []string(nil)
-			if r.swept = r.swept || id == "matrix-plan.json"; mark != "" {
+			if mark != "" {
 				missing = Missing(copied, there)
 				missing = missing[:min(len(missing), 100)] // shortcut: of a whole workspace the first ones tell enough
 			}

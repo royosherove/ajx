@@ -21,18 +21,14 @@ class Cuts:
 
     def __init__(self, store):
         self.store, self.path = store, f"{store.out}/{FILE}"
-        self.swept = False   # a command deleted the whole output folder while ajx was at work, and this record with it
         self.undone = {}     # the record as this process knows it
 
     def begin(self):
-        if not text(self.store.out, True):
-            with suppress(OSError):
-                os.unlink(self.path)   # their attempts are gone
         self.undone = self._now()
 
     def _now(self):
-        """The record now. When a command of the trial cleaned the whole output folder, it went with it: else the person deleted it."""
-        return _record(self.path) or (self.undone if self.swept else {})
+        """The record now. When it went while ajx works, a command of the trial can have deleted it: one line too many is better than none."""
+        return _record(self.path) or self.undone
 
     def goes_back(self, name, folder, files, gone=False):
         """Notes files of an attempt, or beside the attempts (name ""), that somebody changed, before they are put back: on a full disk nothing comes
@@ -53,7 +49,7 @@ class Cuts:
     def hold(self):
         """The record comes back with the reports."""
         with suppress(OSError):
-            if (record := self._now()) and not os.path.lexists(self.path):
+            if (record := self._now()) and not os.path.lexists(self.path) and os.path.isdir(self.store.out):
                 write_json(self.path, record)
 
 
