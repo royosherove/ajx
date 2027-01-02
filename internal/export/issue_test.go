@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1062,11 +1063,45 @@ func TestRowsOfHexThatAreLeftAreNamed(t *testing.T) {
 		"link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff at 10:00:01, inet6 fe80:0000:0000:0000:42:acff:fe11:2\nSHA1 Fingerprint=" + row + "\n| 0c:0d |\nok 10:00:01"
 	_, got, _ := strings.Cut(LeftLines(append(leftItems("Falcon2019!", nil), rowsLeft(text)...), "x.md"), "\n")
 	want := `  line 1: Falcon2019!
-In x.md, each of these could be a key or a fingerprint. Take out what is a key before you post, and the rows right above and below that belong to it:
+In x.md, each of these rows of bytes could be a key, a password or only a fingerprint. Take out what is a secret before you post, and the rows right above and below that belong to it:
   lines 4 to 7: a4:b1:c2:a4:b1:c2:a4:b1...
   lines 9 to 10: a4:b1:c2:a4:b1:c2:a4:b1...`
 	if got != want {
 		t.Errorf("got\n%s", got)
+	}
+}
+
+// The list is shared with the Python CLI's test.
+func TestTheBytesOfADumpAreHiddenOrNamed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(paritytest.Root(), "skills", "ajx", "tests", "fixtures", "issue-bytes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		What, Text string
+		Masked     any
+		Rows       [][]int64
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) < 20 {
+		t.Fatal(len(cases), err)
+	}
+	for _, c := range cases {
+		want, hidden := c.Masked.(string)
+		if !hidden {
+			want = c.Text
+		}
+		got := Mask(c.Text, nil)
+		rows := [][]int64{}
+		for _, item := range rowsLeft(got) {
+			lines := []int64{}
+			for _, line := range util.List(item.(M)["lines"]) {
+				lines = append(lines, line.(int64))
+			}
+			rows = append(rows, lines)
+		}
+		if got != want || !reflect.DeepEqual(rows, c.Rows) {
+			t.Errorf("%s: rows %v, want %v\n%s", c.What, rows, c.Rows, got)
+		}
 	}
 }
 

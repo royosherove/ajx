@@ -34,3 +34,24 @@ func TestTOMLThatIsWideOrHasBracketsInItsTextsIsRead(t *testing.T) {
 		}
 	}
 }
+
+// What is typed without quotes can be a password: the error names the place.
+func TestATOMLErrorNeverRepeatsAValue(t *testing.T) {
+	for _, value := range []string{"tigermoonriver", "740681241586834497869073", "0607598386756", "0xtigermoon", "4489-44-52T99:99:99", "4.397298150.7", "1e817410409016",
+		"+0x607598386", "12_607598386_", "0b60759838", "true\"tiger", "60tiger", `"tigermoon\uZZ11"`, `"tigermoon\U00zz"`, `"tigermoon\x1z"`, `"tigermoon\q"`, `"tigermoon" 5`, `"tigermoon`} {
+		_, err := DecodeTOML("[env]\nDB_PASSWORD = "+value+"\n", &M{})
+		if err == nil {
+			t.Errorf("%s: no error", value)
+			continue
+		}
+		for i := 0; i+4 <= len(value); i++ {
+			if strings.Contains(err.Error(), value[i:i+4]) {
+				t.Errorf("%s: %v", value, err)
+				break
+			}
+		}
+	}
+	if _, err := DecodeTOML("a = 1\na = 2\n", &M{}); err == nil || !strings.Contains(err.Error(), "Key 'a' has already been defined.") {
+		t.Error(err)
+	}
+}

@@ -163,6 +163,25 @@ type PlanItem struct {
 // DecodeTOML parses TOML text into the canonical JSON shape (util.Normalize).
 func DecodeTOML(text string) (M, error) { return decodeTOML(util.TOMLText(text)) }
 
+var lineKeyRe = regexp.MustCompile(`^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*[^= \t\r]`)
+
+// keyOfLine is "NAME: " for the key that a line of the file sets, or "": also
+// where the lines above it are not whole, as the line is then a part of a value.
+func keyOfLine(text string, number int) string {
+	lines := strings.Split(text, "\n")
+	if number < 1 || number > len(lines) {
+		return ""
+	}
+	key := lineKeyRe.FindStringSubmatch(lines[number-1])
+	if key == nil {
+		return ""
+	}
+	if _, err := util.DecodeTOML(strings.Join(lines[:number-1], "\n")+"\n", &map[string]any{}); err != nil {
+		return ""
+	}
+	return key[1] + ": "
+}
+
 func decodeTOML(text string) (M, error) {
 	raw := map[string]any{}
 	if _, err := util.DecodeTOML(text, &raw); err != nil {
@@ -172,7 +191,7 @@ func decodeTOML(text string) (M, error) {
 			if r, size := utf8.DecodeRuneInString(msg); size > 0 {
 				msg = string(unicode.ToUpper(r)) + msg[size:]
 			}
-			return nil, &DecodeError{Msg: fmt.Sprintf("%s (at line %d, column %d)", msg, pe.Position.Line, pe.Position.Col),
+			return nil, &DecodeError{Msg: fmt.Sprintf("%s%s (at line %d, column %d)", keyOfLine(text, pe.Position.Line), msg, pe.Position.Line, pe.Position.Col),
 				Line: pe.Position.Line, Col: pe.Position.Col}
 		}
 		return nil, &DecodeError{Msg: err.Error()}
@@ -1355,9 +1374,12 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	if profile := util.Map(util.MapOr(spec["auth"])[ref]); len(profile) > 0 {
 		typ, conf = util.Str(profile["type"]), profile
 	} else {
-		names := plugin.Names("auth")
+		names, shown := plugin.Names("auth"), "(not shown: it can be a key)"
+		if idMatch(ref) {
+			shown = Repr(ref)
+		}
 		if err := need(util.Contains(names, ref), "cell %s: auth %s is neither a [auth.*] profile "+
-			"nor an auth type %s", cid, Repr(ref), ReprList(names)); err != nil {
+			"nor an auth type %s", cid, shown, ReprList(names)); err != nil {
 			return nil, err
 		}
 		typ = ref

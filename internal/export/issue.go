@@ -387,6 +387,63 @@ func (k *masker) hidePrintedKeys(whole string) string {
 	return text
 }
 
+var (
+	halfRowRe  = regexp.MustCompile(`(^|[^0-9A-Za-z])((?:[0-9A-Fa-f]{2}[^0-9A-Za-z\n</@"'%-]{1,6}){2,15}` + secretMarker + "|" + secretMarker + `(?:[^0-9A-Za-z\n</@"'%-]{1,6}[0-9A-Fa-f]{2}){2,15})([^0-9A-Za-z]|$)`)
+	mixedHexRe = regexp.MustCompile(`[A-Fa-f][0-9]|[0-9][A-Fa-f]`)
+)
+
+// hideBytes takes out the bytes that stand beside something hidden: they spell
+// it once more. A dump goes whole, as a value can go on in the row below.
+func hideBytes(text string) string {
+	if !markerRe.MatchString(text) {
+		return text
+	}
+	var parts, ends []string
+	at := 0
+	for _, end := range append(lineEndRe.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
+		parts, ends, at = append(parts, text[at:end[0]]), append(ends, text[end[0]:end[1]]), end[1]
+	}
+	dump, last, hidden := []*dumpRow{}, -9, false
+	hideDump := func() {
+		for _, row := range dump {
+			if hidden {
+				parts[row.line] = parts[row.line][:row.end] + " " + secretMarker
+			}
+		}
+	}
+	for i, line := range parts {
+		marked := markerRe.MatchString(line)
+		row := dumpRowOf(line)
+		goesOn := row != nil && len(dump) > 0 && i-last <= 2 && nextRow(dump[len(dump)-1].place, row.place, strings.TrimSpace(parts[i-1]) == "*") // one line can stand between two rows
+		if row != nil && !goesOn {
+			hideDump()
+			dump, hidden = nil, false
+		}
+		if row != nil && (goesOn || row.sure) {
+			row.line = i
+			dump = append(dump, row)
+			last, hidden = i, hidden || marked
+		} else if marked {
+			for _, run := range slices.Backward(byteRuns(line)) {
+				line = line[:run[0]] + secretMarker + line[run[1]:]
+			}
+			parts[i] = halfRowRe.ReplaceAllStringFunc(line, func(row string) string {
+				m := halfRowRe.FindStringSubmatch(row)
+				if !mixedHexRe.MatchString(strings.ReplaceAll(m[2], secretMarker, "")) {
+					return row
+				}
+				return m[1] + secretMarker + m[3]
+			})
+		}
+	}
+	hideDump()
+	var out strings.Builder
+	for i, part := range parts {
+		out.WriteString(part + ends[i])
+	}
+	return out.String()
+}
+
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
@@ -461,6 +518,7 @@ func (k *masker) mask(text string, named bool) string {
 			text = strings.ReplaceAll(text, row, secretMarker)
 		}
 	}
+	text = hideBytes(text)
 	if n := strings.Count(text, keyGone) - keys; k.counts != nil && n > 0 {
 		k.counts["private key"] += n
 	}

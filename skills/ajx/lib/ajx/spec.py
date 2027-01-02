@@ -196,7 +196,7 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
     try:
         raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
-        raise SpecError(str(exc)) from None
+        raise SpecError(_key_of_line(text, str(exc)) + str(exc)) from None
     plugins.load(path.parent)
     try:
         spec = _load(path, raw, cleanup_only, readiness, starts, output)
@@ -211,6 +211,21 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
         raise
     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         raise SpecError(str(exc)) from exc
+
+
+def _key_of_line(text, message):
+    """"NAME: " for the key that the line of a syntax error sets, or "": also where the lines above it are not whole, as the
+    line is then a part of a value."""
+    at = re.search(r"\(at line ([0-9]+), ", message)
+    lines = text.split("\n")
+    key = at and re.match(r"[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*[^= \t\r]", lines[int(at[1]) - 1])
+    if not key:
+        return ""
+    try:
+        tomllib.loads("\n".join(lines[:int(at[1]) - 1]) + "\n")
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return ""
+    return f"{key[1]}: "
 
 
 def _older_raw(text):
@@ -757,7 +772,7 @@ def auth_for(spec, cell, override=None):
     if profile:
         cls, conf = plugins.get("auth", profile["type"]), profile
     else:
-        _need(ref in plugins.names("auth"), f"cell {cell['id']}: auth {ref!r} is neither a [auth.*] profile "
+        _need(ref in plugins.names("auth"), f"cell {cell['id']}: auth {repr(ref) if _ID.match(str(ref)) else '(not shown: it can be a key)'} is neither a [auth.*] profile "
               f"nor an auth type {plugins.names('auth')}")
         cls, conf = plugins.get("auth", ref), {}
     _need("*" in cls.harnesses or cell["harness"] in cls.harnesses or cell["harness"] in (spec.get("adapters") or {}),
