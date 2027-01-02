@@ -63,6 +63,7 @@ class InputCheck:
         self.back = False     # a file that was noted as changed is as recorded again
         self.starting = []    # the paths of those of changed that are only starting files: the trial folder does not hold them
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
+        self.outside = []     # the checks that name a place which is not compared
         self.differ = {}      # the same for each file that a check can read: see trial_files
 
     def trial_files(self):
@@ -211,6 +212,9 @@ class InputCheck:
             lines.append(f"ajx cannot tell whether everything that a check can read is unchanged: {self.unknown}.")
         if self.earlier:
             lines.append(f"ajx cannot tell from which files these attempts were made: {listing(self.earlier)}. They are older than its record of the files here, so something put them there.")
+        if self.outside:
+            lines.append(f"Not compared: files outside the trial folder that a check can read (checks: {listing(self.outside)}). "
+                         "When one of them changed since these runs, the results are not about today's files: use a new output folder.")
         return lines
 
     def save(self, spec):
@@ -840,6 +844,7 @@ def check(spec):
         c.older, c.unknown = True, _OLDER_ATTEMPTS
     if c.started:
         _compare_agent_folders(c, spec)
+        c.outside = checks_outside(spec, base, fixture)
     c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said, "reports_by": "content",
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
@@ -1140,6 +1145,113 @@ _TRIAL_PATH = re.compile(r"\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)+)", re.ASCII)
 _LOOKS_FURTHER = re.compile(r"(^|[^.])\.\.($|[^.])|parent|rev-parse")
 _TO_HOME = re.compile(r"HOME|(^|[\s=:(])~(\w|\s*($|[;&|)]))|\bcd\s*($|[;&|)])", re.ASCII)
 _FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
+
+
+_SYSTEM = ("/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc", "/dev", "/proc", "/sys", "/run", "/opt", "/nix", "/tmp", "/var/tmp", "/var/run", "/var/folders", "/private", "/System",
+           "/Library", "/Applications")
+_PATH_OR_HOME = re.compile(r"(?:^|[^\w.@%+/-])/*(\$HOME)?(/[\w.@%+/\x80-\U0010ffff-]*)", re.ASCII)
+_REMARK = re.compile(r"(?m)^[ \t]*(?:#|//|/?\*).*$")
+_GIT_TOP = re.compile(r"--show-toplevel")
+_WRITTEN = re.compile(r"(^|[^=-])>+\s*[^\s;&|()]+", re.ASCII)   # a check does not read what it writes
+_ABOVE_TRIAL = re.compile(r"dirname\W{1,4}(?:\w+\W){0,4}\$?AJX_TRIAL_DIR(?:$|[^/\w])|\$\{AJX_TRIAL_DIR%|AJX_TRIAL_DIR[\])]*\.parent", re.ASCII)
+_GOES_HOME = re.compile(r"\bcd\s+(?:~|\$HOME|\$\{HOME\})(?:$|[\s;&|)])", re.ASCII)
+_INTO_TRIAL = re.compile(r"(?:\bcd|\bpushd|\s-C|\s--directory|\s--chdir)[\s=]+(?:--\s+)?\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)*)", re.ASCII)
+_WORD = re.compile(r"[\w.@%+-][\w.@%+/-]*", re.ASCII)
+_KNOWS_PLACE = re.compile(r"AJX_TRIAL_DIR|\$0|\$\{0|BASH_SOURCE|__file__|__FILE__|__dir|import\.meta|\b(?:from|import|require|require_relative)[\s(]+\.{1,2}/", re.ASCII)
+_STEP_UP = re.compile(r"\bdirname(?:[^\w\s,}]|\s+[^\s,}]|\s*$)|\.parent\b|%/\*", re.ASCII)
+_ITSELF = re.compile(r"\$\{?0|BASH_SOURCE|__file__|__FILE__|import\.meta")
+_TO_ITSELF = re.compile(r"\bdirname[^\w\n;&|]{1,4}(?:\w+[^\w\n;&|]+){0,5}?(?:\$\{?0|\$\{?BASH_SOURCE|__file__|__FILE__|import\.meta)|(?:__file__)[^\n;]{0,40}\.parents?\b|\$\{(?:0|BASH_SOURCE[^}%]{0,5})%", re.ASCII)   # the first step up leads to its own folder
+_PARENTS = re.compile(r"\.parents\[(\d)\]", re.ASCII)
+_FOLDER = re.compile(r"\b(?:cd|pushd)[ \t]+[^\s;&|)]+|\)", re.ASCII)
+_GOES_UP = re.compile(r"(?:^|[^.\w])\.\.(?:[/,\s]+\.\.)*(?:$|[^.\w])", re.ASCII)
+
+
+def checks_outside(spec, base, fixture):
+    """The checks that lead out of the folders that are compared: by a path in the command, in an [env] value that it uses, or in
+    a file of the trial folder that it names.
+    shortcut: what such a file starts in turn, a variable of the caller's shell and a program of the system are not looked at;
+    name them too when a run records what its commands opened."""
+    from .owncopy import small_text
+    inside, home, seen = specmod._inside, os.environ.get("HOME", "") + "/", set()
+    home_name = re.sub(r"""[\\"']""", "", home).rstrip("/")
+    workspaces = os.path.realpath(spec["trial"]["workspace_root"])
+    ours = [folder for folder in (base, fixture, workspaces if not inside(base, workspaces) else None) if folder]
+    values = [item for env in (spec.get("env"), *(cell.get("env") for cell in spec["cells"])) for item in (env or {}).items()]
+
+    def outside(path):
+        return not any(inside(path, folder) for folder in ours)
+
+    def reads(at, here):
+        if at in seen or not os.path.isfile(at) or os.path.getsize(at) > 1 << 18:   # no script is that big
+            return False
+        seen.add(at)
+        script = small_text(at)
+        return "\0" not in script and leads(script, os.path.dirname(at), here)
+
+    def leads(text, folder, here):
+        """folder is that of the script that text is, "" for a command; here: it starts there, not in the workspace."""
+        text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
+        text = text.replace("${HOME}/", "$HOME/").replace("~/", "$HOME/")
+        if home_name:   # it can hold a blank, at which a path in a text ends
+            text = re.sub(r"((?:^|[^\w.@%+/-])/*)" + re.escape(home_name) + r"(?:/|([^\w.@%+/\x80-\U0010ffff-]|$))", r"\1$HOME/\2", text, flags=re.ASCII)
+        text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", text))   # the workspace's own top is named too: which one it is cannot be told
+        for named in _TRIAL_PATH.findall(text):
+            at = os.path.normpath(base + named)
+            if outside(at) or reads(at, False):
+                return True
+        if outside(os.path.dirname(base)) and _ABOVE_TRIAL.search(text) or _GOES_HOME.search(text) and outside(os.path.realpath(home)):
+            return True
+        to, rest = _INTO_TRIAL.search(text), _TRIAL_PATH.sub("", text)
+        if not folder and to:
+            folder, here = os.path.normpath(base + to[1]), True
+            if any(reads(os.path.normpath(f"{folder}/{word}"), True) for word in [*_WORD.findall(rest), "Makefile", "makefile"]
+                   if word.lower() != "makefile" or "make" in rest):
+                return True
+        elif not folder and "AJX_TRIAL_DIR" in rest:
+            folder, here = base, True
+        if folder and (here or _KNOWS_PLACE.search(text)):
+            own = max(bool(_ITSELF.search(rest)), len(_TO_ITSELF.findall(rest)))
+            ups, below = [len(_STEP_UP.findall(rest)) - own + sum(int(n) + 1 for n in _PARENTS.findall(rest))], 0
+
+            def comes_back(cd):   # `cd app && npm test; cd ..`
+                nonlocal below
+                to = (cd[0] + " /").split()[1]
+                n = ("/" + to).count("/..")
+                if to[0] in "/$-":
+                    below = 0
+                elif not n:
+                    below += to.strip("/").count("/") + 1
+                elif n <= below:
+                    below -= n
+                    return ""
+                return cd[0]
+            back = _FOLDER.sub(comes_back, rest)
+            at = folder
+            for _ in range(max([*ups, *(up.count("..") for up in _GOES_UP.findall(back))])):
+                at = os.path.dirname(at)
+            if outside(at):
+                return True
+        for name, value in values:
+            if (name, str(value)) not in seen and re.search(rf"(?:^|\W){re.escape(name)}(?:\W|$)", text, re.ASCII):
+                seen.add((name, str(value)))
+                if leads(str(value), "", False):
+                    return True
+        for at_home, path in _PATH_OR_HOME.findall(rest):
+            if len(path) > 4096:   # a picture in base64
+                continue
+            at = os.path.realpath(os.path.normpath(home + path if at_home else path))
+            above = os.path.dirname(at)
+            if outside(at) and at.strip("/") and (os.path.exists(at) or os.path.dirname(above) != "/" and os.path.isdir(above)) \
+                    and not any(inside(at, folder) and not inside(base, folder) for folder in _SYSTEM):   # else it is no path here
+                return True
+        return False
+
+    names = []
+    for check in spec.get("verify") or []:
+        seen.clear()
+        if any(leads(str(value), "", False) for key, value in check.items() if key != "name"):
+            names.append(str(check["name"]))
+    return names
 
 
 def _only_starting(path, base, fixture):
