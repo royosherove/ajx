@@ -850,20 +850,22 @@ def held_there(spec, out, starts=True):
         name, place, folder = os.path.basename(copy), os.path.dirname(os.path.dirname(copy)), kept.store(out).at(os.path.basename(copy))
         here, there, made = kept_reports._record(f"{folder}/state.json"), kept_reports._record(f"{place}/{PLACE}"), kept_reports._record(f"{place}/matrix-plan.json")
         token, owed, file = kept_reports.token_of(copy), owes_in(place, name, Path(copy)), str(made.get("trial_file") or "")
-        pays = starts and (os.path.basename(place) == "reports" or kept.same_folder(there.get("trial"), os.path.dirname(trial), f"{place}/{PLACE}")) and _worker_status(kept_reports._record(f"{copy}/state.json")) and _same_task(made, spec) and _worker_status(here) not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
-        if not token or token == here.get("run_token") or not pays and not owed or os.path.realpath(of) != os.path.realpath(out) and runner.at_work(of) or any((f"{name} in " in text or f"{name}," in text) and of in text and (asked or not pays) for text, asked in told):
+        apart, same = os.path.basename(place) != "reports", there.get("trial") if isinstance(there.get("trial"), dict) else {}
+        very = {"dev": kept.number_of(os.path.dirname(trial))[0], "ino": same.get("ino")}   # a disk can get another number
+        pays = starts and (not apart or kept.same_folder(very, os.path.dirname(trial), f"{place}/{PLACE}")) and _worker_status(kept_reports._record(f"{copy}/state.json")) and _same_task(made, spec) and _worker_status(here) not in runner.TERMINAL and specmod.in_plan(Path(out), spec if "cells" in spec else None, name)
+        sure = apart and pays   # this is the very folder of its trial, whoever works at the old path now
+        if not token or token == here.get("run_token") or not pays and (not owed or of == os.path.realpath(out)) or not sure and os.path.realpath(of) != os.path.realpath(out) and runner.at_work(of) or any((f"{name} in " in text or f"{name}," in text) and of in text and (asked or not pays) for text, asked in told):
             continue   # the cleanup alone is told, or also that ajx has the reports
         if (made.get("trial_id"), made.get("product")) != (mine.get("id") or plan.get("trial_id"), mine.get("product") or plan.get("product")):
             continue
-        same = there.get("trial") if isinstance(there.get("trial"), dict) else {}
-        other = os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
+        other = not sure and os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
         if _stands(there, of, out, place) and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial), place) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
             continue   # the folder or the trial that it is of stands, or holds it
         written = f"{place}/{PLACE}"
-        if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
+        if not (sure or kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
                 or same.get("dev") != kept.number_of(os.path.dirname(trial))[0] and {*_change_times(trial, spec["task"].get("prompt_path"))} & {at for at in (same.get("changed") if isinstance(same.get("changed"), list) else ()) if isinstance(at, str)} or owed and plan.get("output_dir") == of and not os.path.lexists(of)):
             continue
-        when, what, way, comes = "", "its cleanup is not confirmed", "Else there is nothing to do here.", owed or os.path.basename(place) == "reports"   # no command brings back what was set apart
+        when, what, way, comes = "", "its cleanup is not confirmed", "Else there is nothing to do here.", owed or not apart   # no command brings back what was set apart
         if os.path.exists(f"{folder}/state.json"):
             when = "later " if kept_reports.last_time(folder) < kept_reports.last_time(copy) else "earlier "
         if pays:
@@ -910,10 +912,17 @@ def _same_task(made, spec):
         return False
 
 
+def _younger(path, written):
+    """The folder was made after that file. Where the disk tells no time of birth, this is not known, and the number alone counts."""
+    with suppress(OSError):
+        return (kept._born(path) or 0) > os.stat(written).st_mtime_ns
+    return False
+
+
 def _stands(folder, path, mine, place):
     """At that path is still the very folder that a record in place names, not another one that got its number, no link to one, and not mine under a second path."""
     number = kept.number_of(path)
-    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or kept.same_folder({"dev": number[0], "ino": folder["ino"]}, path, f"{place}/{PLACE}"))   # a disk can get another number
+    return bool(number[1]) and number != kept.number_of(mine) and os.path.realpath(path) == path and (folder.get("ino") is None or folder["ino"] == number[1] and not _younger(path, f"{place}/{PLACE}"))
 
 
 OTHERS_FIRST = "Another folder stands at that path now, and ajx still has attempts of that one. When those are settled there, this line says how to bring this one back."

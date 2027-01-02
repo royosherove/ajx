@@ -174,7 +174,7 @@ func TestParityTwoThatSwappedNamesKeepTheirOwnFiles(t *testing.T) {
 // TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord: another trial worked at the old path of a renamed project, so ajx set its copy apart. The next start of the first
 // trial says so, at the new path and back at the old one. No command brings that copy back, so none is named. Another trial of the project hears nothing.
 func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
-	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "its folder number given again", "another trial of the project"} {
+	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "its folder number given again", "its disk has another number", "in a second trial file", "another trial of the project"} {
 		t.Run(scene, func(t *testing.T) {
 			bothWays(t, func(t *testing.T, _, other string) {
 				dir := copiesTrial(t)
@@ -214,12 +214,16 @@ func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
 				copyTree(t, whole+"-new", whole)
 				put(t, whole+"/one/trial.toml", strings.Replace(text, `id = "t"`, `id = "another"`, 1))
 				runCLI(t, other, whole+"/one", "run", "trial.toml", "--runs", "a-r1", "--no-synthesis")
-				if scene == "its folder number given again" { // the disk does that now and then: here the record says it
+				if strings.Contains(scene, " number") { // the disk does that now and then: here the record says it
 					places, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/apart/*/place.json")
 					for _, path := range places {
 						if place := util.ReadMap(path); util.Get(place, "trial", "path") == whole+"/one" {
 							written, _ := os.Stat(path)
-							place["dev"], place["ino"] = util.FileID(whole + "/one/own")
+							if scene == "its disk has another number" {
+								util.Map(place["trial"])["dev"] = "999"
+							} else {
+								place["dev"], place["ino"] = util.FileID(whole + "/one/own")
+							}
 							if err := errors.Join(util.WriteJSON(path, place), os.Chtimes(path, written.ModTime(), written.ModTime())); err != nil {
 								t.Fatal(err)
 							}
@@ -231,10 +235,17 @@ func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
 					moved(t, whole, whole+"-clone")
 					moved(t, whole+"-new", whole)
 					today = whole + "/one"
+				} else if scene == "in a second trial file" { // the first one is another trial by now
+					put(t, today+"/second.toml", readFile(today+"/trial.toml"))
+					put(t, today+"/trial.toml", strings.Replace(text, `id = "t"`, `id = "third"`, 1))
 				} else if scene == "another trial of the project" {
 					today = whole + "-new/two"
 				}
-				r := runCLI(t, other, today, "run", "trial.toml", "--dry-run")
+				file := "trial.toml"
+				if scene == "in a second trial file" {
+					file = "second.toml"
+				}
+				r := runCLI(t, other, today, "run", file, "--dry-run")
 				said := r.stdout + r.stderr
 				if told := strings.Contains(said, "a-r1 was made in `"+whole+"/one/own`, and ajx still has its reports: a start here pays for it a second time"); told == (scene == "another trial of the project") || r.code != 0 ||
 					told && (strings.Contains(said, "ove `") || strings.Contains(said, "type `") || !strings.Contains(said, "/apart/")) {
