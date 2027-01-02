@@ -30,6 +30,7 @@
     {"run": "sh $CHECKS/check.sh", "env": {"CHECKS": "ROOT/ws é's/checks"}, "outside": true},
     {"run": "sh \"$TOP/checks/check.sh\"", "env": {"TOP": "ROOT/ws é's"}, "outside": true},
     {"run": "cd \"ROOT/ws é's\" && sh checks/check.sh", "outside": true},
+    {"run": "python3 \"$AJX_TRIAL_DIR/check.sh\"", "script": "open(os.path.join(\"ROOT/ws é's\", 'checks/check.sh'))\n", "outside": true},
     {"run": "curl -s \"file://$HOME/checks/check.sh\"", "outside": true},
     {"run": "curl -s \"file://ROOT/ws é's/checks/check.sh\"", "outside": true},
     {"run": "curl -s file://ROOT/shop/ajx/expected.csv", "outside": false},

@@ -1193,7 +1193,7 @@ def checks_outside(spec, base, fixture):
         text = re.sub(r"""[\\"']""", "", _REMARK.sub("", text)).replace("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR").replace("os.pardir", " .. ")
         text = text.replace("${HOME}/", "$HOME/").replace("~/", "$HOME/")
         if home_name:   # it can hold a blank, at which a path in a text ends
-            text = re.sub(r"((?:^|[^\w.@%+/-])/*)" + re.escape(home_name) + r"(?:/|([\s;&|)]|$))", r"\1$HOME/\2", text, flags=re.ASCII)
+            text = re.sub(r"((?:^|[^\w.@%+/-])/*)" + re.escape(home_name) + r"(?:/|([^\w.@%+/\x80-\U0010ffff-]|$))", r"\1$HOME/\2", text, flags=re.ASCII)
         text = _WRITTEN.sub(r"\1", _GIT_TOP.sub(" .. ", text))   # the workspace's own top is named too: which one it is cannot be told
         for named in _TRIAL_PATH.findall(text):
             at = os.path.normpath(base + named)

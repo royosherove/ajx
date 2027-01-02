@@ -1885,7 +1885,7 @@ func checksOutside(sp M, base, fixture string) (names []string) {
 	bare := strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	plain := strings.NewReplacer("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR", "${HOME}/", "$HOME/", "~/", "$HOME/", "os.pardir", " .. ")
 	homeName := strings.TrimRight(bare.Replace(strings.ToValidUTF8(home, "?")), "/")
-	atHome := regexp.MustCompile(`((?:^|[^\w.@%+/-])/*)` + regexp.QuoteMeta(homeName) + `(?:/|([\s;&|)]|$))`) // its name can hold a blank, at which a path in a text ends
+	atHome := regexp.MustCompile(`((?:^|[^\w.@%+/-])/*)` + regexp.QuoteMeta(homeName) + `(?:/|([^\w.@%+/\x{80}-\x{10FFFF}-]|$))`) // its name can hold a blank, at which a path in a text ends
 	values := []M{util.MapOr(sp["env"])}
 	for _, cell := range util.Maps(sp["cells"]) {
 		values = append(values, util.MapOr(cell["env"]))
