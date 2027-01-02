@@ -1483,6 +1483,17 @@ ajx completion fish | source           # fish
   as a problem. Run such a trial with the Python CLI (`ajx-python`). Declarative
   `[adapters.*]` harnesses and `[auth.*]` profiles work in both CLIs. The console
   demo's simulated worker is built in.
+- An `[auth.*] identity_cmd` or an adapter `version` that is not a list of
+  strings: the Go CLI refuses the trial file (exit 2); the Python CLI loads it
+  and `ajx doctor` fails that check when a cell or the reporter uses it and the
+  value names no program (a bare string is taken as the program's name; an
+  empty or zero value as no command).
+- Other values of the wrong kind in `trial.toml`: the Go CLI refuses them for every
+  command that reads the file (exit 2). The Python CLI refuses, before a start and
+  in the same words, only what no worker or check can use: an `env` that is no table,
+  a check's `run` or expectation of the wrong kind, a list for the `model` of a built-in
+  agent.
+  What it ran until now still runs, such as `materials = "orders --help"`.
 - A check's pattern (`expect_stdout`, `contains`, `expect_body`) is a Go regular
   expression in the Go CLI and a Python one in the Python CLI. Each refuses, before
   a start, a pattern that it cannot read; the Go CLI also for `status` and a cleanup.

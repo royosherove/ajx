@@ -236,68 +236,68 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             self.assertEqual((code, out, err), (
                 2, "", f"trial file error: cannot read trial file {resolved}: open {resolved}: permission denied\n"))
 
-    def test_a_value_of_the_wrong_kind_is_refused_by_its_name_before_a_start(self):
+    def _kinds_trial(self, tables, table="", line=""):
         (self.root / "prompt.md").write_text("do it\n", encoding="utf-8")
         path = self.root / "trial.toml"
-        tables = {"trial": 'id = "t"\nproduct = "p"', "task": 'prompt_file = "prompt.md"', "reporter": 'harness = "codex"',
-                  "adapters.fake": 'execute = ["true"]', "auth.key": 'type = "anthropic-api"',
-                  "[verify]": 'run = "true"', "[cells]": 'id = "c"\nharness = "fake"'}
-        text, strings = "must be a string without NUL characters", "must be a list of strings"
-        env = "must be a table of scalar environment values"
-        cases = [
-            ("task", 'materials = "orders --help"', f"task.materials {strings}"),
-            ("task", "materials = [1]", f"task.materials {strings} without NUL characters"),
-            ("reporter", 'model = ["a"]', f"reporter.model {text}"),
-            ("adapters.fake", 'version = "fake --version"', f"adapters.fake.version {strings}"),
-            ("adapters.fake", "env = 5", f"adapters.fake.env {env}"),
-            ("auth.key", 'args = "--flag"', f"auth.key.args {strings}"),
-            ("auth.key", 'identity_cmd = [" "]', "auth.key.identity_cmd must start with an executable"),
-            ("auth.key", "env = []", f"auth.key.env {env}"),
-            ("[cells]", "model = 5", f"cells[0].model {text}"),
-            ("[cells]", "env = 5", f"cells[0].env {env}"),
-            ("[cells]", "env = {A = [1]}", "cells[0].env.A must be a scalar environment value with a valid name"),
-            ("[cells]", "env = {A = nan}", "cells[0].env.A must be a scalar environment value with a valid name"),
-            ("[verify]", 'expect_exit = "none"', "verify[0].expect_exit must be an integer"),
-            ("[verify]", "expect_stdout = 5", f"verify[0].expect_stdout {text}"),
-            ("[verify]", "timeout = 0", "verify[0].timeout must be >= 1 second"),
-        ]
+        path.write_text("".join(f"[{name}]\n{body}\n{line if name == table else ''}\n" for name, body in tables.items()), encoding="utf-8")
+        return path
 
-        def write(table="", line=""):
-            path.write_text("".join(f"[{name}]\n{body}\n{line if name == table else ''}\n" for name, body in tables.items()),
-                            encoding="utf-8")
-        write()
-        self.assertEqual(self._run_cli("validate", str(path))[::2], (0, ""))
+    KINDS = {"trial": 'id = "t"\nproduct = "p"', "task": 'prompt_file = "prompt.md"', "reporter": 'harness = "codex"',
+             "adapters.own-cli": 'execute = ["true"]', "auth.key": 'type = "env"', "[verify]": "",
+             "[cells]": 'id = "c"\nharness = "own-cli"\nauth = "key"'}
+
+    def test_a_value_that_nothing_can_use_is_refused_by_its_name_before_a_start(self):
+        check = {"[verify]": 'run = "true"'}
+        codex = {**check, "[cells]": 'id = "c"\nharness = "codex"'}
+        text, env = "must be a string without NUL characters", "must be a table of scalar environment values"
+        for over, table, line, problem in (
+                (check, "[cells]", "env = 5", f"cells[0].env {env}"),
+                (check, "[cells]", 'env = {"A=B" = "x"}', "cells[0].env.A=B must be a scalar environment value with a valid name"),
+                (check, "adapters.own-cli", 'env = ["a"]', f"adapters.own-cli.env {env}"),
+                (check, "adapters.own-cli", "strip_env = [1]", "adapters.own-cli.strip_env must be a list of strings"),
+                (check, "auth.key", 'env = "a"', f"auth.key.env {env}"),
+                (check, "auth.key", "unset = true", "auth.key.unset must be a list of strings"),
+                (codex, "[cells]", 'model = ["a"]', f"cells[0].model {text}"),
+                (check, "[verify]", 'expect_exit = "none"', "verify[0].expect_exit must be an integer"),
+                (check, "[verify]", "expect_stdout = 5", f"verify[0].expect_stdout {text}"),
+                ({}, "[verify]", 'run = ["true"]', "verify[0].run must be a non-empty command string"),
+                ({}, "[verify]", "run = {a = 1}", "verify[0].run must be a non-empty command string"),
+                ({}, "[verify]", 'type = "http"\nurl = "http://127.0.0.1/"\nexpect_status = [200]', "verify[0].expect_status must be an integer")):
+            with self.subTest(line=line):
+                path = self._kinds_trial({**self.KINDS, **over}, table, line)
+                self.assertEqual(self._run_cli("validate", str(path)), (2, "", f"trial file error: {problem}\n"))
         for pattern in ("(", "(" * 3000, "a{99999999999999999999}", "(?a)(?u)x"):
-            write("[verify]", f"expect_stdout = '{pattern}'")
-            self.assertIn("verify[0].expect_stdout is not a valid regular expression: ", self._run_cli("validate", str(path))[2])
-            self.assertEqual(self._run_cli("status", str(path))[::2], (0, ""), "a cleanup does not need the pattern")
-            self.assertTrue(specmod.load(path, readiness=False)["cells"], "the console shows the trial")
-        write("[cells]", 'env = {A = "x", B = 1, C = true, D = 1.5}')
-        self.assertEqual(self._run_cli("validate", str(path))[0], 0)
-        for table, line, problem in cases:
-            write(table, line)
-            for command in ("validate", "status"):
-                with self.subTest(line=line, command=command):
-                    self.assertEqual(self._run_cli(command, str(path)), (2, "", f"trial file error: {problem}\n"))
-        for run in ('["true"]', "{a = 1}", '" "'):
-            tables["[verify]"] = f"run = {run}"
-            write()
-            with self.subTest(run=run):
-                self.assertEqual(self._run_cli("status", str(path)),
-                                 (2, "", "trial file error: verify[0].run must be a non-empty command string\n"))
+            for line in (f"run = \"true\"\nexpect_stdout = '{pattern}'", f"type = \"file_exists\"\npath = \"a\"\ncontains = '{pattern}'"):
+                with self.subTest(pattern=pattern[:20], line=line[:9]):
+                    path = self._kinds_trial(self.KINDS, "[verify]", line)
+                    self.assertIn(" is not a valid regular expression: ", self._run_cli("validate", str(path))[2])
+                    self.assertEqual(self._run_cli("status", str(path))[::2], (0, ""), "what starts no worker does not ask")
+                    self.assertTrue(specmod.load(path, readiness=False)["cells"], "the console shows the trial")
+                    self.assertTrue(specmod.load(path, starts=False)["cells"], "a report and an owed check still work")
+
+    def test_a_value_of_another_kind_that_runs_is_not_refused(self):
+        """The Go CLI refuses these. In Python such a trial runs to its end, so a person can have one."""
+        for table, line in (("task", 'materials = "orders --help"'), ("adapters.own-cli", 'version = "own-cli"'), ("adapters.own-cli", 'version = ""'),
+                            ("adapters.own-cli", "env = {A = 1, B = true}"), ("auth.key", 'model_env = "MY_KEY"'), ("auth.key", "unset = false"),
+                            ("auth.key", 'identity_cmd = "true"'), ("[cells]", "model = 5"), ("[cells]", "effort = 3"), ("[cells]", "env = []"),
+                            ("reporter", "model = 5"), ("[verify]", "timeout = 0"), ("[verify]", "expect_stdout = false"),
+                            ("[verify]", 'expect_exit = "0"'), ("[verify]", 'expect_status = "none"')):
+            with self.subTest(line=line):
+                path = self._kinds_trial({**self.KINDS, "[verify]": 'run = "true"'}, table, line)
+                self.assertEqual(self._run_cli("validate", str(path))[::2], (0, ""))
+        path = self._kinds_trial({**self.KINDS, "[verify]": 'run = "true"', "adapters.unused": 'execute = ["true"]\nenv = 5', "adapters.own-cli": 'execute = ["true"]\nclean_env = 5',
+                                  "[cells]": 'id = "c"\nharness = "own-cli"\nconfig = "user"', "auth.unused": 'type = "env"\nenv = 5'})
+        self.assertEqual(self._run_cli("validate", str(path))[::2], (0, ""), "no cell uses them")
 
     def test_a_plugin_of_the_trial_reads_values_of_any_kind(self):
-        (self.root / "prompt.md").write_text("do it\n", encoding="utf-8")
         (self.root / "plugins").mkdir()
         (self.root / "plugins" / "own_kinds.py").write_text(
             "from ajx.base import Check, Harness\nfrom ajx.plugins import register\n"
             "@register('check', 'own-kinds')\nclass C(Check): pass\n"
             "@register('harness', 'own-kinds')\nclass H(Harness): can_report = True\n", encoding="utf-8")
-        path = self.root / "trial.toml"
-        path.write_text('[trial]\nid = "t"\nproduct = "p"\n[task]\nprompt_file = "prompt.md"\n[reporter]\nmodel = ["a"]\n'
-                        '[[verify]]\ntype = "own-kinds"\nexpect_status = [200, 204]\ntimeout = 0\n'
-                        '[[cells]]\nid = "c"\nharness = "own-kinds"\nmodel = ["a", "b"]\n', encoding="utf-8")
-        spec = specmod.load(path)
+        spec = specmod.load(self._kinds_trial({
+            **self.KINDS, "reporter": 'model = ["a"]', "[verify]": 'type = "own-kinds"\nexpect_status = [200, 204]',
+            "[cells]": 'id = "c"\nharness = "own-kinds"\nmodel = ["a", "b"]'}))
         self.assertEqual((spec["verify"][0]["expect_status"], spec["cells"][0]["model"]), ([200, 204], ["a", "b"]))
 
     def test_a_spend_cap_that_is_no_amount_is_refused_before_a_start_but_not_for_reading_or_cleanup(self):

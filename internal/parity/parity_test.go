@@ -705,7 +705,6 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		{"no-table", write([]byte("trial = 5\n")), true},
 		{"task-text", write([]byte("task = \"x\"\n[trial]\nid = \"x\"\nproduct = \"p\"\n")), true},
 		{"endless", write([]byte(strings.Replace(string(good), "[trial]", "[trial]\norder_seed = inf", 1))), true},
-		{"materials-text", write([]byte(strings.Replace(string(good), `materials = ["orders-cli --help"]`, `materials = "orders-cli --help"`, 1))), true},
 		{"check-list", write([]byte(strings.Replace(string(good), "run = ", "run = [\"true\"]\nname2 = ", 1))), true},
 		{"cell-env", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nenv = 5", 1))), true},
 		{"model-list", write([]byte(strings.Replace(string(good), "[[cells]]", "[[cells]]\nid = \"list\"\nharness = \"codex\"\nmodel = [\"a\"]\n\n[[cells]]", 1))), true},
@@ -722,6 +721,7 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		{"folder", func(trial string) error { return os.Mkdir(trial, 0o755) }, true},
 		{"unreadable", func(trial string) error { return os.WriteFile(trial, good, 0) }, true},
 	}
+	kinds := map[string]bool{"cell-env": true, "model-list": true}
 	commands := [][]string{{"validate"}, {"status"}, {"report", "--no-synthesis"}, {"export", "--run", "demo-r1"},
 		{"run", "--dry-run"}, {"doctor", "--offline"}, {"console", "state"}, {"console", "since", "--cursor", "0"}}
 	for _, c := range cases {
@@ -731,6 +731,9 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		for _, args := range commands {
 			if c.name == "folder" && args[0] != "validate" && args[0] != "run" && args[0] != "doctor" && args[0] != "report" {
 				continue // status, export and console read a folder as a folder, not as a trial file
+			}
+			if kinds[c.name] && args[0] != "validate" && args[0] != "run" && args[0] != "doctor" {
+				continue // Python asks these values only before a start
 			}
 			if c.name == "unreadable" && args[0] == "console" {
 				continue // the console fingerprints the file before it loads it
