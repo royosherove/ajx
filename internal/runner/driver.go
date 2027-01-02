@@ -192,6 +192,7 @@ func (r *Run) detectInterrupted() error {
 				for _, s := range util.CutOf(record) {
 					r.noteStray(s)
 				}
+				r.containerBack(record)
 				util.EndCall(record, r.Log)
 			}
 		}

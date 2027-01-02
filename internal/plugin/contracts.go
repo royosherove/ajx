@@ -288,6 +288,9 @@ func containerOf(runner Runner, argv []string, env map[string]string) *util.Left
 				in.Env[name] = env[name]
 			}
 		}
+		if r, ok := runner.(interface{ ContainerPlace() map[string]string }); ok { // also when docker's own choice counted, which `docker context use` changes
+			in.Env = r.ContainerPlace()
+		}
 		return in
 	}
 	return nil

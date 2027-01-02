@@ -278,6 +278,15 @@ _SAID = {}   # container, or a docker that gave no answer -> (until when that co
 _SPENT = {}   # docker -> how long its answers took, together
 
 
+def launch_notes(launch):
+    """The notes beside the reports of the launch with this record."""
+    try:
+        token = json.loads(Path(launch).read_text(encoding="utf-8"))["token"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        token = None
+    return worker_owner.left_files(token=token) if isinstance(token, str) and token else []
+
+
 def container_left(run_dir):
     """(whether it runs: True, or None when docker does not say; the words) of the docker runner's container that an attempt still
     has on record; None: there is none, or docker says that it has ended. ajx takes that record away only when docker says that the
@@ -285,7 +294,8 @@ def container_left(run_dir):
     path = Path(os.path.abspath(run_dir)) / "runner.container.json"
     if not path.is_file():
         return None
-    forget = f"`rm {shlex.quote(str(path))}`"
+    notes = [note for launch in sorted(path.parent.glob("*.process.json")) for note in launch_notes(launch)]   # else Run._container_back has it again from there
+    forget = f"`rm {' '.join(shlex.quote(str(name)) for name in (path, *notes))}`"
     try:
         record = {"container": json.loads(path.read_text(encoding="utf-8"))}
     except (OSError, ValueError, RecursionError):

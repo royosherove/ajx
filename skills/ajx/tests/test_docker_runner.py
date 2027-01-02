@@ -20,7 +20,7 @@ from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
-from ajx import runner, spec as specmod, worker_owner  # noqa: E402
+from ajx import base, left_worker, runner, spec as specmod, worker_owner  # noqa: E402
 from ajx.builtin.generic import DockerRunner  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -206,7 +206,7 @@ class DockerRunnerStopTest(StandInDockerCase):
         self.assertEqual(self.alive(), [])
 
     def test_says_so_when_the_container_cannot_be_stopped_and_stops_it_on_resume(self):
-        for mode, gone in (("stuck", False), ("down", False), ("stuck", True)):
+        for mode, gone in (("stuck", ""), ("down", ""), ("stuck", "the worker's"), ("stuck", "the journey call's")):
             with self.subTest(mode=mode, gone=gone), mock.patch.object(worker_owner, "LEFT_DIR", str(self.root)), mock.patch.object(DockerRunner, "stop_wait", 1):
                 logs = []
                 run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1", logs=logs)
@@ -227,7 +227,11 @@ class DockerRunnerStopTest(StandInDockerCase):
                 (self.docker / mode).unlink()
                 if gone:   # its record went with the reports; the note of its launch lies beside them
                     file, note = run.run_dir / "runner.container.json", json.loads(run.process_record.read_text())
-                    worker_owner.left_folder().mkdir(mode=0o700)
+                    worker_owner.left_folder().mkdir(mode=0o700, exist_ok=True)
+                    if "journey" in gone:   # the worker itself is on record as ended
+                        note["token"] = "b" * 64
+                        (run.run_dir / "narrate.process.json").write_text(json.dumps(note))
+                        run.state_path.write_text(json.dumps({**json.loads(run.state_path.read_text()), "worker_cleanup": {"status": "stopped", "confirmed": True}}))
                     (worker_owner.left_folder() / worker_owner.left_name("out", note["token"])).write_text(json.dumps({**note, "container": json.loads(file.read_text())}))
                     file.unlink()
                 again = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
@@ -236,6 +240,16 @@ class DockerRunnerStopTest(StandInDockerCase):
                     self.assertEqual(state["stages"][stage]["status"], "done", stage)
                 self.assertEqual(self.alive(), [])
                 shutil.rmtree(run.run_dir.parent.parent)
+
+    def test_the_printed_rm_takes_the_note_of_the_launch_too(self):
+        # the note has the container too: a cleanup would ask for that container again
+        with mock.patch.object(worker_owner, "LEFT_DIR", str(self.root)):
+            launch, record = json.dumps({"token": "b" * 64}), self.root / "runner.container.json"
+            note = worker_owner.left_folder() / worker_owner.left_name("out", "b" * 64)
+            note.parent.mkdir(mode=0o700)
+            for path, text in ((note, launch), (self.root / "narrate.process.json", launch), (record, "{")):
+                path.write_text(text)
+            self.assertTrue(left_worker.container_left(self.root)[1].endswith(f"type `rm {record} {note}`"))
 
     def test_a_cleanup_ends_the_container_also_when_the_runner_is_out_of_the_trial_file(self):
         with mock.patch.object(DockerRunner, "stop_wait", 1):
@@ -260,6 +274,14 @@ class DockerRunnerStopTest(StandInDockerCase):
         (self.docker / "docker").write_text(STAND_IN.replace('case "$1" in', '[ "$DOCKER_CONTEXT" = here ] || { echo "No such container" >&2; exit 1; }\ncase "$1" in', 1))
         self.make_run(["sleep", "60"]).go(["teardown", "release", "archive"])
         self.assertEqual(self.alive(), [])
+
+    def test_the_note_of_the_launch_names_the_docker_too(self):   # as the record does: a cleanup can have only the note
+        run = self.make_run(["true"])
+        ctx = run.ctx()
+        argv = run.runner.prepare_worker(ctx, run.runner.wrap(["true"], ctx, dict(os.environ)), dict(os.environ))
+        record = json.loads((run.run_dir / "runner.container.json").read_text())
+        self.assertEqual(record["env"], {"DOCKER_CONTEXT": "here"})
+        self.assertEqual(base._container_of(run.runner, argv, {}), record)
 
     def test_the_container_of_a_killed_run_is_ended_before_its_cleanup_is_refused(self):
         with mock.patch.object(DockerRunner, "stop_wait", 1):
