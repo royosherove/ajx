@@ -89,7 +89,7 @@ state and three simple methods on that model:
 
 ### The Model
 
-So let's start by defining our model which will store our application's state.
+So let's start by defining our model, which will store our application's state.
 It can be any type, but a `struct` usually makes the most sense.
 
 ```go
@@ -100,11 +100,10 @@ type model struct {
 }
 ```
 
-## Initialization
+### Initialization
 
-Next, we’ll define our application’s initial state. `Init` can return a `Cmd`
-that could perform some initial I/O. For now, we don’t need to do any I/O, so
-for the command, we’ll just return `nil`, which translates to “no command.”
+Next, we’ll define our application’s initial state. Here, `initialModel()`
+returns the initial model, but we could also define the model as a variable.
 
 ```go
 func initialModel() model {
@@ -113,17 +112,16 @@ func initialModel() model {
 		choices:  []string{"Buy carrots", "Buy celery", "Buy kohlrabi"},
 
 		// A map which indicates which choices are selected. We're using
-		// the  map like a mathematical set. The keys refer to the indexes
+		// the map like a mathematical set. The keys refer to the indexes
 		// of the `choices` slice, above.
 		selected: make(map[int]struct{}),
 	}
 }
 ```
 
-After that, we’ll define our application’s initial state in the `Init` method. `Init`
-can return a `Cmd` that could perform some initial I/O. For now, we don't need
-to do any I/O, so for the command, we'll just return `nil`, which translates to
-"no command."
+After that, we’ll define the `Init` method. `Init` can return a `Cmd` that
+could perform some initial I/O. For now, we don’t need to do any I/O, so for
+the command, we’ll just return `nil`, which translates to “no command.”
 
 ```go
 func (m model) Init() tea.Cmd {
@@ -134,8 +132,8 @@ func (m model) Init() tea.Cmd {
 
 ### The Update Method
 
-Next up is the update method. The update function is called when “things
-happen.” Its job is to look at what has happened and return an updated model in
+Next up is the update method. The update function is called when "things
+happen." Its job is to look at what has happened and return an updated model in
 response. It can also return a `Cmd` to make more things happen, but for now
 don't worry about that part.
 
@@ -354,6 +352,10 @@ Additionally, we pass in `--api-version=2` because delve defaults to version 1
 for backwards compatibility reasons. However, delve recommends using version 2
 for all new development and some clients may no longer work with version 1.
 For more information, see the [Delve documentation](https://github.com/go-delve/delve/tree/master/Documentation/api).
+
+If you stop the debugger before the program quits, the program can't restore
+the terminal, which may leave the cursor hidden, for example. To fix that, run
+`tput rmcup; reset`.
 
 ### Logging Stuff
 

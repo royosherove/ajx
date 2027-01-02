@@ -34,6 +34,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,8 @@ type View struct {
 	//
 	// A styled string represents text with styles and hyperlinks encoded as
 	// ANSI escape codes.
+	//
+	// Tabs are drawn as spaces up to the next multiple of 8 columns.
 	//
 	// Example:
 	//
@@ -178,10 +181,9 @@ type View struct {
 	// The status usually addresses the root record (empty ID). Changing it
 	// sends a new report, and setting it back to nil clears the record.
 	//
-	// The status is not cleared when the program exits, so done and error
-	// reports stay visible to the user. Report [ProgramStateDone],
-	// [ProgramStateError], or [ProgramStateIdle] before quitting rather than
-	// leaving a working or blocked status behind.
+	// When the program exits, is suspended, or runs another one with [Exec], a
+	// done or error status is left for the user to find and any other status is
+	// cleared. It is sent again when the program resumes.
 	ProgramStatus *ProgramStatus
 
 	// ProgramResume when not nil, tells the terminal how to resume the
@@ -565,10 +567,14 @@ type Program struct {
 	errs         chan error
 	writeErr     error // first error writing to the output; guarded by writeErrMu
 	writeErrMu   sync.Mutex
-	finished     chan struct{}
+	finished     chan struct{} // closed when Run returns; guarded by runMu
 	runMu        sync.Mutex
+	ctxMu        sync.Mutex // guards ctx, which Run replaces while Send may read it
 	shutdownOnce sync.Once
 	started      atomic.Bool
+
+	// run is the state of the current run, see [runState].
+	run *runState
 
 	// ranOnce reports whether [Program.Run] has been called before, so its
 	// per-run state can be reinitialized on subsequent runs.
@@ -576,11 +582,17 @@ type Program struct {
 
 	profile *colorprofile.Profile // the terminal color profile
 
+	// forcedProfile reports that the color profile came from
+	// [WithColorProfile] rather than from detection. A forced profile is not
+	// upgraded when the terminal reports that it supports more colors.
+	forcedProfile bool
+
 	// where to send output, this will usually be os.Stdout.
 	output    io.Writer
 	outputBuf bytes.Buffer // buffer used to queue commands to be sent to the output
 
-	// ttyOutput is null if output is not a TTY.
+	// ttyOutput is null if output is not a TTY. It is set only once, as the
+	// resize listener reads it while the terminal is restored.
 	ttyOutput           term.File
 	previousOutputState *term.State
 	renderer            renderer
@@ -593,6 +605,9 @@ type Program struct {
 
 	// where to read inputs from, this will usually be os.Stdin.
 	input io.Reader
+	// sharedInput wraps input if reads of it can't be interrupted. See
+	// [Program.shareInput].
+	sharedInput *sharedInput
 	// ttyInput is null if input is not a TTY.
 	ttyInput              term.File
 	previousTtyInputState *term.State
@@ -617,8 +632,19 @@ type Program struct {
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
 
-	// once is used to stop the renderer.
-	once sync.Once
+	// terminalReleased reports whether the terminal is released to another
+	// process, see [Program.releaseTerminal]. The program ignores signals
+	// meanwhile.
+	terminalReleased atomic.Bool
+
+	// terminalLent reports whether the program itself lent the terminal to
+	// another process, see [Program.handOffTerminal]. The program leaves the
+	// terminal alone when it shuts down meanwhile. That's not so after a call
+	// to [Program.ReleaseTerminal]: the program still writes its final output.
+	terminalLent atomic.Bool
+
+	// rendererRunning reports whether there is a renderer goroutine to stop.
+	rendererRunning atomic.Bool
 
 	// rendererDone is used to stop the renderer.
 	rendererDone chan struct{}
@@ -789,7 +815,7 @@ func (p *Program) handleSignals() chan struct{} {
 				return
 
 			case s := <-sig:
-				if atomic.LoadUint32(&p.ignoreSignals) != 0 {
+				if p.ignoringSignals() {
 					continue
 				}
 				var msg Msg = QuitMsg{}
@@ -825,6 +851,7 @@ func (p *Program) handleResize() chan struct{} {
 // program's message channel.
 func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 	ch := make(chan struct{})
+	run := p.run
 
 	go func() {
 		defer close(ch)
@@ -847,15 +874,11 @@ func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 				go func() {
 					// Recover from panics.
 					if !p.disableCatchPanics {
-						defer func() {
-							if r := recover(); r != nil {
-								p.recoverFromPanic(r)
-							}
-						}()
+						defer p.recoverCmdPanic(run)
 					}
 
 					msg := cmd() // this can be long.
-					p.Send(msg)
+					p.send(run.ctx, msg)
 				}()
 			}
 		}
@@ -876,15 +899,28 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			return model, err
 
 		case msg := <-p.msgs:
+			// A command run by a Sequence or a Batch waits to hear whether its
+			// message ended the program, which the filter decides: it may drop
+			// or replace a QuitMsg, or turn another message into one.
+			var ack chan<- bool
+			if m, ok := msg.(awaitedMsg); ok {
+				msg, ack = m.msg, m.done
+			}
 			msg = p.translateInputEvent(msg)
 
 			if size, ok := msg.(WindowSizeMsg); ok && !isPlausibleWindowSize(size.Width, size.Height) {
+				if ack != nil {
+					ack <- false
+				}
 				continue
 			}
 
 			// Filter messages.
 			if p.filter != nil {
 				msg = p.filter(model, msg)
+			}
+			if ack != nil {
+				ack <- isTerminalMsg(msg)
 			}
 			if msg == nil {
 				continue
@@ -904,13 +940,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				}
 
 			case CapabilityMsg:
-				switch msg.Content {
-				case "RGB", "Tc":
-					if *p.profile != colorprofile.TrueColor {
-						tc := colorprofile.TrueColor
-						p.profile = &tc
-						go p.Send(ColorProfileMsg{*p.profile})
-					}
+				if reportsTrueColor(msg.Content) && !p.forcedProfile && *p.profile != colorprofile.TrueColor {
+					tc := colorprofile.TrueColor
+					p.profile = &tc
+					go p.Send(ColorProfileMsg{*p.profile})
 				}
 
 			case ModeReportMsg:
@@ -931,9 +964,14 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				switch msg.(type) {
 				case MouseClickMsg, MouseReleaseMsg, MouseWheelMsg, MouseMotionMsg:
 					// Only send mouse messages to the renderer if they are an
-					// actual mouse event.
+					// actual mouse event. Run the returned Cmd like any
+					// other, off the event loop.
 					if cmd := p.renderer.onMouse(msg); cmd != nil {
-						go p.Send(cmd())
+						select {
+						case <-p.ctx.Done():
+							return model, nil
+						case cmds <- cmd:
+						}
 					}
 				}
 
@@ -1017,19 +1055,25 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.imageReply(msg)
 
 			case BatchMsg:
-				go p.execBatchMsg(msg)
+				go p.execBatchMsg(p.run, msg)
 				continue
 
 			case sequenceMsg:
-				go p.execSequenceMsg(msg)
+				go p.execSequenceMsg(p.run, msg)
 				continue
 
 			case WindowSizeMsg:
+				p.width, p.height = msg.Width, msg.Height
 				p.renderer.resize(msg.Width, msg.Height)
 				p.imageResize(msg)
 
 			case windowSizeMsg:
-				go p.checkResize()
+				if p.ttyOutput == nil {
+					// There is no terminal to ask, so answer with the last size.
+					go p.Send(WindowSizeMsg{Width: p.width, Height: p.height})
+				} else {
+					go p.sendWindowSize(p.windowSize())
+				}
 
 			case requestCursorPosMsg:
 				p.executeQuery(ansi.RequestCursorPositionReport)
@@ -1040,6 +1084,12 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.execute(raw)
 
 			case printLineMessage:
+				if p.disableRenderer {
+					// There is no view to print above, so print like any
+					// command line program.
+					p.execute(msg.messageBody + "\n")
+					break
+				}
 				p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
 
 			case clearScreenMsg:
@@ -1090,43 +1140,73 @@ func (p *Program) wakeRenderer() {
 	}
 }
 
-func (p *Program) execSequenceMsg(msg sequenceMsg) {
+// awaitedMsg carries the message of a command run by a Sequence or a Batch to
+// the event loop, which answers on done whether the message, once the filter
+// has seen it, ended the program.
+type awaitedMsg struct {
+	msg  Msg
+	done chan<- bool
+}
+
+// isTerminalMsg reports whether msg ends the event loop.
+func isTerminalMsg(msg Msg) bool {
+	switch msg.(type) {
+	case QuitMsg, InterruptMsg:
+		return true
+	}
+	return false
+}
+
+// sendAndAwait sends msg to the event loop and reports whether it ended the
+// program, or whether the run is over.
+func (p *Program) sendAndAwait(run *runState, msg Msg) bool {
+	done := make(chan bool, 1)
+	p.send(run.ctx, awaitedMsg{msg: msg, done: done})
+	select {
+	case stopped := <-done:
+		return stopped
+	case <-run.ctx.Done():
+		return true
+	}
+}
+
+// execSequenceMsg runs the commands of a Sequence one at a time, in order. It
+// stops when one of them ends the program, so that later commands don't run
+// after Quit, and reports whether it did.
+func (p *Program) execSequenceMsg(run *runState, msg sequenceMsg) (stop bool) {
 	if !p.disableCatchPanics {
-		defer func() {
-			if r := recover(); r != nil {
-				p.recoverFromGoPanic(r)
-			}
-		}()
+		defer p.recoverCmdPanic(run)
 	}
 
-	// Execute commands one at a time, in order.
 	for _, cmd := range msg {
 		if cmd == nil {
 			continue
 		}
-		msg := cmd()
-		switch msg := msg.(type) {
-		case BatchMsg:
-			p.execBatchMsg(msg)
-		case sequenceMsg:
-			p.execSequenceMsg(msg)
-		default:
-			p.Send(msg)
+		if run.ctx.Err() != nil || p.execCmdMsg(run, cmd()) {
+			return true
 		}
+	}
+	return false
+}
+
+// execCmdMsg delivers the message of a command run by a Sequence or a Batch,
+// running a nested Batch or Sequence, and reports whether the program ended.
+func (p *Program) execCmdMsg(run *runState, msg Msg) bool {
+	switch msg := msg.(type) {
+	case BatchMsg:
+		return p.execBatchMsg(run, msg)
+	case sequenceMsg:
+		return p.execSequenceMsg(run, msg)
+	default:
+		return p.sendAndAwait(run, msg)
 	}
 }
 
-func (p *Program) execBatchMsg(msg BatchMsg) {
-	if !p.disableCatchPanics {
-		defer func() {
-			if r := recover(); r != nil {
-				p.recoverFromGoPanic(r)
-			}
-		}()
-	}
-
-	// Execute commands one at a time.
+// execBatchMsg runs the commands of a Batch concurrently, waits for them, and
+// reports whether one of them ended the program.
+func (p *Program) execBatchMsg(run *runState, msg BatchMsg) bool {
 	var wg sync.WaitGroup
+	var stopped atomic.Bool
 	for _, cmd := range msg {
 		if cmd == nil {
 			continue
@@ -1136,26 +1216,17 @@ func (p *Program) execBatchMsg(msg BatchMsg) {
 			defer wg.Done()
 
 			if !p.disableCatchPanics {
-				defer func() {
-					if r := recover(); r != nil {
-						p.recoverFromGoPanic(r)
-					}
-				}()
+				defer p.recoverCmdPanic(run)
 			}
 
-			msg := cmd()
-			switch msg := msg.(type) {
-			case BatchMsg:
-				p.execBatchMsg(msg)
-			case sequenceMsg:
-				p.execSequenceMsg(msg)
-			default:
-				p.Send(msg)
+			if p.execCmdMsg(run, cmd()) {
+				stopped.Store(true)
 			}
 		}()
 	}
 
-	wg.Wait() // wait for all commands from batch msg to finish
+	wg.Wait()
+	return stopped.Load()
 }
 
 // shouldQuerySynchronizedOutput determines whether the terminal should be
@@ -1206,7 +1277,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 	}()
 
-	p.finished = make(chan struct{})
+	// The first run keeps NewProgram's channel: Wait may already be using it.
+	if p.ranOnce {
+		p.finished = make(chan struct{})
+	}
 	defer close(p.finished)
 
 	if p.tracePath != "" {
@@ -1223,10 +1297,16 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// actual run: replacing it unconditionally would swallow a
 	// [Program.Kill] issued before the program started, which works by
 	// cancelling the context created in NewProgram.
+	//
+	// Reset the shutdown guard on every run: a Kill before the first Run
+	// already consumed it, and this run still has to stop its renderer and
+	// restore the terminal on the way out.
+	p.shutdownOnce = sync.Once{}
 	if p.ranOnce {
+		p.ctxMu.Lock()
 		p.ctx, p.cancel = context.WithCancel(p.externalCtx)
+		p.ctxMu.Unlock()
 		p.errs = make(chan error, 1)
-		p.shutdownOnce = sync.Once{}
 		p.writeErrMu.Lock()
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
@@ -1238,16 +1318,25 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	}
 	p.ranOnce = true
 
+	// A previous run may have ended while its terminal was released, see
+	// [Program.takeBackTerminal]. This run takes the terminal anew.
+	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
+
 	p.handlers = channelHandlers{}
 	cmds := make(chan Cmd)
 
 	defer p.cancel()
 	p.started.Store(true)
 
+	run := &runState{ctx: p.ctx, cancel: p.cancel, errs: p.errs}
+	p.run = run
+	defer run.end() // after the terminal is restored
+
 	if p.disableInput {
 		p.input = nil
 	} else if p.input == nil {
-		p.input = os.Stdin
+		in := os.Stdin
 		// WebAssembly uses runtime-managed stdin without a TTY to open.
 		if ttySupported && !term.IsTerminal(os.Stdin.Fd()) {
 			ttyIn, ttyOut, err := OpenTTY()
@@ -1256,13 +1345,12 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			}
 			// Nothing else owns these files: close them when Run returns so
 			// each Run doesn't leak a /dev/tty fd (on Windows, CONIN$ and
-			// CONOUT$ handles).
-			defer func() {
-				_ = ttyIn.Close()
-				_ = ttyOut.Close()
-			}()
-			p.input = ttyIn
+			// CONOUT$ handles). Clear references to ttyIn so a subsequent Run
+			// opens a fresh TTY instead of reusing the closed file.
+			defer p.closeOpenedTTY(ttyIn, ttyOut)
+			in = ttyIn
 		}
+		p.input = in
 	}
 
 	// Handle signals.
@@ -1275,7 +1363,11 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		defer func() {
 			if r := recover(); r != nil {
 				returnErr = fmt.Errorf("%w: %w", ErrProgramKilled, ErrProgramPanic)
-				p.recoverFromPanic(r)
+				p.shutdown(true)
+				if p.terminalLent.Load() {
+					_ = p.takeBackTerminal() // the panic ended an Exec command
+				}
+				run.reportPanic(r, debug.Stack())
 			}
 		}()
 	}
@@ -1345,14 +1437,14 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 
 	// Set the color profile on the renderer and send it to the program.
 	p.renderer.setColorProfile(*p.profile)
-	go p.Send(ColorProfileMsg{*p.profile})
+	go p.send(run.ctx, ColorProfileMsg{*p.profile})
 
 	// Send the initial size to the program.
-	go p.Send(resizeMsg)
+	go p.send(run.ctx, resizeMsg)
 	p.renderer.resize(resizeMsg.Width, resizeMsg.Height)
 
 	// Send the environment variables used by the program.
-	go p.Send(EnvMsg(p.environ))
+	go p.send(run.ctx, EnvMsg(slices.Clone(p.environ)))
 
 	// Pick a notification protocol from the environment. The terminal's
 	// replies to the support check may upgrade it. See [notifyProtocolFromEnv].
@@ -1419,24 +1511,20 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		err = <-p.errs // Drain a leftover error in case eventLoop crashed.
 	}
 
-	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || err != nil
-	if killed {
-		if err == nil && p.externalCtx.Err() != nil {
-			// Return also as context error the cancellation of an external context.
-			// This is the context the user knows about and should be able to act on.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
-		} else if err == nil && p.ctx.Err() != nil {
-			// Return only that the program was killed (not the internal mechanism).
-			// The user does not know or need to care about the internal program context.
-			err = ErrProgramKilled
-		} else {
-			// Return that the program was killed and also the error that caused it.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
-		}
-	} else {
-		// Graceful shutdown of the program (not killed):
-		// Ensure we rendered the final state of the model.
+	// An interrupted program still draws its last frame, as one that quits.
+	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || (err != nil && !errors.Is(err, ErrInterrupted))
+	if !killed {
 		p.render(model)
+	}
+
+	switch {
+	case err != nil:
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
+	case p.externalCtx.Err() != nil:
+		// Return the error of the context the user knows about as well.
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
+	case p.ctx.Err() != nil:
+		err = ErrProgramKilled
 	}
 
 	// Restore terminal state.
@@ -1458,8 +1546,20 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 // If the program has already been terminated this will be a no-op, so it's safe
 // to send messages after the program has exited.
 func (p *Program) Send(msg Msg) {
+	p.ctxMu.Lock()
+	ctx := p.ctx
+	p.ctxMu.Unlock()
+	p.send(ctx, msg)
+}
+
+// send sends msg unless ctx, the context of the run it belongs to, is done.
+func (p *Program) send(ctx context.Context, msg Msg) {
+	// A later run may be receiving already, and select picks at random.
+	if ctx.Err() != nil {
+		return
+	}
 	select {
-	case <-p.ctx.Done():
+	case <-ctx.Done():
 	case p.msgs <- msg:
 	}
 }
@@ -1484,7 +1584,10 @@ func (p *Program) Quit() {
 //
 // If [Program.Run] is concurrently initializing, Kill will wait for it to
 // finish before performing shutdown. This prevents data races that could
-// occur when Kill reads fields that Run is still setting up.
+// occur when Kill reads fields that Run is still setting up. For the same
+// reason, Kill waits for the program to finish handing the terminal to an
+// [Exec] command or taking it back, which can take up to about a second when
+// the terminal is slow to reply.
 func (p *Program) Kill() {
 	// Wait for Run() to finish initializing before calling shutdown().
 	// This prevents data races between Run() writing to fields like
@@ -1496,7 +1599,10 @@ func (p *Program) Kill() {
 
 // Wait waits/blocks until the underlying Program finished shutting down.
 func (p *Program) Wait() {
-	<-p.finished
+	p.runMu.Lock()
+	finished := p.finished
+	p.runMu.Unlock()
+	<-finished
 }
 
 // execute writes the given sequence to the program output.
@@ -1529,6 +1635,13 @@ func (p *Program) executeQuery(seq string) {
 // [Program.drainQueryReplies].
 func (p *Program) noteQuery() {
 	p.lastQuery.Store(time.Now().UnixNano())
+}
+
+// hasQueuedOutput reports whether there is output waiting for the next flush.
+func (p *Program) hasQueuedOutput() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputBuf.Len() > 0
 }
 
 // flush flushes the output buffer to the program output.
@@ -1582,8 +1695,17 @@ func (p *Program) shutdown(kill bool) {
 
 		p.shutdownInput()
 
+		// A lent terminal was restored when it was handed off, and another
+		// process, such as an Exec command, may be using it now: leave it
+		// alone. Closing the renderer again would write its reset sequences
+		// once more, and restoring the terminal would undo the modes the other
+		// process set.
+		if p.terminalLent.Load() {
+			return
+		}
+
 		if p.renderer != nil {
-			p.stopRenderer(kill)
+			p.stopRenderer(kill, true)
 		}
 
 		// Read the replies to queries that are still in flight, so they don't
@@ -1595,54 +1717,43 @@ func (p *Program) shutdown(kill bool) {
 	})
 }
 
-// recoverFromPanic recovers from a panic, prints the stack trace, and restores
-// the terminal to a usable state.
-func (p *Program) recoverFromPanic(r interface{}) {
-	select {
-	case p.errs <- ErrProgramPanic:
-	default:
-	}
-	p.shutdown(true) // Ok to call here, p.Run() cannot do it anymore.
-	// We use "\r\n" to ensure the output is formatted even when restoring the
-	// terminal does not work or when raw mode is still active.
-	rec := strings.ReplaceAll(fmt.Sprintf("%s", r), "\n", "\r\n")
-	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\nRestoring terminal...\r\n\r\n", rec)
-	stack := strings.ReplaceAll(fmt.Sprintf("%s\n", debug.Stack()), "\n", "\r\n")
-	fmt.Fprint(os.Stderr, stack)
-	if v, err := strconv.ParseBool(os.Getenv("TEA_DEBUG")); err == nil && v {
-		f, err := os.Create(fmt.Sprintf("bubbletea-panic-%d.log", time.Now().Unix()))
-		if err == nil {
-			defer f.Close()        //nolint:errcheck
-			fmt.Fprintln(f, rec)   //nolint:errcheck
-			fmt.Fprintln(f)        //nolint:errcheck
-			fmt.Fprintln(f, stack) //nolint:errcheck
-		}
+// recoverCmdPanic recovers from a panic of a command of run, and ends the run.
+// It must be deferred.
+func (p *Program) recoverCmdPanic(run *runState) {
+	if v := recover(); v != nil {
+		run.reportPanic(v, debug.Stack())
+		p.shutdownAfterPanic(run)
 	}
 }
 
-// recoverFromGoPanic recovers from a goroutine panic, prints a stack trace,
-// restores the terminal to a usable state, and signals the program to be killed.
-func (p *Program) recoverFromGoPanic(r interface{}) {
-	p.recoverFromGoPanicWithStack(r, debug.Stack())
-}
+// shutdownAfterPanic restores the terminal and logs the panic right away. Run
+// does so as well, but only once Update returns, which it may never do.
+func (p *Program) shutdownAfterPanic(run *runState) {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 
-// recoverFromGoPanicWithStack is [Program.recoverFromGoPanic] with the stack
-// captured at the panic site. The renderer ticker goroutine uses this because
-// it must not block in [Program.shutdown].
-func (p *Program) recoverFromGoPanicWithStack(r interface{}, trace []byte) {
-	select {
-	case p.errs <- ErrProgramPanic:
-	default:
+	if p.run != run {
+		return // the program is running again
 	}
 	p.shutdown(true)
+	if !p.terminalLent.Load() {
+		run.end()
+	}
+}
+
+// logPanic prints a panic and its stack trace.
+func logPanic(r any, trace []byte, restoring bool) {
 	// We use "\r\n" to ensure the output is formatted even when restoring the
 	// terminal does not work or when raw mode is still active.
 	rec := strings.ReplaceAll(fmt.Sprintf("%s", r), "\n", "\r\n")
-	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\nRestoring terminal...\r\n\r\n", rec)
+	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\n", rec)
+	if restoring {
+		fmt.Fprint(os.Stderr, "Restoring terminal...\r\n\r\n")
+	}
 	stack := strings.ReplaceAll(fmt.Sprintf("%s\n", trace), "\n", "\r\n")
 	fmt.Fprint(os.Stderr, stack)
 	if v, err := strconv.ParseBool(os.Getenv("TEA_DEBUG")); err == nil && v {
-		f, err := os.Create(fmt.Sprintf("bubbletea-panic-%d.log", time.Now().Unix()))
+		f, err := os.CreateTemp(".", fmt.Sprintf("bubbletea-panic-%d-*.log", time.Now().Unix()))
 		if err == nil {
 			defer f.Close()        //nolint:errcheck
 			fmt.Fprintln(f, rec)   //nolint:errcheck
@@ -1659,14 +1770,14 @@ func (p *Program) ReleaseTerminal() error {
 }
 
 func (p *Program) releaseTerminal(reset bool) error {
-	atomic.StoreUint32(&p.ignoreSignals, 1)
+	p.terminalReleased.Store(true)
 	if p.cancelReader != nil {
 		p.cancelReader.Cancel()
 		p.waitForReadLoop()
 	}
 
 	if p.renderer != nil {
-		p.stopRenderer(false)
+		p.stopRenderer(false, false)
 		if reset {
 			p.renderer.reset()
 		}
@@ -1687,11 +1798,60 @@ func (p *Program) releaseTerminal(reset bool) error {
 	return p.restoreTerminalState()
 }
 
+// handOffTerminal releases the terminal to another process, such as an Exec
+// command, or the shell when the program suspends. It holds runMu, as Kill
+// does, so that a concurrent Kill doesn't tear down the input the release is
+// still using. Once the program is shutting down there is nothing to hand off,
+// and it returns [ErrProgramKilled].
+func (p *Program) handOffTerminal(reset bool) error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		return ErrProgramKilled
+	}
+	if err := p.releaseTerminal(reset); err != nil {
+		return err
+	}
+	p.terminalLent.Store(true)
+	return nil
+}
+
+// takeBackTerminal restores the terminal after [Program.handOffTerminal],
+// holding runMu like it. If the program started shutting down meanwhile, it
+// leaves the terminal lent. Shutdown restores the terminal once, and
+// taking it back after that would leave it in raw mode when the program exits.
+// Shutdown in turn leaves a lent terminal alone.
+func (p *Program) takeBackTerminal() error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		// The other process is gone, but may have been killed before it could
+		// clean up. Turn the modes of the view on, so that closing turns them
+		// off.
+		if p.renderer != nil {
+			p.renderer.start()
+			p.keepWriteErr(p.renderer.close(false))
+		}
+		return p.restoreInput()
+	}
+	return p.RestoreTerminal()
+}
+
+// ignoringSignals reports whether the program ignores SIGINT and SIGTERM: when
+// it runs [WithoutSignals], or while its terminal is released to another
+// process, which gets the signals instead.
+func (p *Program) ignoringSignals() bool {
+	return atomic.LoadUint32(&p.ignoreSignals) != 0 || p.terminalReleased.Load()
+}
+
 // RestoreTerminal reinitializes the Program's input reader, restores the
 // terminal to the former state when the program was running, and repaints.
 // Use it to reinitialize a Program after running ReleaseTerminal.
 func (p *Program) RestoreTerminal() error {
-	atomic.StoreUint32(&p.ignoreSignals, 0)
+	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
 
 	if err := p.initTerminal(); err != nil {
 		return err
@@ -1708,7 +1868,7 @@ func (p *Program) RestoreTerminal() error {
 	// process was at the foreground, in which case we may not have received
 	// SIGWINCH. Detect any size change now and propagate the new size as
 	// needed.
-	go p.checkResize()
+	go p.sendWindowSize(p.windowSize())
 
 	// Flush queued commands.
 	return p.flush()
@@ -1743,19 +1903,18 @@ func (p *Program) Printf(template string, args ...any) {
 // startRenderer starts the renderer.
 func (p *Program) startRenderer() {
 	framerate := time.Second / time.Duration(p.fps)
-	// Stop ticking after about half a second of frames with nothing to draw.
-	idleFrames := max(p.fps/2, 1)
+	// Stop ticking after this many frames in a row with nothing to draw. After
+	// only one, a view that changes every other frame would stop and restart
+	// the ticker for every change.
+	const idleFrames = 2
 
 	// Each run of the renderer gets its own ticker, so a goroutine that is
 	// still exiting can't stop the ticker of the next one.
 	ticker := time.NewTicker(framerate)
 
-	// Since the renderer can be restarted after a stop, we need to reset
-	// the done channel and its corresponding sync.Once.
-	p.once = sync.Once{}
-
 	// Start the renderer.
 	p.renderer.start()
+	p.rendererRunning.Store(true)
 	go func() {
 		defer ticker.Stop()
 
@@ -1782,7 +1941,11 @@ func (p *Program) startRenderer() {
 					// there is, as it would without the wake. A tick with
 					// nothing to draw doesn't count as a frame, or a change
 					// would always wait for the next tick.
-					if parked {
+					//
+					// Only start the ticker again if there is something for
+					// that tick to flush, or a message that leaves the view
+					// as it was would cost an idle wakeup each.
+					if parked && (p.renderer.changed() || p.hasQueuedOutput()) {
 						parked = false
 						ticker.Reset(framerate)
 					}
@@ -1817,15 +1980,15 @@ func (p *Program) startRenderer() {
 
 // flushFrame writes the queued output and the current frame, and reports
 // whether a frame was drawn. If the renderer panics, ok is false and the panic
-// is recovered so the terminal still gets restored. The recovery runs on
-// another goroutine: shutting down sends on rendererDone, which only the
-// renderer goroutine calling flushFrame receives.
+// is recovered so the terminal still gets restored. Run logs it after stopping
+// the renderer.
 func (p *Program) flushFrame() (drew, ok bool) {
 	if !p.disableCatchPanics {
 		defer func() {
 			if r := recover(); r != nil {
 				ok = false
-				go p.recoverFromGoPanicWithStack(r, debug.Stack())
+				p.run.reportPanic(r, debug.Stack())
+				go p.shutdownAfterPanic(p.run) // it waits for this goroutine
 			}
 		}()
 	}
@@ -1837,12 +2000,12 @@ func (p *Program) flushFrame() (drew, ok bool) {
 
 // stopRenderer stops the renderer.
 // If kill is true, the renderer will be stopped immediately without flushing
-// the last frame.
-func (p *Program) stopRenderer(kill bool) {
+// the last frame. done is false when the program may start the renderer again.
+func (p *Program) stopRenderer(kill, done bool) {
 	// Stop the renderer before acquiring the mutex to avoid a deadlock.
-	p.once.Do(func() {
+	if p.rendererRunning.CompareAndSwap(true, false) {
 		p.rendererDone <- struct{}{}
-	})
+	}
 
 	if !kill {
 		// flush locks the mutex
@@ -1850,5 +2013,9 @@ func (p *Program) stopRenderer(kill bool) {
 		p.keepWriteErr(err)
 	}
 
-	p.keepWriteErr(p.renderer.close())
+	// Queued output, such as a [Raw] sent before [Quit] or [Exec], is meant for
+	// the program's screen: write it before the renderer leaves that.
+	p.keepWriteErr(p.flush())
+
+	p.keepWriteErr(p.renderer.close(done))
 }

@@ -3,6 +3,7 @@ package tea
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"time"
@@ -10,17 +11,18 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/muesli/cancelreader"
 )
 
 func (p *Program) suspend() {
-	if err := p.releaseTerminal(true); err != nil {
+	if err := p.handOffTerminal(true); err != nil {
 		// If we can't release input, abort.
 		return
 	}
 
 	suspendProcess()
 
-	_ = p.RestoreTerminal()
+	_ = p.takeBackTerminal()
 	go p.Send(ResumeMsg{})
 }
 
@@ -57,6 +59,46 @@ func (p *Program) restoreInput() error {
 	return nil
 }
 
+// shareInput returns the input as a [sharedInput], or nil if there is no input
+// or if it is a file, whose reads can be interrupted.
+func (p *Program) shareInput() *sharedInput {
+	if p.input == nil {
+		return nil
+	}
+	if _, ok := p.input.(cancelreader.File); ok {
+		return nil
+	}
+	if p.sharedInput == nil {
+		p.sharedInput = &sharedInput{r: p.input}
+	}
+	return p.sharedInput
+}
+
+// newCancelReader returns a reader for the input that can be canceled.
+func (p *Program) newCancelReader() (cancelreader.CancelReader, error) {
+	if in := p.shareInput(); in != nil {
+		return in.newReader(), nil
+	}
+	r, err := uv.NewCancelReader(p.input)
+	if err != nil && neverBlocks(p.input) {
+		// Linux can't wait for input on files such as /dev/null, but reads of
+		// them needn't be canceled. Hide that it's a file to read it as is.
+		return uv.NewCancelReader(struct{ io.Reader }{p.input}) //nolint:wrapcheck
+	}
+	return r, err //nolint:wrapcheck
+}
+
+// neverBlocks reports whether r is a file that always has input or is at its
+// end, unlike a terminal, a pipe or a socket.
+func neverBlocks(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok || term.IsTerminal(f.Fd()) {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0
+}
+
 // initInputReader (re)commences reading inputs.
 func (p *Program) initInputReader(cancel bool) error {
 	if cancel && p.cancelReader != nil {
@@ -83,7 +125,7 @@ func (p *Program) initInputReader(cancel bool) error {
 	// raw mode.
 
 	var err error
-	p.cancelReader, err = uv.NewCancelReader(p.input)
+	p.cancelReader, err = p.newCancelReader()
 	if err != nil {
 		return fmt.Errorf("bubbletea: could not create cancelable reader: %w", err)
 	}
@@ -200,7 +242,7 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 	p.da1Pending.Add(1)
 	defer p.da1Owed.Store(0)
 
-	cr, err := uv.NewCancelReader(p.input)
+	cr, err := p.newCancelReader()
 	if err != nil {
 		return nil
 	}
@@ -278,28 +320,33 @@ func (p *Program) fallbackDimensions(width, height int) (int, int) {
 	return width, height
 }
 
-// checkResize detects the current size of the output and informs the program
-// via a WindowSizeMsg.
-func (p *Program) checkResize() {
+// windowSize returns the size of the output as a WindowSizeMsg, or nil if the
+// output isn't a terminal. Nothing may use the output once Run returns, so
+// don't call this from a goroutine that shutdown doesn't wait for.
+func (p *Program) windowSize() (Msg, error) {
 	if p.ttyOutput == nil {
-		// can't query window size
-		return
+		return nil, nil //nolint:nilnil
 	}
 
 	w, h, err := term.GetSize(p.ttyOutput.Fd())
 	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+	w, h = p.fallbackDimensions(w, h)
+	return WindowSizeMsg{Width: w, Height: h}, nil
+}
+
+// sendWindowSize informs the program of the result of windowSize.
+func (p *Program) sendWindowSize(size Msg, err error) {
+	switch {
+	case err != nil:
 		select {
 		case <-p.ctx.Done():
 		case p.errs <- err:
 		}
-
-		return
+	case size != nil:
+		p.Send(size)
 	}
-
-	w, h = p.fallbackDimensions(w, h)
-
-	p.width, p.height = w, h
-	p.Send(WindowSizeMsg{Width: w, Height: h})
 }
 
 // OpenTTY opens the running terminal's TTY for reading and writing.
@@ -309,4 +356,12 @@ func OpenTTY() (*os.File, *os.File, error) {
 		return nil, nil, fmt.Errorf("bubbletea: could not open TTY: %w", err)
 	}
 	return in, out, nil
+}
+
+// closeOpenedTTY closes the TTY files Run opened via OpenTTY and clears
+// the references to ttyIn so a subsequent Run opens a fresh TTY.
+func (p *Program) closeOpenedTTY(ttyIn, ttyOut *os.File) {
+	p.input, p.ttyInput, p.previousTtyInputState = nil, nil, nil
+	_ = ttyIn.Close()
+	_ = ttyOut.Close()
 }
