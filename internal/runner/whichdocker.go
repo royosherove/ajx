@@ -59,7 +59,7 @@ func (r *Run) whereDocker(docker string, env []string, id string) string {
 }
 
 func (r *Run) dockerMoved(docker string, env []string, id string) string {
-	return fmt.Sprintf("docker led to another server than when this attempt began: %s, and not %s", r.whereDocker(docker, env, id), util.S(util.Map(r.State["docker_seen"])["at"]))
+	return fmt.Sprintf("docker led to another server than when this attempt began: %s, and not %s", r.whereDocker(docker, env, id), util.WithoutPassword(util.S(util.Map(r.State["docker_seen"])["at"]))) // an older ajx kept it
 }
 
 // dockerUsual is what leads a command to its docker, as the script writes it.

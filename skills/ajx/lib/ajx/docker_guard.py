@@ -440,7 +440,7 @@ def _where(run, ident):
 
 
 def _moved(run, ident):
-    return f"docker led to another server than when this attempt began: {_where(run, ident)}, and not {run.state['docker_seen'].get('at') or ''}"
+    return f"docker led to another server than when this attempt began: {_where(run, ident)}, and not {util.without_password(run.state['docker_seen'].get('at') or '')}"   # an older ajx kept it
 
 
 def _usual(run):
@@ -469,7 +469,7 @@ def _said_yes(run, ident):
 
 def held_elsewhere(run):
     ident = _which(run) or "unknown"
-    then = run.state["docker_seen"].get("at") or ""
+    then = util.without_password(run.state["docker_seen"].get("at") or "")
     name, back = then.partition(" (")[0], "Lead docker back to that server"
     if name and not _where(run, ident).startswith(name + " ("):
         back += f" (`docker context use {shlex.quote(name)}`)"

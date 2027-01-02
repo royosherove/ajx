@@ -535,7 +535,7 @@ class DockerRunner(Runner):
                     f"docker is not on the PATH that this trial gives the worker ({env.get('PATH', '')})"), ""
         probe = ask("docker", "ps", "-q")
         if not probe["ok"]:
-            said = " ".join(probe["output"].split())
+            said = " ".join(without_password(probe["output"]).split())
             return f"Docker does not answer ({probe_failure(probe)}): " + (said if len(said) <= 300 else said[:297] + "..."), ""
         image = str(self.conf.get("image") or "")
         if not ask("docker", "image", "inspect", image)["ok"]:

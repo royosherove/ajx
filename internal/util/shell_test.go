@@ -62,18 +62,21 @@ func TestAnAddressOfDockerWithoutItsPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := bytes.Index(script, []byte("ajx_host=$DOCKER_HOST"))
-	to := from + bytes.Index(script[from:], []byte("\n[ \"$ajx_host"))
+	to := from + bytes.Index(script[from:], []byte("\nfi\n")) + 4
 	for address, want := range map[string]string{
 		"tcp://bob:a:p%40w@far:2376": "tcp://bob@far:2376", "ssh://bob:apw@far": "ssh://bob@far", "tcp://:apw@far:1": "tcp://@far:1",
 		"tcp://bob:a@b@far:1": "tcp://bob@far:1", "ssh://bob@far:22": "ssh://bob@far:22", "tcp://far:2376": "tcp://far:2376", "tcp://[::1]:1": "tcp://[::1]:1", "unix:///run/a b.sock": "unix:///run/a b.sock", "": "",
+		"tcp://bob@example.com:apw@far:1": "tcp://bob@example.com@far:1", "tcp://bob:apw@far:1/p@x": "tcp://bob@far:1/p@x", "unix:///run/a:b@sock": "unix:///run/a:b@sock", "tcp://far:1/path@x": "tcp://far:1/path@x", "ssh://far:22/run/u@1/d.sock": "ssh://far:22/run/u@1/d.sock",
 	} {
 		if got := WithoutPassword(address); got != want {
 			t.Errorf("%s: %s", address, got)
 		}
-		sh := exec.Command("/bin/sh", "-c", string(script[from:to])+"\nprintf %s \"$ajx_host\"")
-		sh.Env = []string{"DOCKER_HOST=" + address}
-		if got, err := sh.Output(); err != nil || string(got) != want {
-			t.Errorf("the script, %s: %s %v", address, got, err)
+		for usual, way := range map[string]string{want: "", "tcp://other": "1"} {
+			sh := exec.Command("/bin/sh", "-c", "ajx_way= ajx_usual="+ShellQuote(usual+"  /h/.docker")+"\n"+string(script[from:to])+"printf %s \"$ajx_way\"")
+			sh.Env = []string{"HOME=/h", "DOCKER_HOST=" + address}
+			if got, err := sh.Output(); err != nil || string(got) != way {
+				t.Errorf("the script, %s, usual %s: %q %v", address, usual, got, err)
+			}
 		}
 	}
 	if got := WithoutPassword("Cannot connect to the Docker daemon at tcp://bob:apw@far:1. Is it a@b?"); got != "Cannot connect to the Docker daemon at tcp://bob@far:1. Is it a@b?" {

@@ -141,6 +141,7 @@ echo "$PROBLEM" >&2; exit 1
     def test_an_address_of_docker_without_its_password(self):   # the same in internal/util/shell_test.go
         for address, want in (("tcp://bob:a:p%40w@far:2376", "tcp://bob@far:2376"), ("ssh://bob:apw@far", "ssh://bob@far"), ("tcp://:apw@far:1", "tcp://@far:1"),
                               ("tcp://bob:a@b@far:1", "tcp://bob@far:1"), ("ssh://bob@far:22", "ssh://bob@far:22"), ("tcp://far:2376", "tcp://far:2376"), ("unix:///run/a b.sock", "unix:///run/a b.sock"), ("", ""),
+                              ("tcp://bob@example.com:apw@far:1", "tcp://bob@example.com@far:1"), ("unix:///run/a:b@sock", "unix:///run/a:b@sock"), ("tcp://far:1/path@x", "tcp://far:1/path@x"),
                               ("at tcp://bob:apw@far:1. Is it a@b?", "at tcp://bob@far:1. Is it a@b?")):
             self.assertEqual(util.without_password(address), want)
         self.assertEqual(util.docker_place({"DOCKER_HOST": "ssh://bob:apw@far"}), ({"DOCKER_HOST": "ssh://bob@far"}, "docker --host ssh://bob@far"))
