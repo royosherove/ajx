@@ -103,7 +103,8 @@ type Store struct {
 	Owner   M
 	written string
 	here    string // hereFile
-	plain   bool // by the hash of its path, as an older ajx finds it
+	Beside  string // Strangers: the trial file that has the same output folder, and stands where it stood
+	plain   bool   // by the hash of its path, as an older ajx finds it
 }
 
 // Stores are all of them.
@@ -135,13 +136,15 @@ func (s Store) Mine(out *Kept) bool {
 }
 
 // Strangers are the stores for this very path of which nobody can tell whether they are of the folder that stands there now: a clone looks the same as a folder that
-// git made anew. Surely another one is the folder of another trial, or one that stands where it was.
+// git made anew. Surely another one is the folder of another trial. One that stands where it was has the same output folder (Beside).
 func Strangers(out string) (found []Store) {
 	mine, out := KeptFor(out), Resolve(out)
 	for _, s := range Stores() {
 		then, plan := util.MapOr(util.Get(s.Owner, "trial")), util.ReadMap(s.Dir+"/reports/matrix-plan.json")
-		if s.Of != out || s.Dir == mine.dir || s.Mine(mine) || s.Anothers(mine) || mine.owner != nil && (plan["trial_id"] != mine.owner["id"] || plan["product"] != mine.owner["product"]) ||
-			SameFolder(then, util.S(then["path"]), s.written) && isFile(util.S(plan["trial_file"])) {
+		if SameFolder(then, util.S(then["path"]), s.written) && isFile(util.S(plan["trial_file"])) {
+			s.Beside = util.S(plan["trial_file"])
+		}
+		if s.Of != out || s.Dir == mine.dir || s.Mine(mine) || s.Beside == "" && s.Anothers(mine) || mine.owner != nil && (plan["trial_id"] != mine.owner["id"] || plan["product"] != mine.owner["product"]) {
 			continue
 		}
 		found = append(found, s)

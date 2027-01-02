@@ -1119,6 +1119,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err != nil {
 		stoppedSays(sp, runs, log)
 	}
+	util.Outputs.Store(filepath.Clean(out), reports.Hold) // the report of all attempts can take a paid call, and another project come here
+	defer util.Outputs.Delete(filepath.Clean(out))
 	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)

@@ -230,14 +230,15 @@ def follow(store, busy):
 
 def strangers(out):
     """The stores for this very path of which nobody can tell whether they are of the folder that stands there now: a clone looks the same as a folder that git made
-    anew. Surely another one is the folder of another trial, one that stands where it was, and one that was there when ajx wrote that."""
+    anew. Surely another one is the folder of another trial, and one that was there when ajx wrote that. One that stands where it was has the same output folder:
+    `beside` is its trial file."""
     mine, out = kept.store(out), os.path.realpath(out)
     for one in stores():
         plan, at = {}, str(one.trial.get("path") or "")
         with contextlib.suppress(OSError, ValueError, RecursionError):
             plan = read_json(f"{one.dir}/reports/matrix-plan.json", {})
-        if one.of == out and one.dir != mine.dir and not one.mine(mine) and not one.anothers(mine) and not (mine.owner and (plan.get("trial_id"), plan.get("product")) != (mine.owner["id"], mine.owner["product"])) \
-                and not (same_folder(one.trial, at, one.written) and os.path.isfile(str(plan.get("trial_file") or ""))):
+        one.beside = str(plan.get("trial_file") or "") if same_folder(one.trial, at, one.written) and os.path.isfile(str(plan.get("trial_file") or "")) else ""
+        if one.of == out and one.dir != mine.dir and not one.mine(mine) and (one.beside or not one.anothers(mine)) and not (mine.owner and (plan.get("trial_id"), plan.get("product")) != (mine.owner["id"], mine.owner["product"])):
             yield one
 
 

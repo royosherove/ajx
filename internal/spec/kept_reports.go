@@ -345,6 +345,11 @@ func (r *Reports) outOwn() {
 			older = append(older, name)
 		}
 	}
+	for _, name := range []string{"index.html", "matrix.json", "matrix.md"} { // of the same attempts as that plan
+		if path := r.kept.out + "/" + name; slices.Contains(older, "matrix-plan.json") && lexistsThere(path) && !wroteNow(path) && r.moves(path, aside+"/"+name) == nil {
+			older = append(older, name)
+		}
+	}
 	if len(older) > 0 {
 		r.Again = true
 		r.say(fmt.Sprintf("NOTE other files stood in the output folder: %s. Something put them there, maybe `git checkout`. ajx put back what it wrote last, and moved the others to `%s`.", InputList(older), aside))
@@ -523,7 +528,7 @@ func (r *Reports) own(id string) {
 			util.Wrote(path, false)
 			continue
 		}
-		uncut := isPrintedNote(name) && !util.WordsCut(path)
+		uncut := isPrintedNote(name) && TokenOf(from) == TokenOf(to) && !util.WordsCut(path)
 		if none == nil && !uncut && r.goesBack(id, to, false, name) != nil {
 			continue // a full disk: nothing goes back unsaid
 		}
@@ -843,6 +848,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			if place := util.Map(state["place"]); util.S(place["run_dir"]) == there || r.mine && place != nil { // no copy of an attempt that was made elsewhere. The path of then stays: the folder was renamed
 				now := Folder(there)
 				place["dev"], place["ino"], place["born"] = now["dev"], now["ino"], now["born"]
+				util.Wrote(there+mark, false) // in its place already
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}

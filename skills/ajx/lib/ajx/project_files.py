@@ -622,6 +622,9 @@ def _ask_strangers(out):
                          f"and it does not have these reports, so nothing is started or handed out here. What ajx has of them lies in `{one.dir}`. If this is a copy or a clone, set a new output_dir: its own attempts are made there, and paid. "
                          f"If this folder is the one that the reports are of, only made anew, say so with `echo {shlex.quote(here)} > {word}`, and type your command again. "
                          f"Said in the wrong folder, this one gets the reports and the cleanup of the other one, and that one hears of them no more. Nothing is deleted, and until your next command `rm {word}` takes it back."]
+            if one.beside:
+                now.lines = [f"made in `{out}` with `{one.beside}`, which has the same output_dir, and ajx was stopped there. These reports are gone from there, and ajx still has its own in `{one.dir}`, "
+                             f"so nothing is started or handed out here. `ajx status {shlex.quote(one.beside)}` says how that one goes on. Set a new output_dir here: this one's own attempts are made there, and paid."]
             said.append(_part(inputfiles.listing(names), "", now, [], False, False) | {"reports": True})
     return said
 

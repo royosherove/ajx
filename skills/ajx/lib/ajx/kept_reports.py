@@ -426,6 +426,12 @@ class Reports:
                     self._moves(path, f"{aside}/{file}")
                     _gives(copy, path)
                     others.append(file)
+        for file in ("index.html", "matrix.json", "matrix.md") if "matrix-plan.json" in others else ():   # of the same attempts as that plan
+            path = f"{self.kept.out}/{file}"
+            with suppress(OSError):
+                if not wrote_it(os.lstat(path)):
+                    self._moves(path, f"{aside}/{file}")
+                    others.append(file)
         if others:
             self.again = True
             self.say(f"NOTE other files stood in the output folder: {inputfiles.listing(others)}. Something put them there, maybe `git checkout`. "
@@ -499,7 +505,7 @@ class Reports:
             if copy and (os.path.samestat(there, copy) or there.st_size == copy.st_size and _starts_as(second, path)):   # `git stash` and `pop` give the same again
                 wrote(path)
                 continue
-            uncut = _printed_note(file) and not util.words_cut(path)
+            uncut = _printed_note(file) and token_of(folder) == token_of(copies) and not util.words_cut(path)
             try:
                 if copy and not uncut:   # on a full disk nothing goes back unsaid
                     self.cuts.goes_back(name, copies, [file])

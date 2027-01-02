@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -702,6 +703,46 @@ func TestParityTheWordOfAPersonHoldsForOddNames(t *testing.T) {
 	})
 }
 
+// bytesOf: the sums of all files in these folders, each with one of its names.
+func bytesOf(folders ...string) map[string]string {
+	sums := map[string]string{}
+	for _, folder := range folders {
+		_ = filepath.WalkDir(folder, func(path string, e fs.DirEntry, err error) error {
+			if err == nil && e.Type().IsRegular() {
+				sums[util.Sha256Bytes([]byte(readFile(path)))] = path
+			}
+			return nil
+		})
+	}
+	return sums
+}
+
+// TestParityACloneThatSharesTheResultsIsNotPaidInSilence: both trial files name one folder beside them. One was killed and the results are gone: the clone hears whose
+// attempts ajx still has, and that it needs a folder of its own. There it runs.
+func TestParityACloneThatSharesTheResultsIsNotPaidInSilence(t *testing.T) {
+	bothWays(t, func(t *testing.T, first, other string) {
+		dir := copiesTrial(t)
+		out, clone := filepath.Clean(dir)+"-results", notes(dir)+"clone/"
+		put(t, dir+"trial.toml", strings.NewReplacer(`"own"`, `"`+out+`"`, dir+"ws", notes(dir)+"ws").Replace(readFile(dir+"trial.toml")))
+		copyTree(t, dir, clone)
+		killedAtTheSecond(t, first, dir, runTrial...)
+		gone(t, out)
+		paid := starts(dir)
+		r := runCLI(t, other, clone, runTrial...)
+		way := regexp.MustCompile("`(ajx status [^`]*trial.toml'?)`").FindStringSubmatch(says(r))
+		if r.code != 2 || starts(dir) != paid || way == nil || !strings.Contains(says(r), "the same output_dir") || strings.Contains(says(r), "put-back") {
+			t.Fatal(r.code, starts(dir), paid, says(r))
+		}
+		if said := typed(t, first, clone, way[1]); !strings.Contains(said, "put-back") {
+			t.Fatal(said)
+		}
+		put(t, clone+"trial.toml", strings.Replace(readFile(clone+"trial.toml"), out, out+"2", 1))
+		if r := runCLI(t, other, clone, runTrial...); r.code == 2 || starts(dir) != paid+2 {
+			t.Fatal(r.code, starts(dir), paid, says(r))
+		}
+	})
+}
+
 // TestParityAnAttemptInThePathOfARunningOneIsMovedAside: while the worker of the one works, another project with a finished attempt takes its path. That run goes on
 // writing there, and nothing of the finished attempt is lost.
 func TestParityAnAttemptInThePathOfARunningOneIsMovedAside(t *testing.T) {
@@ -710,7 +751,7 @@ func TestParityAnAttemptInThePathOfARunningOneIsMovedAside(t *testing.T) {
 		if r := runCLI(t, other, two, runTrial...); r.code == 2 {
 			t.Fatal(says(r))
 		}
-		state := util.ReadMap(two + "own/runs/a-r1/state.json")
+		was := bytesOf(two + "own/")
 		put(t, note+"slow", "")
 		gone(t, note+"worker.pid")
 		cmd := exec.Command(ajxArgv(first)[0], append(ajxArgv(first)[1:], runTrial...)...)
@@ -725,15 +766,9 @@ func TestParityAnAttemptInThePathOfARunningOneIsMovedAside(t *testing.T) {
 		worker, _ := strconv.Atoi(strings.TrimSpace(readFile(note + "worker.pid")))
 		_ = syscall.Kill(worker, syscall.SIGKILL)
 		_ = cmd.Wait()
-		for _, file := range []string{"state.json", "verify.json", "report.html"} {
-			found := util.ReadMap(one+"own/runs/a-r1/state.json")["run_token"] == state["run_token"] && here(one+"own/runs/a-r1/"+file)
-			for _, aside := range util.GlobIn(one, "own/replaced/*/"+file) {
-				found = found || file != "state.json" || util.ReadMap(aside)["run_token"] == state["run_token"]
-			}
-			for _, aside := range util.GlobIn(one, "own/replaced/*/*/"+file) {
-				found = found || file != "state.json" || util.ReadMap(aside)["run_token"] == state["run_token"]
-			}
-			if !found {
+		now := bytesOf(one, two)
+		for sum, file := range was {
+			if now[sum] == "" {
 				t.Error("lost:", file)
 			}
 		}

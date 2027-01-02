@@ -2,6 +2,7 @@ package util
 
 import (
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 )
@@ -44,15 +45,23 @@ func WroteIt(info os.FileInfo) bool {
 	return ok && (is == [2]int64{-1, 0} || is == [2]int64{info.Size(), info.ModTime().UnixNano()})
 }
 
+// othersFirst comes before ajx writes over what stands at path: when it did not write that, another project can have come there, whose files go aside first.
+func othersFirst(path string) {
+	if info, err := os.Lstat(path); err == nil && !WroteIt(info) {
+		outputsAt(filepath.Dir(path))
+	}
+}
+
 // WriteFile is os.WriteFile for a file of an attempt.
 func WriteFile(path string, data []byte, mode os.FileMode) error {
+	othersFirst(path)
 	err := os.WriteFile(path, data, mode)
 	Wrote(path, false)
 	return err
 }
 
 // Outputs has for the folder of an attempt at work what to do when a command began to print into a file there, and when it ended:
-// before ajx reads that file. And when its launch record was written.
+// before ajx reads that file. And when its launch record was written, and before it writes over a file that is not its own.
 var Outputs sync.Map // folder -> func()
 
 func outputsAt(folder string) {

@@ -6550,6 +6550,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             reports_end()
             kept.store(out).finish()
             end_owed_check_servers()
+            util.OUTPUTS[str(out)] = reports.hold   # the report of all attempts can take a paid call, and another project come here
             since = inputs_since(spec, skills=not recovery)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
@@ -6581,6 +6582,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             project_files.stopped_says(spec, runs, log)
             raise
     finally:
+        util.OUTPUTS.pop(str(out), None)
         try:
             if look:   # what ajx wrote last holds until it has read all of it: the report of all attempts can take a paid call
                 look(True)

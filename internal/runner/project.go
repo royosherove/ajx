@@ -875,6 +875,10 @@ func askStrangers(out string) (parts []M) {
 				"If this folder is the one that the reports are of, only made anew, say so with `echo %s > %s`, and type your command again. "+
 				"Said in the wrong folder, this one gets the reports and the cleanup of the other one, and that one hears of them no more. Nothing is deleted, and until your next command `rm %s` takes it back.",
 				out, was, s.Dir, util.ShellQuote(here), word, word)}}, nil, false, false)
+			if s.Beside != "" {
+				part = partOf(spec.InputList(ids), "", spec.Now{Lines: []string{fmt.Sprintf("made in `%s` with `%s`, which has the same output_dir, and ajx was stopped there. These reports are gone from there, and ajx still has its own in `%s`, "+
+					"so nothing is started or handed out here. `ajx status %s` says how that one goes on. Set a new output_dir here: this one's own attempts are made there, and paid.", out, s.Beside, s.Dir, util.ShellQuote(s.Beside))}}, nil, false, false)
+			}
 			part["reports"] = true
 			parts = append(parts, part)
 		}
