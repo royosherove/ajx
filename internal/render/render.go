@@ -1383,7 +1383,7 @@ func readText(path string) (string, error) {
 // worker's end have now; it reports whether the run said something else. The
 // checks can run again without the pages (`--stages verify`), and an older ajx
 // saved "succeeded" for a worker that did not end well.
-func refreshVerdict(run, verify, state M) bool {
+func refreshVerdict(runDir string, run, verify, state M) bool {
 	before := []any{run["task_outcome_verified"], run["verification_scope"], util.List(run["checks_with_auth_errors"])}
 	if len(verify) == 0 || util.Truthy(run["example"]) { // the example report counts "fictional checks"
 		run["task_outcome_verified"] = envcheck.TaskOutcome(before[0], state)
@@ -1392,13 +1392,13 @@ func refreshVerdict(run, verify, state M) bool {
 		}
 		why := envcheck.WorkerProblem(state)
 		if envcheck.WasCut(state) {
-			why = envcheck.CheckCut
+			why = spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), envcheck.CheckCut)
 		}
 		run["verification_scope"] = why + "; " + pyfmt.Str(run["verification_scope"])
 		return true
 	}
 	run["task_outcome_verified"] = envcheck.TaskOutcome(verify["outcome"], state)
-	run["verification_scope"] = verificationScope(verify, state)
+	run["verification_scope"] = spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), verificationScope(verify, state))
 	delete(run, "checks_with_auth_errors")
 	delete(run, "checks_without_program")
 	delete(run, "check_notes")
@@ -1445,7 +1445,7 @@ func RefreshOutcome(runDir string) (err error) {
 	defer pyfmt.Recover(&err)
 	run, readErr := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
 	if readErr != nil || len(run) == 0 ||
-		!refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
+		!refreshVerdict(runDir, run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir, util.S(run["changed_since_this_run"])); err != nil {
@@ -1476,7 +1476,7 @@ func AsOnDisk(runDir, changed string) (string, error) {
 		said += ". They do not say what changed in the trial since"
 	}
 	shown := run["task_outcome_verified"]
-	if missing || !refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && shown != nil || run["task_outcome_verified"] == nil {
+	if missing || !refreshVerdict(runDir, run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) && shown != nil || run["task_outcome_verified"] == nil {
 		return said, nil
 	} else if pyfmt.Equal(run["task_outcome_verified"], shown) {
 		return said + ". The checks have other results now than these pages can show", nil
@@ -1521,7 +1521,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	refreshVerdict(run, verify, state)
+	refreshVerdict(runDir, run, verify, state)
 	noteOlderWorker(run, state, runDir)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {

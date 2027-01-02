@@ -941,6 +941,10 @@ class StopTest(DemoCase):
         self.assertEqual(entry["via"], "chat")
         _until(self._executing, 60)
         self.assertEqual(console.snapshot(self.trial)["process"]["state"], "running")
+        # Its reports go while the worker works (`git clean -fdx`): the page still knows that it has one, and a stop ends that.
+        shutil.rmtree(self.out() / "runs")
+        run = console.snapshot(self.trial)["runs"][0]
+        self.assertEqual([run[key] for key in ("current", "after_stop", "abandoned", "to_start")], ["execute", False, None, False])
         console.stop(self.trial, "user")
         with self.assertRaisesRegex(console.Conflict, "already stopping"):
             console.stop(self.trial, "user")

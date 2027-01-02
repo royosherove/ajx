@@ -190,7 +190,7 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 		does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
 	}
 	if trial == "" {
-		return does + "ajx run <trial> --runs " + runID
+		return does + "ajx run <trial> --output " + quote(out) + " --runs " + runID // whether it names out is not known: without it a run there is a new attempt
 	}
 	if sp == nil { // which folder is its own is not known then
 		return "The trial file cannot be used now: repair it, then ask again with: ajx status " + quote(out)

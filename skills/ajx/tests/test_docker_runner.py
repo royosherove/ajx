@@ -20,7 +20,7 @@ from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
-from ajx import runner, spec as specmod  # noqa: E402
+from ajx import runner, spec as specmod, worker_owner  # noqa: E402
 from ajx.builtin.generic import DockerRunner  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -206,8 +206,8 @@ class DockerRunnerStopTest(StandInDockerCase):
         self.assertEqual(self.alive(), [])
 
     def test_says_so_when_the_container_cannot_be_stopped_and_stops_it_on_resume(self):
-        for mode in ("stuck", "down"):
-            with self.subTest(mode=mode), mock.patch.object(DockerRunner, "stop_wait", 1):
+        for mode, gone in (("stuck", False), ("down", False), ("stuck", True)):
+            with self.subTest(mode=mode, gone=gone), mock.patch.object(worker_owner, "LEFT_DIR", str(self.root)), mock.patch.object(DockerRunner, "stop_wait", 1):
                 logs = []
                 run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1", logs=logs)
                 (self.docker / mode).write_text("")
@@ -225,6 +225,11 @@ class DockerRunnerStopTest(StandInDockerCase):
                 self.assertEqual(len(self.alive()), 1)
                 # Docker answers again: the same command ends the recorded container, then tears down.
                 (self.docker / mode).unlink()
+                if gone:   # its record went with the reports; the note of its launch lies beside them
+                    file, note = run.run_dir / "runner.container.json", json.loads(run.process_record.read_text())
+                    worker_owner.left_folder().mkdir(mode=0o700)
+                    (worker_owner.left_folder() / worker_owner.left_name("out", note["token"])).write_text(json.dumps({**note, "container": json.loads(file.read_text())}))
+                    file.unlink()
                 again = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
                 state = again.go()
                 for stage in ("verify", "teardown", "archive"):

@@ -145,10 +145,11 @@ func CellsContract(sp M) M {
 		for _, k := range spec.ContractKeys {
 			entry[k] = c[k]
 		}
-		for _, k := range []string{"permission_mode", "permission_args"} { // an empty one is the default
-			if !util.Truthy(c[k]) {
-				entry[k] = nil
-			}
+		if !util.Truthy(c["permission_mode"]) { // an empty one is the default
+			entry["permission_mode"] = nil
+		}
+		if !util.Truthy(c["permission_args"]) && !spec.Takes(sp, c, "permission_args") { // where the agent has such options, [] takes the full approval away
+			entry["permission_args"] = nil
 		}
 		env := util.SortedKeys(util.MapOr(c["env"]))
 		envList := make([]any, len(env))

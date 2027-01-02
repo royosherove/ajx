@@ -315,7 +315,7 @@ func DeadLink(out string) string {
 	return ""
 }
 
-var namesAttempts = regexp.MustCompile(`(ajx run (?:<trial>|trial\.toml)) --runs `)
+var namesAttempts = regexp.MustCompile("(ajx run (?:<trial>|trial\\.toml))( --runs |`)")
 
 // NameOutput adds --output to the commands in a text of ajx's own when the
 // attempts are not in the folder that the trial file names (`ajx ci --output`):
@@ -326,6 +326,9 @@ func NameOutput(sp M, text string) string {
 		return text
 	}
 	return namesAttempts.ReplaceAllStringFunc(text, func(command string) string {
+		if plain, all := strings.CutSuffix(command, "`"); all { // ajx run takes --output with --runs only
+			return plain + " --output " + util.ShellQuote(out) + " --runs <attempt>`"
+		}
 		return strings.TrimSuffix(command, "--runs ") + "--output " + util.ShellQuote(out) + " --runs "
 	})
 }

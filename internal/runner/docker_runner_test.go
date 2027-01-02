@@ -242,8 +242,9 @@ func TestCleanupEndsTheContainerAlsoWhenTheRunnerIsOutOfTheTrialFile(t *testing.
 }
 
 func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *testing.T) {
-	for _, mode := range []string{"stuck", "down"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, name := range []string{"stuck", "down", "stuck, and its record went with the reports"} {
+		mode, _, gone := strings.Cut(name, ", ")
+		t.Run(name, func(t *testing.T) {
 			dir := fakeDocker(t)
 			shortDockerStop(t)
 			tmp := resolvePath(t.TempDir())
@@ -272,6 +273,17 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 			// Docker answers again: the same command ends the recorded container, then tears down.
 			if err := os.Remove(filepath.Join(dir, mode)); err != nil {
 				t.Fatal(err)
+			}
+			if gone { // the note of its launch lies beside the reports
+				was := util.LeftDir
+				util.LeftDir = t.TempDir()
+				t.Cleanup(func() { util.LeftDir = was })
+				note, file := util.ReadMap(r.processRecordPath()), filepath.Join(r.RunDir, "runner.container.json")
+				note["container"] = util.ReadMap(file)
+				folder := filepath.Join(util.LeftDir, fmt.Sprintf(".ajx-left-%d", os.Geteuid()))
+				if err := errors.Join(os.Mkdir(folder, 0o700), util.WriteJSON(filepath.Join(folder, util.LeftName("out", util.S(note["token"]))), note), os.Remove(file)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			again := newRun(t, sp, nil)
 			stubExtract(again)

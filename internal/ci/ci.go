@@ -972,7 +972,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		default:
 			inc("unknown")
 			why := unknownReason[r.Outcome]
-			msg := why[1]
+			msg := s.command(why[1])
 			if r.Outcome == "worker_failed" {
 				msg = r.WorkerProblem + "; " + msg
 			}

@@ -452,6 +452,7 @@ func activeJob(trial string, entries []M, out string) M {
 	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
 		job := M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
+		job["elsewhere"] = runner.FromAnotherFolder(lock, trial)
 		at := util.OrStr(util.S(lock["output"]), resolvePath(out))
 		if isFile(trial) && at != configuredOutput(trial, nil) { // the file names another folder, so a second run can be meant
 			job["ways"] = fmt.Sprintf(" since %s, in %s. %s", py(lock["at"]), at, runner.TrialRunWays(lock, trial))

@@ -3626,6 +3626,7 @@
     // Beside the run, a worker that an ajx killed before it left: the stop of the run is not for it (a restart ends it).
     const gone = leftRunning(s), left = gone.length ? [`${gone.map((r) => r.id).join(", ")}: an ajx that was killed before left ${leftWords(gone)}. Stop ends the run that is on now, not that. This page then shows how to end it: with \u201cStop it and clean up\u201d, or by hand when an older ajx started it. If the run is over before your yes, Stop ends what was left.`] : [];
     const where = s.trial && !s.trial.error && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir ? [`It works in ${s.output.dir}.`] : [];
+    if (s.process.elsewhere) where.push("It was started from another folder, which was at this path then and has another name now, or is gone. Stop ends that run.");
     const ask = (...lines) => [...lines, ...where, ...left, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
     if (!unseen(s) && (now.length || !s.process.outside) && !waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
@@ -3919,9 +3920,15 @@
     return words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words.join("");
   }
 
+  // What `ajx export` said beside what the page shows of it: a line that is not known here is shown, never dropped.
+  function exportNotes(output) {
+    const lines = String(output || "").split("\n"), from = lines.findIndex((line) => line.startsWith("replacements: "));
+    return lines.slice(from + 1).filter((line) => line.trim() && !line.startsWith("Review before sharing: "));
+  }
+
   function exportRow(s, r) {
     const key = exportKey(s, r), exp = ui.exports[key], ask = ui.exportAsks[key], kept = r.kept_pages || [];
-    const names = ask && andList(ask.map((f) => f.name)), many = ask && ask.length > 1;
+    const names = ask && andList(ask.map((f) => f.name)), many = ask && ask.length > 1, notes = exp ? exportNotes(exp.output) : [];
     return [h("div", { class: "hr" }), h("div", { class: "row" },
       h("button", { "data-key": "export-" + r.id, disabled: !r.complete || ACTIVE.includes(s.process.state) ? true : null,
                     onclick: () => exportRun(key, r.id) }, "Export for a team"),
@@ -3933,6 +3940,7 @@
           h("button", { type: "button", "data-key": "export-replace-" + r.id, disabled: ACTIVE.includes(s.process.state) ? true : null,
                         onclick: () => exportRun(key, r.id, Object.fromEntries(ask.map((f) => [f.name, f.sha256]))) }, `Replace ${many ? "them" : "it"} with a new export`))) : null,
       exp ? h("div", { class: "okbox" }, `Exported to ${exp.dest}: `, exp.files.map((f, i) => [i ? ", " : "", link(f, f.split("/").pop())])) : null,
+      notes.length ? h("div", { class: "warnbox", role: "alert", "data-key": "export-notes-" + r.id }, h("b", { text: "Before you share it, read what AJX says:" }), notes.map((line) => spokenWords(line.replace(/^(NOTE|note:) /, "")))) : null,
       keptNote(kept, `runs/${r.id}/`)];
   }
 

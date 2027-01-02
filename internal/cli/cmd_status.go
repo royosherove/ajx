@@ -537,7 +537,7 @@ func readRun(d string) (runRow, []string, error) {
 		judged = nil // the worker's problem is said once
 	}
 	if row.outcome == "check_cut" {
-		row.verified += ": " + envcheck.CheckCut
+		row.verified += ": " + spec.NameOutputOf(filepath.Dir(filepath.Dir(d)), envcheck.CheckCut)
 	}
 	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
 		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
@@ -629,14 +629,14 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M, image fu
 	} else if isDir(path) {
 		path = filepath.Join(path, "trial.toml")
 	}
-	if !isFile(path) {
-		return left.Repair(nil, "", out, runID, true, "")
-	}
 	abs := func(p string) string {
 		if full, err := filepath.Abs(p); err == nil {
 			return full
 		}
 		return p
+	}
+	if !isFile(path) {
+		return left.Repair(nil, "", abs(out), runID, false, "")
 	}
 	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
 	full, err := spec.Load(path, spec.LoadOpts{})

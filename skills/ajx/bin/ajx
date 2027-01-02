@@ -1771,7 +1771,7 @@ def cmd_status(args):
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         elif envcheck.task_outcome(verified, st) == "check_cut":
-            verified = f"check_cut: {envcheck.CHECK_CUT}"
+            verified = f"check_cut: {named(envcheck.CHECK_CUT)}"
         elif verified and (st.get("execute") or {}).get("argument_problem"):
             verified += f": {envcheck.worker_problem(st)}"
         if doubt := envcheck.verdict_doubt(verified, verify.get("checks_with_auth_errors"), st):
@@ -1881,7 +1881,7 @@ def _repair(left, path, out, run_id, spec, image):
             spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
         except Exception:  # noqa: BLE001 - the command itself will name what is wrong with the file
             spec = None
-    own = not spec or os.path.realpath(spec["trial"]["output_dir"]) == os.path.realpath(out)
+    own = bool(spec) and os.path.realpath(spec["trial"]["output_dir"]) == os.path.realpath(out)
     refused = ""
     if path.is_file():
         try:

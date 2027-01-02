@@ -206,7 +206,7 @@ func resultsDoc(path string) (int, util.M, error) {
 			problems = append(problems, cut(left, 4096))
 		}
 		if s["verified"] == "check_cut" {
-			problems = append(problems, "not verified: "+envcheck.CheckCut)
+			problems = append(problems, "not verified: "+spec.NameOutputOf(out, envcheck.CheckCut))
 		}
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
