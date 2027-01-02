@@ -557,11 +557,11 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 		if token == "" || token == spec.TokenOf(here) || !pays && !owes || named(id, of, pays) || spec.Resolve(of) != spec.Resolve(out) && LockError(of) != nil ||
 			made["trial_id"] != util.Or(util.Get(sp, "trial", "id"), plan["trial_id"]) || made["product"] != util.Or(util.Get(sp, "trial", "product"), plan["product"]) {
 			continue
-		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) && spec.SameFolder(there, of, filepath.Join(place, placeFile)) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial) || besides(made, file, trial, project)) ||
+		} else if sameTrial := util.Map(there["trial"]); stands(there, of, out) && spec.SameFolder(there, of, filepath.Join(place, placeFile)) && !(pays && trial == file) || trial != file && (stands(sameTrial, filepath.Dir(file), filepath.Dir(trial)) || exists(filepath.Join(filepath.Dir(trial), filepath.Base(file))) && filepath.Base(file) != filepath.Base(trial)) ||
 			spec.TokenOf(spec.AttemptAt(spec.Moved(file, trial, of), id)) == token {
 			continue // the folder or the trial that it is of stands, or holds it
 		} else if written := filepath.Join(place, placeFile); !spec.SameFolder(sameTrial, filepath.Dir(trial), written) && !spec.SameFolder(there, out, written) &&
-			!spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) &&
+			!(spec.SameFolder(util.MapOr(util.ReadMap(filepath.Join(copied, "state.json"))["project_folder"]), project, written) && along(made, file, trial, project)) &&
 			!(sameTrial["dev"] != trialPlace(sp)["dev"] && slices.ContainsFunc(changeTimes(trial, util.S(util.Get(sp, "task", "prompt_path"))), func(at any) bool { return slices.Contains(util.List(sameTrial["changed"]), at) })) &&
 			!(owes && plan["output_dir"] == of && !lexists(of)) {
 			continue
@@ -589,7 +589,7 @@ func heldThere(sp M, out string, starts bool) (lines []string) {
 			}
 			way = fmt.Sprintf("If this folder is the one that stood there, let no ajx work here, %smove `%s` back to `%s`, type `ajx status %s`, do what it says of %s, and move the folder here again. ",
 				taken(was, "move what stands at `"+was+"` now aside, then "), is, was, util.ShellQuote(of), id) + way
-		} else if comes && trial == file && isDir(filepath.Dir(of)) {
+		} else if comes && trial == file && of != spec.Resolve(out) && isDir(filepath.Dir(of)) {
 			way = fmt.Sprintf("To go on with it, type `ajx status %s`, do what it says of %s, and set output_dir to that folder again. ", util.ShellQuote(of), id) + way
 		} else {
 			way = "If this folder is not the one that stood there, there" + strings.TrimPrefix(way, "Else there")
@@ -611,14 +611,14 @@ func HeldElsewhere(sp M) (lines []string) {
 	return append(lines, heldThere(sp, out, true)...)
 }
 
-// besides: the trial of this plan went along with the project under its new name, and is another one than mine.
-func besides(made M, file, mine, project string) bool {
+// along: the trial of this plan lay in the project, and went along with it to where mine is now. false: it was outside, or stands there beside mine.
+func along(made M, file, mine, project string) bool {
 	then := util.S(util.Get(made, "task_inputs", "fixture_dir"))
 	if then != "" && !filepath.IsAbs(then) {
 		then = filepath.Join(filepath.Dir(file), then)
 	}
 	now := spec.Moved(then, project, file)
-	return then != "" && project != "" && now != mine && exists(now)
+	return then == "" || holdsPath(then, file) && (now == mine || !exists(now))
 }
 
 // sameTask: the same prompt and settings, so a new attempt would be that one a second time.

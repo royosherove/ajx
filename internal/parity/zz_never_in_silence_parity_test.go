@@ -171,12 +171,15 @@ func TestParityTwoThatSwappedNamesKeepTheirOwnFiles(t *testing.T) {
 // TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord: another trial worked at the old path of a renamed project, so ajx set its copy apart. The next start of the first
 // trial says so, at the new path and back at the old one. No command brings that copy back, so none is named. Another trial of the project hears nothing.
 func TestParityAnAttemptSetApartIsPaidAgainOnlyWithAWord(t *testing.T) {
-	for _, scene := range []string{"at its new path", "back at its old path", "another trial of the project"} {
+	for _, scene := range []string{"at its new path", "back at its old path", "with starting files outside", "another trial of the project"} {
 		t.Run(scene, func(t *testing.T) {
 			bothWays(t, func(t *testing.T, _, other string) {
 				dir := copiesTrial(t)
 				whole := filepath.Dir(filepath.Clean(dir)) + "/whole"
 				text := strings.Replace(readFile(dir+"trial.toml"), `fixture_dir = "fixture"`, `fixture_dir = ".."`, 1)
+				if scene == "with starting files outside" {
+					text = strings.Replace(text, `fixture_dir = ".."`, `fixture_dir = "`+dir+`fixture"`, 1)
+				}
 				plugin := whole + "/one/plugins/console_demo.py"
 				for _, name := range []string{"/one", "/two"} {
 					copyTree(t, dir, whole+name)

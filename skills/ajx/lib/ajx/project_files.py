@@ -854,10 +854,10 @@ def held_there(spec, out, starts=True):
             continue
         same = there.get("trial") if isinstance(there.get("trial"), dict) else {}
         other = os.path.basename(file) != os.path.basename(trial) and os.path.exists(f"{os.path.dirname(trial)}/{os.path.basename(file)}")
-        if _stands(there, of, out) and kept.same_folder(there, of, f"{place}/{PLACE}") and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other or _besides(made, file, trial, project)) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
+        if _stands(there, of, out) and kept.same_folder(there, of, f"{place}/{PLACE}") and not (pays and trial == file) or trial != file and (_stands(same, os.path.dirname(file), os.path.dirname(trial)) or other) or kept_reports.token_of(kept.store(kept.moved(file, trial, of)).at(name)) == token:
             continue   # the folder or the trial that it is of stands, or holds it
         written = f"{place}/{PLACE}"
-        if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written)
+        if not (kept.same_folder(same, os.path.dirname(trial), written) or kept.same_folder(there, out, written) or project and kept.same_folder(kept_reports._record(f"{copy}/state.json").get("project_folder"), project, written) and _along(made, file, trial, project)
                 or same.get("dev") != kept.number_of(os.path.dirname(trial))[0] and {*_change_times(trial, spec["task"].get("prompt_path"))} & {at for at in (same.get("changed") if isinstance(same.get("changed"), list) else ()) if isinstance(at, str)} or owed and plan.get("output_dir") == of and not os.path.lexists(of)):
             continue
         when, what, way, comes = "", "its cleanup is not confirmed", "Else there is nothing to do here.", owed or os.path.basename(place) == "reports"   # no command brings back what was set apart
@@ -876,7 +876,7 @@ def held_there(spec, out, starts=True):
             aside = _taken(was, f"move what stands at `{was}` now aside, then ")
             way = (f"If this folder is the one that stood there, let no ajx work here, {aside}move `{folder}` back to `{was}`, type `ajx status {shlex.quote(of)}`, "
                    f"do what it says of {name}, and move the folder here again. {way}")
-        elif comes and trial == file and os.path.isdir(os.path.dirname(of)):
+        elif comes and trial == file and of != os.path.realpath(out) and os.path.isdir(os.path.dirname(of)):
             way = f"To go on with it, type `ajx status {shlex.quote(of)}`, do what it says of {name}, and set output_dir to that folder again. {way}"
         else:
             way = f"If this folder is not the one that stood there, there{way.removeprefix('Else there')}"
@@ -891,14 +891,13 @@ def held_elsewhere(spec):
     return [line(part) for part in _owed_elsewhere(spec)] + held_there(spec, spec["trial"]["output_dir"])
 
 
-def _besides(made, file, mine, project):
-    """The trial of this plan went along with the project under its new name, and is another one than mine."""
+def _along(made, file, mine, project):
+    """The trial of this plan lay in the project, and went along with it to where mine is now. False: it was outside, or stands there beside mine."""
     inputs = made.get("task_inputs")
-    then = inputs.get("fixture_dir") if isinstance(inputs, dict) else None
-    if not then or not isinstance(then, str) or not project:
-        return False
-    now = kept.moved(os.path.normpath(os.path.join(os.path.dirname(file), then)), project, file)
-    return now != mine and os.path.exists(now)
+    then = str((inputs.get("fixture_dir") if isinstance(inputs, dict) else None) or "")
+    then = then and os.path.normpath(os.path.join(os.path.dirname(file), then))
+    now = kept.moved(then, project, file)
+    return not then or f"{file}/".startswith(f"{then}/") and (now == mine or not os.path.exists(now))
 
 
 def _worker_status(state):
