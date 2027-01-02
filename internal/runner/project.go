@@ -346,6 +346,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		parts = append(parts, GoneReports(out)...)
 		parts = append(parts, ApartParts(out)...)
+		parts = append(parts, UndoneParts(out, false)...)
 	}
 	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	if sp != nil {
@@ -912,6 +913,22 @@ func ApartParts(out string) (parts []M) {
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// UndoneParts tell of the files that a person changed while ajx worked, and that ajx put back (spec.CutAgain). None, or one.
+func UndoneParts(out string, handsOn bool) (parts []M) {
+	if line := spec.CutAgain(out, handsOn); line != "" {
+		parts = append(parts, partOf("What was taken out can be back", "", spec.Now{Lines: []string{line}}, nil, false, false))
+		parts[0]["owed"], parts[0]["reports"] = true, true
+	}
+	return parts
+}
+
+// SayUndone is for a command that makes pages or a file of these reports: before it does.
+func SayUndone(out string, handsOn bool, log func(string)) {
+	for _, part := range UndoneParts(out, handsOn) {
+		log("NOTE " + ProjectLine(part))
+	}
 }
 
 // alsoInConsole: this part names an owed cleanup, and nothing else in the console does.

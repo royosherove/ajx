@@ -2102,6 +2102,7 @@ def cmd_export(args):
     changed = since.since() if since else ""
     if changed:
         print(_changed_line(changed), file=sys.stderr)
+    project_files.say_undone(out, lambda line: print(line, file=sys.stderr), True)   # before a file that is made to be handed on
     if issue:
         return _export_ask_issue(args, run_dir, dest, lambda summary: _note_export(out, spec, summary))
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
@@ -2177,6 +2178,7 @@ def _report(args):
             pass  # nobody reads the notes: the pages are still written
 
     project_files.question(out)
+    project_files.say_undone(out, log)
     changed = runner.inputs_since(spec).since()
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])

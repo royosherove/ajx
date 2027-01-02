@@ -43,6 +43,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	if err := runner.Question(out, false); err != nil {
 		return 2, err
 	}
+	runner.SayUndone(out, false, log)
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
 	runner.EndLostComparison(sp, log)
@@ -189,6 +190,7 @@ func cmdExport(ns *Namespace) (int, error) {
 	if changed != "" {
 		fmt.Fprintln(Stderr, changedLine(changed))
 	}
+	runner.SayUndone(out, true, func(line string) { fmt.Fprintln(Stderr, line) }) // before a file that is made to be handed on
 	if issue {
 		return exportAskIssue(ns, id, runDir, dest, failJ, func(names []string) { noteExport(out, sp, dest, names) })
 	}

@@ -4362,6 +4362,7 @@ class Run(held_sign_in.Holder):
                      f"`rm {shlex.quote(str(tel.get('transcript_path') or ''))}`. Keep telemetry.execute.json, events.jsonl and the digests then: without that log ajx cannot make them whole again{still}")
         if still and (file := taken_out.output_changed(self.run_dir, self.state)):
             self.log(f"[{self.run_id}] NOTE {file}{taken_out.WAS_CHANGED}. So the events and the digest have only what stands there now{still}")
+            self._goes("journey.md", "asks.json")
         ex = self.state.get("execute") or {}
         if ex.get("exit_code") and not ex.get("timed_out") and ("error_text" not in ex or not given.withheld(self)):
             ex["error_text"] = given.worker_error(self, self.harness, tel)
@@ -4380,6 +4381,11 @@ class Run(held_sign_in.Holder):
         places = shlex.quote(str(self.out_dir)) + (" " + shlex.quote(f"{self.out_dir}/runs/") if (self.out_dir / "runs").is_symlink() else "")   # grep passes by a link in it
         return (f". {said.format(', '.join(names))}, and so can an export. `grep -rlF 'part-of-it' {places}` (a part of it in the place of `part-of-it`) names each file "
                 f"of these reports that has it. Take it out there first, then {render} makes the pages anew")
+
+    def _goes(self, *names):
+        """And they stay on record (cut_again)."""
+        if self.reports:
+            self.reports.goes(self.run_id, *names)
 
     def _write_plain(self, name, text):
         """Writes a page without a mark. What a person wrote in the one of before is kept beside it."""
@@ -4463,6 +4469,7 @@ class Run(held_sign_in.Holder):
                 if file := taken_out.output_changed(self.run_dir, self.state):
                     self.log(f"[{self.run_id}] NOTE {file} was changed while the agent told its journey, and its session still had all of it"
                              + self._can_have_it("The journey, the pages made from it, and {} can have what was taken out", "narrate.raw.jsonl", "telemetry.narrate.json"))
+                    self._goes("narrate.raw.jsonl", "telemetry.narrate.json")
         rejected = narration_rejection(text, ntel) if proc else None
         if proc and not rejected:
             restriction = proc.get("tools_disabled")
@@ -4630,6 +4637,7 @@ class Run(held_sign_in.Holder):
                 if os.lstat(self.run_dir / name).st_mtime_ns > os.lstat(self.run_dir / "events.jsonl").st_mtime_ns and taken_out.output_changed(self.run_dir, self.state) == name:
                     self.log(f"[{self.run_id}] NOTE {name}{taken_out.WAS_CHANGED}, after the events were made from it" + self._can_have_it(
                         "report.html and pretty-journey.html, which are made now, and {} can have what was taken out", "events.jsonl", "digest.md", "journey.md", "asks.json"))
+                    self._goes("events.jsonl", "journey.md", "asks.json")
         render.run_report(self.run_dir)
 
     def _purge_credentials(self, again=False):
